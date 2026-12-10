@@ -352,6 +352,12 @@ class BackgroundRecorder {
     ]);
   }
 
+  async waitForPendingUpload(): Promise<void> {
+    if (this.stopPromise) {
+      await this.stopPromise.catch(() => undefined);
+    }
+  }
+
   // Legacy wrappers preserved for zero breaking imports
   async openSession(): Promise<void> {
     await this.init();

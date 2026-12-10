@@ -7,6 +7,7 @@ import {
   type AuthBounceEvent,
 } from "./api";
 import { player } from "./audio/player";
+import { recorder } from "./audio/recorder";
 import { AuthOverlay } from "./components/AuthOverlay";
 import { BookshelfModal } from "./components/BookshelfModal";
 import { LessonRunner } from "./components/LessonRunner";
@@ -25,6 +26,7 @@ import type {
   VideoItem,
 } from "./types";
 import { installWakeLock } from "./utils/wakeLock";
+import { pwaUpdater } from "./utils/pwaUpdate";
 
 type ActiveView =
   | { kind: "map" }
@@ -51,17 +53,36 @@ export const App: React.FC = () => {
   const [theaterVideo, setTheaterVideo] = useState<VideoItem | null>(null);
   const [authEvent, setAuthEvent] = useState<AuthBounceEvent | null>(null);
   const [loading, setLoading] = useState(true);
+  const [updateAvailable, setUpdateAvailable] = useState<boolean>(() =>
+    pwaUpdater.isUpdateAvailable()
+  );
 
   useEffect(() => {
     const unsubscribeAuth = subscribeAuthBounce((evt) => {
       setAuthEvent(evt);
     });
+    pwaUpdater.setBeforeReloadHook(() => recorder.waitForPendingUpload());
+    const unsubscribePwa = pwaUpdater.subscribe(setUpdateAvailable);
     const releaseWakeLock = installWakeLock();
     return () => {
       unsubscribeAuth();
+      unsubscribePwa();
+      pwaUpdater.setBeforeReloadHook(null);
       releaseWakeLock();
     };
   }, []);
+
+  const safeToReload =
+    !loading &&
+    Boolean(mapData) &&
+    view.kind === "map" &&
+    !bookshelfOpen &&
+    !theaterVideo &&
+    !authEvent;
+
+  useEffect(() => {
+    pwaUpdater.setSafeToReload(safeToReload);
+  }, [safeToReload]);
 
   const refreshAll = useCallback(
     async (targetChildId = activeChildId) => {
@@ -116,7 +137,18 @@ export const App: React.FC = () => {
           <div className="mb-4 h-20 w-20 animate-bounce rounded-full border-4 border-white bg-gradient-to-br from-pink-400 to-amber-400 shadow-xl" />
           <p className="text-2xl font-bold text-[#2a2138]">Loading ReadQuest...</p>
         </div>
-        <AuthOverlay event={authEvent} onDismissOffline={() => setAuthEvent(null)} />
+        {updateAvailable && view.kind === "lab" && (
+        <button
+          type="button"
+          data-testid="pwa-update-banner"
+          onClick={() => void pwaUpdater.applyUpdateNow(true)}
+          className="tactile-btn fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full border-2 border-white bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white shadow-xl hover:bg-indigo-700"
+        >
+          <span>Update ready — Reload</span>
+        </button>
+      )}
+
+      <AuthOverlay event={authEvent} onDismissOffline={() => setAuthEvent(null)} />
       </>
     );
   }
@@ -211,6 +243,17 @@ export const App: React.FC = () => {
           onDone={() => setTheaterVideo(null)}
           onClose={() => setTheaterVideo(null)}
         />
+      )}
+
+      {updateAvailable && view.kind === "lab" && (
+        <button
+          type="button"
+          data-testid="pwa-update-banner"
+          onClick={() => void pwaUpdater.applyUpdateNow(true)}
+          className="tactile-btn fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full border-2 border-white bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white shadow-xl hover:bg-indigo-700"
+        >
+          <span>Update ready — Reload</span>
+        </button>
       )}
 
       <AuthOverlay event={authEvent} onDismissOffline={() => setAuthEvent(null)} />
