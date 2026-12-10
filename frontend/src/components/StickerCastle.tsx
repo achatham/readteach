@@ -1,0 +1,256 @@
+import React, { useEffect, useRef, useState } from "react";
+import { ArrowLeft, Castle, Sparkles } from "lucide-react";
+import { placeSticker } from "../api";
+import { soundFx } from "../audio/soundFx";
+import type { PlacedSticker } from "../types";
+
+interface StickerCastleProps {
+  childId: string;
+  stickers: PlacedSticker[];
+  onClose: () => void;
+  onUpdated: () => void;
+}
+
+export const StickerCastle: React.FC<StickerCastleProps> = ({
+  childId,
+  stickers,
+  onClose,
+  onUpdated,
+}) => {
+  const [localStickers, setLocalStickers] = useState<PlacedSticker[]>(stickers);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const movedRef = useRef(false);
+  const startRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  useEffect(() => {
+    setLocalStickers(stickers);
+  }, [stickers]);
+
+  const placedStickers = localStickers.filter(
+    (s) => s.placed_x !== null && s.placed_y !== null
+  );
+  const trayStickers = localStickers;
+
+  const computeNormalizedPoint = (clientX: number, clientY: number) => {
+    const stage = stageRef.current;
+    if (!stage) return null;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+    const nx = Math.max(0.06, Math.min(0.94, (clientX - rect.left) / rect.width));
+    const ny = Math.max(0.08, Math.min(0.92, (clientY - rect.top) / rect.height));
+    return { x: Number(nx.toFixed(3)), y: Number(ny.toFixed(3)) };
+  };
+
+  const commitPosition = async (rewardId: string, x: number, y: number) => {
+    soundFx.playStarShine();
+    setLocalStickers((prev) =>
+      prev.map((s) => (s.id === rewardId ? { ...s, placed_x: x, placed_y: y } : s))
+    );
+    try {
+      await placeSticker(childId, rewardId, x, y);
+      onUpdated();
+    } catch {
+      // keep optimistic position in view
+    }
+  };
+
+  const handleStageTap = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!selectedId || draggingId) return;
+    const pt = computeNormalizedPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    const targetId = selectedId;
+    setSelectedId(null);
+    void commitPosition(targetId, pt.x, pt.y);
+  };
+
+  const handleStickerPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    sticker: PlacedSticker
+  ) => {
+    e.stopPropagation();
+    if (activePointerIdRef.current !== null) return;
+    activePointerIdRef.current = e.pointerId;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    movedRef.current = false;
+    startRef.current = { x: e.clientX, y: e.clientY };
+    setDraggingId(sticker.id);
+    setDragPos({ x: e.clientX, y: e.clientY });
+    soundFx.playTileTap();
+  };
+
+  const handleStickerPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!draggingId || e.pointerId !== activePointerIdRef.current) return;
+    if (
+      Math.hypot(e.clientX - startRef.current.x, e.clientY - startRef.current.y) > 8
+    ) {
+      movedRef.current = true;
+    }
+    setDragPos({ x: e.clientX, y: e.clientY });
+  };
+
+  const handleStickerPointerUp = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    sticker: PlacedSticker
+  ) => {
+    if (!draggingId || e.pointerId !== activePointerIdRef.current) return;
+    activePointerIdRef.current = null;
+    const didMove = movedRef.current;
+    setDraggingId(null);
+    setDragPos(null);
+
+    if (didMove) {
+      const pt = computeNormalizedPoint(e.clientX, e.clientY);
+      if (pt) {
+        setSelectedId(null);
+        void commitPosition(sticker.id, pt.x, pt.y);
+      }
+    } else {
+      setSelectedId((prev) => (prev === sticker.id ? null : sticker.id));
+    }
+  };
+
+  const activeDraggingSticker = draggingId
+    ? localStickers.find((s) => s.id === draggingId) ?? null
+    : null;
+
+  return (
+    <div className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-3 bg-gradient-to-b from-[#e0e7ff] via-[#fce7f3] to-[#fef3c7] p-3 sm:p-5">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Back to Map"
+          className="tactile-btn kid-target flex h-16 items-center gap-2 rounded-2xl border-2 border-white bg-white/90 px-5 text-lg font-bold text-[#2a2138] shadow-md"
+        >
+          <ArrowLeft className="h-6 w-6" />
+          <span>Map</span>
+        </button>
+
+        <div className="flex items-center gap-2 rounded-full border-2 border-white bg-white/90 px-5 py-2 shadow-md">
+          <Castle className="h-6 w-6 text-pink-500" />
+          <h1 className="text-xl font-bold text-[#2a2138]">Sticker Castle</h1>
+        </div>
+
+        <div className="hidden sm:flex items-center gap-1.5 rounded-full bg-white/80 px-4 py-2 text-sm font-bold text-purple-700 shadow">
+          <Sparkles className="h-4 w-4 text-amber-500" />
+          <span>{selectedId ? "Tap the castle to place!" : "Drag or tap a sticker!"}</span>
+        </div>
+      </div>
+
+      {/* Interactive Castle Stage */}
+      <div className="flex flex-1 items-center justify-center overflow-hidden">
+        <div
+          ref={stageRef}
+          onPointerDown={handleStageTap}
+          style={{ touchAction: "none" }}
+          className={`relative aspect-video h-full max-h-full w-auto max-w-full overflow-hidden rounded-[2rem] border-[6px] border-white bg-white shadow-2xl ${
+            selectedId ? "cursor-crosshair ring-4 ring-pink-300" : ""
+          }`}
+        >
+          <img
+            src="/api/media/art/realms/sticker_castle.png"
+            alt="Sticker Castle"
+            draggable={false}
+            className="h-full w-full object-cover select-none"
+          />
+
+          {/* Placed Stickers on Castle */}
+          {placedStickers.map((sticker) => (
+            <button
+              key={sticker.id}
+              type="button"
+              data-placed-sticker={sticker.id}
+              aria-label={sticker.name}
+              style={{
+                left: `${(sticker.placed_x ?? 0.5) * 100}%`,
+                top: `${(sticker.placed_y ?? 0.5) * 100}%`,
+                touchAction: "none",
+              }}
+              onPointerDown={(e) => handleStickerPointerDown(e, sticker)}
+              onPointerMove={handleStickerPointerMove}
+              onPointerUp={(e) => handleStickerPointerUp(e, sticker)}
+              onPointerCancel={(e) => {
+                if (e.pointerId === activePointerIdRef.current) {
+                  activePointerIdRef.current = null;
+                  setDraggingId(null);
+                  setDragPos(null);
+                }
+              }}
+              className={`tactile-btn absolute -translate-x-1/2 -translate-y-1/2 rounded-full p-1 transition-transform ${
+                selectedId === sticker.id ? "scale-115 ring-4 ring-amber-400" : ""
+              }`}
+            >
+              <img
+                src={sticker.image_url}
+                alt={sticker.name}
+                draggable={false}
+                className="h-16 w-16 object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.3)] sm:h-22 sm:w-22"
+              />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Bottom Sticker Tray */}
+      <div className="flex min-h-[96px] items-center justify-center gap-3 overflow-x-auto rounded-3xl border-4 border-white bg-white/88 px-4 py-2.5 shadow-xl">
+        {trayStickers.length === 0 ? (
+          <p className="text-base font-bold text-slate-500">
+            Complete quests and open presents to earn magical castle stickers!
+          </p>
+        ) : (
+          trayStickers.map((sticker) => {
+            const isSelected = selectedId === sticker.id;
+            const isPlaced = sticker.placed_x !== null && sticker.placed_y !== null;
+            return (
+              <button
+                key={sticker.id}
+                type="button"
+                aria-label={`Sticker ${sticker.name}`}
+                style={{ touchAction: "none" }}
+                onPointerDown={(e) => handleStickerPointerDown(e, sticker)}
+                onPointerMove={handleStickerPointerMove}
+                onPointerUp={(e) => handleStickerPointerUp(e, sticker)}
+                onPointerCancel={() => {
+                  setDraggingId(null);
+                  setDragPos(null);
+                }}
+                className={`tactile-btn kid-target relative flex h-[74px] w-[74px] shrink-0 items-center justify-center rounded-2xl border-3 p-1.5 shadow ${
+                  isSelected
+                    ? "border-pink-500 bg-pink-50 ring-4 ring-pink-200"
+                    : isPlaced
+                      ? "border-emerald-300 bg-emerald-50/70"
+                      : "border-amber-300 bg-amber-50"
+                }`}
+              >
+                <img
+                  src={sticker.image_url}
+                  alt={sticker.name}
+                  draggable={false}
+                  className="h-full w-full object-contain"
+                />
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {/* Floating Dragging Ghost Sticker */}
+      {activeDraggingSticker && dragPos && movedRef.current && (
+        <img
+          src={activeDraggingSticker.image_url}
+          alt=""
+          style={{
+            transform: `translate3d(${dragPos.x - 42}px, ${dragPos.y - 42}px, 0)`,
+          }}
+          className="pointer-events-none fixed top-0 left-0 z-50 h-22 w-22 object-contain drop-shadow-2xl"
+        />
+      )}
+    </div>
+  );
+};

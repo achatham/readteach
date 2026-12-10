@@ -1,0 +1,343 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowRight, Sparkles, Volume2, Wand2 } from "lucide-react";
+import { recordTrial } from "../api";
+import { player } from "../audio/player";
+import { recorder } from "../audio/recorder";
+import { soundFx } from "../audio/soundFx";
+import type { Profile, TrialResponse, WordDoorChoice, WordDoorsItem } from "../types";
+import { CompanionAvatar } from "./CompanionAvatar";
+import { PhonicsWord } from "./PhonicsWord";
+
+interface WordDoorsActivityProps {
+  item: WordDoorsItem;
+  childId: string;
+  sessionId: string;
+  nodeId: string;
+  profile: Profile;
+  onComplete: (result: TrialResponse | null) => void | Promise<void>;
+}
+
+const DOOR_PALETTES = [
+  "from-sky-100 via-white to-indigo-100 border-sky-400",
+  "from-rose-100 via-white to-amber-100 border-rose-400",
+  "from-emerald-100 via-white to-teal-100 border-teal-400",
+];
+
+export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
+  item,
+  childId,
+  sessionId,
+  nodeId,
+  profile,
+  onComplete,
+}) => {
+  const [solvedWord, setSolvedWord] = useState<string | null>(null);
+  const [wobbleWord, setWobbleWord] = useState<string | null>(null);
+  const [wrongWords, setWrongWords] = useState<Set<string>>(new Set());
+  const [hintRevealed, setHintRevealed] = useState(false);
+  const [speechBubble, setSpeechBubble] = useState<string | null>(null);
+
+  const mountedAtRef = useRef<number>(performance.now());
+  const attemptsRef = useRef<number>(0);
+  const submittingRef = useRef<boolean>(false);
+  const advanceTimerRef = useRef<number | null>(null);
+  const pendingTrialsRef = useRef<Promise<TrialResponse | null>[]>([]);
+  const latestResultRef = useRef<TrialResponse | null>(null);
+  const hadRetryRef = useRef<boolean>(false);
+  const hintUsedRef = useRef<boolean>(false);
+  const hasAdvancedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (advanceTimerRef.current !== null) {
+      window.clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    setSolvedWord(null);
+    setWobbleWord(null);
+    setWrongWords(new Set());
+    setHintRevealed(false);
+    setSpeechBubble(null);
+
+    mountedAtRef.current = performance.now();
+    attemptsRef.current = 0;
+    submittingRef.current = false;
+    pendingTrialsRef.current = [];
+    latestResultRef.current = null;
+    hadRetryRef.current = false;
+    hintUsedRef.current = false;
+    hasAdvancedRef.current = false;
+
+    void recorder.startRecording();
+    // Play target word FIRST so fast taps never skip the target audio
+    void player.playSequence([item.target_audio_url, item.prompt_audio_url]);
+
+    return () => {
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current);
+      }
+      recorder.abort();
+    };
+  }, [item]);
+
+  const finishAndAdvance = useCallback(async () => {
+    if (hasAdvancedRef.current) return;
+    hasAdvancedRef.current = true;
+    if (advanceTimerRef.current !== null) {
+      window.clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    const settled = await Promise.allSettled(pendingTrialsRef.current);
+    let finalRes: TrialResponse | null = latestResultRef.current;
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled" && outcome.value) {
+        if (outcome.value.queue_retry) hadRetryRef.current = true;
+        finalRes = outcome.value;
+      }
+    }
+    if (hadRetryRef.current) {
+      finalRes = finalRes
+        ? { ...finalRes, queue_retry: true }
+        : ({ queue_retry: true } as TrialResponse);
+    }
+    try {
+      await onComplete(finalRes);
+    } catch {
+      hasAdvancedRef.current = false;
+      submittingRef.current = false;
+    }
+  }, [onComplete]);
+
+  const handleChooseDoor = (choice: WordDoorChoice) => {
+    if (submittingRef.current || solvedWord) return;
+    submittingRef.current = true;
+
+    const nowMs = Math.round(performance.now() - mountedAtRef.current);
+    attemptsRef.current += 1;
+    const attemptNum = attemptsRef.current;
+    const assisted = hintUsedRef.current || attemptNum > 1;
+
+    if (choice.is_target) {
+      // Synchronous celebration BEFORE any async upload/API call
+      setSpeechBubble(null);
+      setSolvedWord(choice.word);
+      soundFx.playSuccessChime();
+      void player.playUrl(item.target_audio_url);
+
+      const trialPromise = (async () => {
+        const recorded = await recorder.stopRecording();
+        const clipId = await Promise.race([
+          recorder.uploadClip(recorded, {
+            childId,
+            sessionId,
+            nodeId,
+            contextType: "qa_trial",
+            expectedText: item.target_word,
+          }),
+          new Promise<null>((r) => window.setTimeout(() => r(null), 650)),
+        ]);
+
+        const res = await recordTrial(childId, {
+          session_id: sessionId,
+          node_id: nodeId,
+          skill_id: item.skill_id,
+          activity_type: "word_doors",
+          target_word: item.target_word,
+          prompt_text: item.target_word,
+          scaffold_level: item.scaffold_level,
+          response_json: {
+            chosen: choice.word,
+            attempts: attemptNum,
+            assisted,
+          },
+          correct: true,
+          rt_ms: nowMs,
+          first_tap_ms: nowMs,
+          distractor_chosen: null,
+          audio_clip_id: clipId,
+        }).catch(() => null);
+
+        if (res?.queue_retry) hadRetryRef.current = true;
+        latestResultRef.current = res;
+        return res;
+      })();
+
+      pendingTrialsRef.current.push(trialPromise);
+      advanceTimerRef.current = window.setTimeout(() => {
+        void finishAndAdvance();
+      }, 1150);
+    } else {
+      // Synchronous neutral oops + wobble BEFORE any async upload/API call
+      soundFx.playOopsTone();
+      setWobbleWord(choice.word);
+      setWrongWords((prev) => new Set(prev).add(choice.word));
+
+      const trialPromise = (async () => {
+        const recorded = await recorder.stopRecording();
+        const clipId = await Promise.race([
+          recorder.uploadClip(recorded, {
+            childId,
+            sessionId,
+            nodeId,
+            contextType: "qa_trial",
+            expectedText: item.target_word,
+          }),
+          new Promise<null>((r) => window.setTimeout(() => r(null), 650)),
+        ]);
+
+        const res = await recordTrial(childId, {
+          session_id: sessionId,
+          node_id: nodeId,
+          skill_id: item.skill_id,
+          activity_type: "word_doors",
+          target_word: item.target_word,
+          prompt_text: item.target_word,
+          scaffold_level: item.scaffold_level,
+          response_json: {
+            chosen: choice.word,
+            confusion_tag: choice.confusion_tag,
+            attempts: attemptNum,
+            assisted: hintUsedRef.current,
+          },
+          correct: false,
+          rt_ms: nowMs,
+          first_tap_ms: nowMs,
+          distractor_chosen: choice.word,
+          audio_clip_id: clipId,
+        }).catch(() => null);
+
+        if (res?.queue_retry) hadRetryRef.current = true;
+        if (res?.hasty_tap) {
+          setSpeechBubble("Whoa speedy! Let's look at every sound.");
+          void player.playUrl(res.hasty_audio_url);
+        }
+        return res;
+      })();
+
+      pendingTrialsRef.current.push(trialPromise);
+
+      window.setTimeout(() => {
+        setWobbleWord((prev) => (prev === choice.word ? null : prev));
+        submittingRef.current = false;
+        void recorder.startRecording();
+      }, 450);
+    }
+  };
+
+  return (
+    <div className="relative flex h-full w-full flex-col items-center justify-between gap-4 px-4 py-4 sm:px-8 sm:py-6">
+      <div className="flex w-full max-w-4xl items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <CompanionAvatar
+            avatarId={profile.avatar_id}
+            equippedProps={profile.equipped_props}
+            danceStyle={solvedWord ? "fairy_spin" : null}
+            speechText={speechBubble}
+            size="sm"
+          />
+          <div className="rounded-2xl border-2 border-purple-200 bg-white/90 px-4 py-2 shadow-sm">
+            <p className="text-base sm:text-lg font-bold text-[#2a2138]">
+              Tap the magic door!
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {item.scaffold_level === 1 && !hintRevealed && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.playStarShine();
+                hintUsedRef.current = true;
+                setHintRevealed(true);
+              }}
+              aria-label="Pip sparkle hint"
+              className="tactile-btn kid-target flex h-16 items-center gap-2 rounded-2xl border-2 border-amber-300 bg-amber-100 px-4 font-bold text-amber-800 shadow"
+            >
+              <Wand2 className="h-6 w-6" />
+              <span className="hidden sm:inline">Hint</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.playTileTap();
+              void player.playUrl(item.target_audio_url);
+            }}
+            aria-label="Hear target word"
+            className="tactile-btn kid-target flex h-18 items-center gap-3 rounded-full border-4 border-white bg-gradient-to-r from-pink-500 to-amber-400 px-7 text-xl font-bold text-white shadow-xl"
+          >
+            <Volume2 className="h-8 w-8" />
+            <span>Listen</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid w-full max-w-4xl flex-1 grid-cols-1 items-center gap-5 py-2 sm:grid-cols-3 sm:gap-7">
+        {item.choices.map((choice, idx) => {
+          const isSolved = solvedWord === choice.word;
+          const isWobbling = wobbleWord === choice.word;
+          const wasWrong = wrongWords.has(choice.word);
+          const palette = DOOR_PALETTES[idx % DOOR_PALETTES.length];
+
+          return (
+            <button
+              key={choice.word}
+              type="button"
+              data-door-word={choice.word}
+              disabled={Boolean(solvedWord)}
+              onClick={() => handleChooseDoor(choice)}
+              className={`tactile-btn kid-target relative flex h-56 flex-col items-center justify-center rounded-t-[4.5rem] rounded-b-3xl border-[6px] bg-gradient-to-b px-4 py-6 shadow-xl transition-all sm:h-72 ${palette} ${
+                isWobbling ? "animate-wobble" : ""
+              } ${
+                isSolved
+                  ? "scale-105 border-emerald-400 bg-emerald-50 ring-8 ring-emerald-200"
+                  : wasWrong
+                    ? "opacity-55"
+                    : ""
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="absolute top-4 h-3 w-12 rounded-full bg-amber-300/80 shadow-inner"
+              />
+              <span
+                aria-hidden="true"
+                className="absolute right-4 top-1/2 h-5 w-5 -translate-y-1/2 rounded-full border-2 border-amber-500 bg-amber-300 shadow"
+              />
+
+              <PhonicsWord
+                wordData={choice.word_token}
+                hintRevealed={hintRevealed}
+                autoHintOnS1={true}
+                interactive={false}
+                disableWordTap={true}
+                size="xl"
+              />
+
+              {isSolved && (
+                <div className="mt-4 flex items-center gap-1.5 rounded-full bg-emerald-500 px-4 py-1.5 text-base font-bold text-white shadow">
+                  <Sparkles className="h-4 w-4" />
+                  <span>Open!</span>
+                </div>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex h-16 items-center justify-center">
+        {solvedWord && (
+          <button
+            type="button"
+            onClick={() => void finishAndAdvance()}
+            className="tactile-btn kid-target flex h-16 items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-500 px-8 text-xl font-bold text-white shadow-lg"
+          >
+            <span>Next</span>
+            <ArrowRight className="h-6 w-6" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,635 @@
+"""Idempotent art asset generator for ReadQuest Chapter 1 using gemini-nano-banana-3."""
+
+from __future__ import annotations
+
+import argparse
+import io
+import sys
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+from PIL import Image
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from backend.media.gemini_client import create_client, generate_image_bytes
+
+MEDIA_ART_DIR = ROOT_DIR / "data" / "media" / "art"
+
+STYLE_BIBLE = (
+    "Warm whimsical children's picture-book gouache and soft felt-puppet theatrical "
+    "illustration, cozy hand-painted brushstrokes, joyful kid-friendly expressions, "
+    "bright pastel and jewel tones, soft warm lighting. "
+    "CRITICAL: strictly ZERO text, ZERO letters, ZERO words, ZERO numbers, "
+    "ZERO captions, and ZERO written signs anywhere in the image."
+)
+
+ISOLATED_CUTOUT_STYLE = (
+    "Single centered whimsical storybook sticker/prop illustration isolated on a "
+    "completely flat pure solid white (#FFFFFF) background, crisp clean edges, "
+    "no drop shadow on the background, no frame, no border, no extra clutter, "
+    "warm children's gouache and felt craft style. "
+    "CRITICAL: strictly ZERO text, ZERO letters, ZERO numbers, ZERO words."
+)
+
+# Canonical character descriptions for cross-scene consistency
+CHAR_PAM = (
+    "Pam, a cheerful storybook rainbow princess with warm brown skin, puffy dark curls "
+    "with colorful rainbow hair clips, a pastel rainbow-tiered dress, and a kind bright smile"
+)
+CHAR_PIP = (
+    "Pip, a tiny joyful giggle fairy with rosy cheeks, sunny blonde pigtails, "
+    "shimmering translucent pastel wings, a mint-green petal dress, and a star-tipped wand"
+)
+CHAR_GUS = (
+    "Gus, an original fuzzy cobalt-blue felt hand puppet with big expressive googly eyes, "
+    "a messy tuft of bright orange yarn hair, a soft round red felt nose, and a wide cheerful hinged smile"
+)
+CHAR_MIM = (
+    "Mim, an original fuzzy magenta felt hand puppet diva with fluffy plum yarn curls, "
+    "a tiny sparkly gold star hairclip, big expressive googly eyes with playful lashes, and a radiant hinged smile"
+)
+CHAR_FISH = (
+    "a cute plump bubblegum-pink cartoon fish with big friendly eyes, sparkly coral fins, and a joyful grin"
+)
+
+
+@dataclass(frozen=True)
+class ArtSpec:
+    group: str
+    rel_path: str
+    aspect_ratio: str
+    prompt: str
+    cutout_alpha: bool = False
+    target_size: tuple[int, int] | None = None
+
+
+def build_static_specs() -> list[ArtSpec]:
+    """Return specs for companions, realms, stickers, props, and silly scenes."""
+    specs: list[ArtSpec] = [
+        # 2.2 Companions (4)
+        ArtSpec(
+            group="companions",
+            rel_path="companions/pam.png",
+            aspect_ratio="1:1",
+            target_size=(768, 768),
+            prompt=(
+                f"Head-and-shoulders storybook portrait of {CHAR_PAM}, wearing a tiny subtle gold headband, "
+                "looking warmly at the viewer, centered comfortably with breathing room inside a clean "
+                "solid soft warm cream-pastel background (#FFF8EE) with zero borders or frames. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="companions",
+            rel_path="companions/pip.png",
+            aspect_ratio="1:1",
+            target_size=(768, 768),
+            prompt=(
+                f"Upper-body storybook portrait of {CHAR_PIP}, giggling brightly while holding her "
+                "tiny star wand, centered comfortably with breathing room inside a clean solid soft "
+                "warm mint-cream pastel background (#F4FBF7) with zero borders or frames. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="companions",
+            rel_path="companions/gus.png",
+            aspect_ratio="1:1",
+            target_size=(768, 768),
+            prompt=(
+                f"Theatrical waist-up portrait of {CHAR_GUS}, stitched fuzzy felt fabric texture clearly visible, "
+                "no human hands visible, centered comfortably inside a clean solid soft warm sky-cream "
+                "pastel background (#F3F8FF) with zero borders or frames. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="companions",
+            rel_path="companions/mim.png",
+            aspect_ratio="1:1",
+            target_size=(768, 768),
+            prompt=(
+                f"Theatrical waist-up portrait of {CHAR_MIM}, stitched fuzzy felt fabric texture clearly visible, "
+                "posing cheerfully like a stage singer, no human hands visible, centered comfortably inside a clean "
+                "solid soft warm blush-cream pastel background (#FFF4FA) with zero borders or frames. "
+                + STYLE_BIBLE
+            ),
+        ),
+        # 2.3 Realms & Sticker Castle (4)
+        ArtSpec(
+            group="realms",
+            rel_path="realms/realm_1.png",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide panoramic children's storybook landscape of Rainbow Meadow: rolling emerald green hills, "
+                "giant colorful pastel wildflowers, a gentle sparkling turquoise stream with stepping stones, "
+                "fluffy cream clouds, and a glowing rainbow arching across a bright golden morning sky. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/realm_2.png",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide panoramic children's storybook landscape of Fairy Cake Castle: a whimsical pastel castle "
+                "shaped like frosted vanilla and berry celebration cakes with candy-striped spires, whipped cream "
+                "clouds, glowing fairy lanterns, and a winding rainbow cobblestone path beside a sparkling lake. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/realm_3.png",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide panoramic children's storybook scene of Fuzzy Puppet Theater: an enchanting cozy outdoor "
+                "puppet theater plaza with grand plush crimson velvet stage curtains, carved wooden arches, "
+                "golden star garlands, glowing warm fairy string lights, and colorful blank bunting pennants. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/sticker_castle.png",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide 16:9 enchanted storybook castle courtyard terrace ready for decorating: grand pastel "
+                "sandstone and lavender castle walls with open archways, sunny green lawn terraces, cozy empty "
+                "courtyard flagstones, fluffy sky clouds above, and distant rainbow hills. Spacious uncluttered "
+                "composition so kids can place stickers anywhere, with NO characters or stickers already placed. "
+                + STYLE_BIBLE
+            ),
+        ),
+        # 2.4 Stickers (8)
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_crown.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A sparkly golden princess crown set with bright rainbow-colored oval gemstones and little star tips. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_wand.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A magical golden star-tipped fairy wand tilted diagonally with fluttering pastel rainbow ribbons. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_unicorn.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A cute chubby smiling cream-pastel baby unicorn sitting happily with a rainbow-striped mane and golden horn. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_cupcake.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A joyful tall bakery cupcake in a pastel striped wrapper topped with swirling rainbow frosting, sprinkles, and a bright red cherry. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_rainbow.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A cheerful pastel rainbow arc resting between two fluffy smiling cream clouds with little golden stars. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_puppet.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "An original adorable sunny-yellow fuzzy felt hand puppet character with teal yarn hair, googly eyes, and a happy smile. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_butterfly.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A symmetrical joyful fairy butterfly with vibrant magenta, turquoise, and gold patterned wings. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_castle_flag.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A festive royal purple and gold pennant castle flag fluttering on a little golden pole with a star finial and a small painted heart emblem (no letters). "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        # 2.5 Companion Props (4)
+        ArtSpec(
+            group="props",
+            rel_path="props/prop_tiara.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "Front-facing sparkly gold star tiara headband studded with pastel pink and aqua jewels, centered horizontally. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="props",
+            rel_path="props/prop_wings.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "Front-facing symmetrical pair of shimmering translucent pastel iridescent fairy wings spread wide open. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="props",
+            rel_path="props/prop_glasses.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "Front-facing chunky whimsical pastel teal star-rimmed round eyeglasses with pale sky-tinted translucent lenses. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="props",
+            rel_path="props/prop_bowtie.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "Front-facing oversized cheerful felt bow tie in rainbow pastel polka dots with tidy stitched center knot. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        # 2.8 Silly Sentence Minimal-Pair Illustrations (12)
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u1_fish_shop.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_FISH} wearing cool dark sunglasses, perched behind a cheerful wooden counter inside a tiny sunny toy shop filled with colorful balls, blocks, and plush toys. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u1_fish_ship.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_FISH} wearing a tiny sailor cap and steering a big bright red painted wooden toy ship across sparkling blue bathwater waves. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u1_fish_dish.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_FISH} splashing happily with sparkling water droplets inside a giant fancy bright red polka-dot ceramic teacup dish on a sunny table. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u1_pip_shell.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PIP} sitting triumphantly on top of a giant glowing pink and iridescent rainbow seashell on a sunny pastel sandy beach. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u2_fish_cape.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_FISH} zooming joyfully through sunny clouds wearing a dramatic flowing bright red superhero cape fluttering behind it. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u2_pam_cake.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PAM} cheerfully swirling pink frosting onto a huge towering pastel birthday cake on a picnic table beside a sparkling blue lake. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u2_mim_gate.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_MIM} happily waving a bright red cone party hat with pompoms while standing beside an ornate sparkly flower-covered garden gate. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u2_gus_cave.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} sitting cross-legged and playing a cheerful colorful wooden board game with dice inside a cozy cave glowing with pastel amethyst and teal crystals. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u3_chick_chip.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                "A plump adorable fluffy yellow baby chick wearing a tiny smile, sitting proudly on top of a giant golden wavy crunchy potato chip on a picnic plate. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u3_gus_mim_cake.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} and {CHAR_MIM} side by side at a cozy kitchen table happily chopping and scooping a rich chocolate layer cake with big wooden spoons. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u3_pip_chest.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PIP} perched playfully with her star wand guarding a big bright red and gold wooden treasure chest overflowing with shiny gems on a wooden ship deck. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u3_pam_chick.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PAM} smiling warmly and chatting and laughing with a cute fluffy pink baby chick perched on a bright golden storybook garden gate. "
+                + STYLE_BIBLE
+            ),
+        ),
+    ]
+    return specs
+
+
+def build_book_specs() -> list[ArtSpec]:
+    """Build the 15 Showtime mini-book page specs from backend.curriculum."""
+    from backend.curriculum import BOOK_BY_ID
+
+    book_settings = {
+        "book_u1": "Setting: sunny Rainbow Meadow, turquoise creek, bright red toy wooden ship, giant pink seashell, and cozy wooden fish shop.",
+        "book_u2": "Setting: Fairy Cake Castle beside a sparkling lake, pastel garden gate, glowing crystal cave, and sunny wooden crate.",
+        "book_u3": "Setting: wooden toy ship deck and cozy Fuzzy Puppet Theater with warm lantern lights.",
+    }
+    specs: list[ArtSpec] = []
+    for book_id in ("book_u1", "book_u2", "book_u3"):
+        book = BOOK_BY_ID.get(book_id)
+        if not book:
+            continue
+        pages = book.get("pages", [])
+        title = book.get("title", book_id)
+        setting = book_settings.get(book_id, "")
+        for idx, page in enumerate(pages, start=1):
+            page_text = page.get("text", "") if isinstance(page, dict) else str(page)
+            specs.append(
+                ArtSpec(
+                    group="books",
+                    rel_path=f"books/{book_id}_p{idx}.png",
+                    aspect_ratio="4:3",
+                    target_size=(960, 720),
+                    prompt=(
+                        f"Children's storybook page illustration for '{title}' (page {idx} of 5). "
+                        f"Illustrate this exact scene faithfully and playfully: \"{page_text}\". "
+                        f"{setting} "
+                        f"Keep character designs consistent: {CHAR_PAM}; {CHAR_PIP}; {CHAR_GUS}; {CHAR_MIM}; {CHAR_FISH}; and a plump cute fluffy yellow baby chick. "
+                        + STYLE_BIBLE
+                    ),
+                )
+            )
+    return specs
+
+
+def is_valid_png(path: Path, min_dim: int = 128) -> bool:
+    """Verify file exists, parses as a real PNG, and meets minimum dimensions."""
+    if not path.is_file() or path.stat().st_size < 1024:
+        return False
+    try:
+        with Image.open(path) as img:
+            if img.format != "PNG":
+                return False
+            w, h = img.size
+            img.verify()
+        return w >= min_dim and h >= min_dim
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def border_floodfill_alpha(img: Image.Image) -> Image.Image:
+    """Remove solid bright background connected to image borders while keeping interior whites intact."""
+    rgba = img.convert("RGBA")
+    arr = np.array(rgba, dtype=np.uint8)
+    h, w, _ = arr.shape
+    rgb = arr[:, :, :3].astype(np.int16)
+
+    # Sample the 4 corner patches to estimate background RGB
+    corners = np.concatenate(
+        [
+            rgb[:8, :8].reshape(-1, 3),
+            rgb[:8, -8:].reshape(-1, 3),
+            rgb[-8:, :8].reshape(-1, 3),
+            rgb[-8:, -8:].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    bg_rgb = np.median(corners, axis=0)
+    # Only apply border cutout if background is light/pastel-white
+    if float(np.mean(bg_rgb)) < 215.0:
+        return rgba
+
+    dist = np.sqrt(np.sum((rgb - bg_rgb) ** 2, axis=2))
+    bright_neutral = (np.min(rgb, axis=2) >= 210) & ((np.max(rgb, axis=2) - np.min(rgb, axis=2)) <= 36)
+    bg_candidate = (dist <= 38.0) & bright_neutral
+
+    visited = np.zeros((h, w), dtype=bool)
+    q: deque[tuple[int, int]] = deque()
+    for x in range(w):
+        for y in (0, h - 1):
+            if bg_candidate[y, x] and not visited[y, x]:
+                visited[y, x] = True
+                q.append((y, x))
+    for y in range(h):
+        for x in (0, w - 1):
+            if bg_candidate[y, x] and not visited[y, x]:
+                visited[y, x] = True
+                q.append((y, x))
+
+    while q:
+        cy, cx = q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and bg_candidate[ny, nx]:
+                visited[ny, nx] = True
+                q.append((ny, nx))
+
+    alpha = arr[:, :, 3].astype(np.float32)
+    alpha[visited] = 0.0
+
+    # Soften 1px fringe bordering the transparent region to avoid jagged white halos
+    padded = np.pad(visited, 1, mode="constant", constant_values=True)
+    touching_bg = (
+        (~visited)
+        & (padded[:-2, 1:-1] | padded[2:, 1:-1] | padded[1:-1, :-2] | padded[1:-1, 2:])
+    )
+    edge_soft = touching_bg & (dist <= 72.0) & (np.min(rgb, axis=2) >= 185)
+    alpha[edge_soft] = np.clip((dist[edge_soft] - 25.0) / 47.0, 0.15, 1.0) * 255.0
+
+    arr[:, :, 3] = np.clip(alpha, 0, 255).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGBA")
+
+
+def save_processed_png(raw_bytes: bytes, dest: Path, spec: ArtSpec) -> None:
+    """Decode generated image bytes, optionally apply alpha cutout & resize, and save PNG atomically."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        img.load()
+        if spec.cutout_alpha:
+            processed = border_floodfill_alpha(img)
+        else:
+            processed = img.convert("RGB")
+        if spec.target_size:
+            processed = processed.resize(spec.target_size, Image.Resampling.LANCZOS)
+        tmp_path = dest.with_suffix(".tmp.png")
+        processed.save(tmp_path, format="PNG", optimize=True)
+        tmp_path.replace(dest)
+
+
+def generate_one(client, spec: ArtSpec, force: bool = False) -> tuple[str, str]:
+    """Generate a single image if missing/invalid or forced."""
+    dest = MEDIA_ART_DIR / spec.rel_path
+    if not force and is_valid_png(dest):
+        return spec.rel_path, "cached"
+
+    raw_bytes, _mime = generate_image_bytes(
+        client,
+        spec.prompt,
+        aspect_ratio=spec.aspect_ratio,
+    )
+    save_processed_png(raw_bytes, dest, spec)
+    return spec.rel_path, "generated"
+
+
+def collect_specs(groups: Iterable[str], only: str | None = None) -> list[ArtSpec]:
+    group_set = {g.strip() for g in groups if g.strip()}
+    all_specs = build_static_specs() + build_book_specs()
+    if "all" not in group_set:
+        all_specs = [s for s in all_specs if s.group in group_set]
+    if only:
+        all_specs = [s for s in all_specs if only in s.rel_path]
+    return all_specs
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate ReadQuest Chapter 1 art assets.")
+    parser.add_argument("--force", action="store_true", help="Regenerate existing valid PNGs.")
+    parser.add_argument("--limit", type=int, default=0, help="Maximum images to process (0 = all).")
+    parser.add_argument("--workers", type=int, default=4, help="Worker thread pool size.")
+    parser.add_argument(
+        "--group",
+        default="all",
+        help="Comma-separated groups: all,companions,realms,stickers,props,silly,books",
+    )
+    parser.add_argument("--only", default=None, help="Substring filter on relative path.")
+    args = parser.parse_args()
+
+    groups = args.group.split(",")
+    specs = collect_specs(groups, only=args.only)
+    if args.limit > 0:
+        specs = specs[: args.limit]
+
+    if not specs:
+        print("No matching art specs found (hint: books require backend/curriculum.py).")
+        return 0
+
+    client = create_client()
+    print(f"Processing {len(specs)} art assets with {args.workers} workers...")
+
+    failures: list[tuple[str, str]] = []
+    counts = {"generated": 0, "cached": 0}
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futs = {pool.submit(generate_one, client, spec, args.force): spec for spec in specs}
+        for fut in as_completed(futs):
+            spec = futs[fut]
+            try:
+                rel, status = fut.result()
+                counts[status] += 1
+                print(f"[{status}] {rel}")
+            except Exception as exc:  # noqa: BLE001
+                failures.append((spec.rel_path, str(exc)))
+                print(f"[FAILED] {spec.rel_path}: {exc}", file=sys.stderr)
+
+    print(
+        f"Art summary: generated={counts['generated']} cached={counts['cached']} failed={len(failures)}"
+    )
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

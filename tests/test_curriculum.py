@@ -1,0 +1,249 @@
+"""Tests for ReadQuest Chapter 1 strict L55 curriculum integrity and PhonicsWord tokenization."""
+
+from __future__ import annotations
+
+from backend.curriculum import (
+    MINI_BOOKS,
+    NODES,
+    PHONEME_IDS,
+    RAW_SWITCH_IT_CHAINS,
+    SILLY_BY_ID,
+    SILLY_SENTENCES,
+    VALID_SEGMENT_KINDS,
+    WORD_DOORS_BY_NODE,
+    build_book_payload,
+    build_phonics_word,
+    build_sentence_tokens,
+    build_switch_it_chain,
+    build_word_door_item,
+    get_all_curriculum_words,
+    is_word_decodable_for_unit,
+    strip_word_punctuation,
+    validate_curriculum,
+    word_grapheme_tiles,
+)
+
+
+def test_validate_curriculum_passes() -> None:
+    report = validate_curriculum()
+    assert report["ok"] is True
+    assert report["silly_sentences_count"] == 12
+    assert len(NODES) == 12
+    assert len(MINI_BOOKS) == 3
+    for bid, stats in report["books"].items():
+        assert 45 <= stats["word_count"] <= 58, f"{bid} count={stats['word_count']}"
+        assert stats["decodability"] == 1.0
+
+
+def test_strict_l55_rejects_blends_and_drill_ck_ll() -> None:
+    # Blends rejected everywhere
+    for blend_word in ["splash", "clap", "crate", "pink", "chest", "best", "crunch", "munch", "bench", "rest", "bent"]:
+        assert is_word_decodable_for_unit(blend_word, 3, allow_book_specials=False) is False
+        assert is_word_decodable_for_unit(blend_word, 3, allow_book_specials=True) is False
+
+    # ck / ll words rejected in drills, only shell & chick allowed in books/stories
+    for drill_forbidden in ["shell", "chick", "back", "bell", "sell", "chill", "check", "deck"]:
+        assert is_word_decodable_for_unit(drill_forbidden, 3, allow_book_specials=False) is False
+
+    assert is_word_decodable_for_unit("shell", 1, allow_book_specials=True) is True
+    assert is_word_decodable_for_unit("chick", 3, allow_book_specials=True) is True
+    assert is_word_decodable_for_unit("chick", 1, allow_book_specials=True) is False
+
+    # Zero blends across all Switch-It chains, Word Doors, Silly Sentences, and Mini-Books
+    for node_id, spec in RAW_SWITCH_IT_CHAINS.items():
+        unit = next(n["unit"] for n in NODES if n["node_id"] == node_id)
+        for w in spec["words"]:
+            assert is_word_decodable_for_unit(w, unit, allow_book_specials=False)
+
+    for node_id, specs in WORD_DOORS_BY_NODE.items():
+        unit = next(n["unit"] for n in NODES if n["node_id"] == node_id)
+        for sp in specs:
+            for w in (sp.target, sp.distractors[0][0], sp.distractors[1][0]):
+                assert is_word_decodable_for_unit(w, unit, allow_book_specials=False)
+
+    for s in SILLY_SENTENCES:
+        for tok in s["text"].split():
+            _, clean, _ = strip_word_punctuation(tok)
+            if clean:
+                assert is_word_decodable_for_unit(clean, s["unit"], allow_book_specials=True)
+
+    for b in MINI_BOOKS:
+        for page in b["pages"]:
+            for tok in page.split():
+                _, clean, _ = strip_word_punctuation(tok)
+                if clean:
+                    assert is_word_decodable_for_unit(clean, b["unit"], allow_book_specials=True)
+
+
+def test_phonics_word_cake_and_sight_words() -> None:
+    token = build_phonics_word("cake", scaffold_level=3)
+    assert token == {
+        "word": "cake",
+        "scaffold_level": 3,
+        "audio_url": "/api/media/audio/words/cake.mp3",
+        "segments": [
+            {
+                "text": "c",
+                "grapheme_id": "c",
+                "kind": "consonant",
+                "audio_url": "/api/media/audio/phonemes/c.mp3",
+            },
+            {
+                "text": "a",
+                "grapheme_id": "a_e",
+                "kind": "long_vowel_target",
+                "macron": "ā",
+                "link_group": 1,
+                "audio_url": "/api/media/audio/phonemes/a_e.mp3",
+            },
+            {
+                "text": "k",
+                "grapheme_id": "k",
+                "kind": "consonant",
+                "audio_url": "/api/media/audio/phonemes/k.mp3",
+            },
+            {
+                "text": "e",
+                "grapheme_id": "a_e",
+                "kind": "silent_e",
+                "link_group": 1,
+                "audio_url": None,
+            },
+        ],
+    }
+
+    # Sight word 'A' must NEVER get phonemes/a.mp3
+    for sw in ["A", "the", "to", "is", "has", "of"]:
+        sw_tok = build_phonics_word(sw, scaffold_level=3)
+        assert sw_tok["is_sight_word"] is True
+        assert len(sw_tok["segments"]) == 1
+        assert sw_tok["segments"][0]["kind"] == "sight"
+        assert sw_tok["segments"][0]["audio_url"] == f"/api/media/audio/words/{sw.lower()}.mp3"
+
+
+def test_segmenter_handles_inflections_and_punctuation() -> None:
+    # Inflected Magic-e a_e
+    makes = build_phonics_word("makes", scaffold_level=3)
+    assert [s["kind"] for s in makes["segments"]] == [
+        "consonant",
+        "long_vowel_target",
+        "consonant",
+        "silent_e",
+        "consonant",
+    ]
+    assert makes["segments"][1]["macron"] == "ā"
+    assert makes["segments"][3]["audio_url"] is None
+
+    # Tied ck in book word 'chick'
+    chick = build_phonics_word("chick", scaffold_level=3)
+    assert [s["grapheme_id"] for s in chick["segments"]] == ["ch", "i", "ck"]
+    assert chick["segments"][2]["kind"] == "digraph"
+
+    # Sentence tokenization preserves casing & punctuation segments
+    tokens = build_sentence_tokens('Pip and Gus hop on a big red ship. "Rush!"', scaffold_level=3)
+    assert [t["clean_word"] for t in tokens] == [
+        "Pip", "and", "Gus", "hop", "on", "a", "big", "red", "ship", "Rush"
+    ]
+    assert tokens[8]["trailing"] == "."
+    assert tokens[8]["word_token"]["audio_url"] == "/api/media/audio/words/ship.mp3"
+    assert tokens[8]["word_token"]["segments"][-1]["kind"] == "punctuation"
+    assert tokens[9]["leading"] == '"'
+    assert tokens[9]["trailing"] == '!"'
+    assert tokens[9]["word_token"]["segments"][0]["kind"] == "punctuation"
+    assert tokens[9]["word_token"]["segments"][1]["text"] == "R"
+
+
+def test_switch_it_chains_one_grapheme_and_magic_e_tiles() -> None:
+    assert len(RAW_SWITCH_IT_CHAINS) == 9
+    for node_id in RAW_SWITCH_IT_CHAINS:
+        chain = build_switch_it_chain(node_id, scaffold_level=3)
+        assert len(chain) >= 5
+        assert chain[0]["changed_index"] is None
+        for idx, item in enumerate(chain):
+            bank_texts = {t["text"] for t in item["tile_bank"]}
+            assert set(item["target_graphemes"]).issubset(bank_texts)
+            if idx > 0:
+                prev = word_grapheme_tiles(chain[idx - 1]["target_word"])
+                curr = item["target_graphemes"]
+                assert item["changed_index"] is not None
+                if len(prev) == len(curr):
+                    diffs = [i for i, (a, b) in enumerate(zip(prev, curr)) if a != b]
+                    assert diffs == [item["changed_index"]]
+                else:
+                    assert abs(len(prev) - len(curr)) == 1
+
+    # Verify u1_l1 step 0 matches CONTRACT.md §5
+    u1 = build_switch_it_chain("u1_l1", scaffold_level=3)
+    assert u1[0]["chain_id"] == "u1_chain_1"
+    assert u1[0]["target_word"] == "fish"
+    assert u1[0]["target_graphemes"] == ["f", "i", "sh"]
+    assert any(t["grapheme_id"] == "w" for t in u1[0]["tile_bank"])
+
+    # P0-3: Verify Unit 2 Magic-e tile has grapheme_id='magic_e', audio_url=None, and a has a_e.mp3
+    for u2_node in ("u2_l1", "u2_l2", "u2_l3"):
+        u2_chain = build_switch_it_chain(u2_node, scaffold_level=3)
+        for step in u2_chain:
+            for tile in step["tile_bank"]:
+                assert tile["audio_url"] != "/api/media/audio/phonemes/e.mp3"
+            if step["target_word"].endswith("e"):
+                e_tile = next(t for t in step["tile_bank"] if t["text"] == "e")
+                a_tile = next(t for t in step["tile_bank"] if t["text"] == "a")
+                assert e_tile["grapheme_id"] == "magic_e"
+                assert e_tile["audio_url"] is None
+                assert a_tile["grapheme_id"] == "a_e"
+                assert a_tile["audio_url"] == "/api/media/audio/phonemes/a_e.mp3"
+
+
+def test_word_doors_silly_sentences_and_books_integrity() -> None:
+    expected_scenes = {
+        "silly_u1_fish_shop",
+        "silly_u1_fish_ship",
+        "silly_u1_fish_dish",
+        "silly_u1_pip_shell",
+        "silly_u2_fish_cape",
+        "silly_u2_pam_cake",
+        "silly_u2_mim_gate",
+        "silly_u2_gus_cave",
+        "silly_u3_chick_chip",
+        "silly_u3_gus_mim_cake",
+        "silly_u3_pip_chest",
+        "silly_u3_pam_chick",
+    }
+    assert {s["scene_id"] for s in SILLY_SENTENCES} == expected_scenes
+
+    # P0-8: s_u2_1 fish cape uses fish ship & fish dish decoys
+    assert set(SILLY_BY_ID["s_u2_1"]["distractor_scenes"]) == {
+        "silly_u1_fish_ship",
+        "silly_u1_fish_dish",
+    }
+
+    for node_id, specs in WORD_DOORS_BY_NODE.items():
+        for spec in specs:
+            door = build_word_door_item(spec, scaffold_level=3)
+            assert len(door["choices"]) == 3
+            assert sum(1 for c in door["choices"] if c["is_target"]) == 1
+            for c in door["choices"]:
+                if not c["is_target"]:
+                    assert c["confusion_tag"]
+                for seg in c["word_token"]["segments"]:
+                    assert seg["kind"] in VALID_SEGMENT_KINDS
+
+    # Per-word skill scaffolds in build_book_payload
+    b3 = build_book_payload(
+        "book_u3",
+        scaffold_level=3,
+        unlocked=True,
+        skill_scaffolds={"cvc_bd": 0, "sh": 1, "a_e": 2, "ch": 3},
+    )
+    assert len(b3["pages"]) == 5
+    assert 45 <= b3["word_count"] <= 58
+    p3_tokens = {t["clean_word"]: t["word_token"]["scaffold_level"] for t in b3["pages"][2]["tokens"]}
+    assert p3_tokens["Gus"] == 0
+    assert p3_tokens["chop"] == 3
+    assert p3_tokens["cake"] == 2
+    assert p3_tokens["dish"] == 1
+    assert p3_tokens["a"] == 0
+
+    all_words = get_all_curriculum_words()
+    assert {"fish", "ship", "cake", "chip", "makes", "waves", "shush"}.issubset(set(all_words))
+    assert len(PHONEME_IDS) == 32

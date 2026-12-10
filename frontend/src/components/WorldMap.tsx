@@ -1,0 +1,749 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  BookOpen,
+  Castle,
+  Check,
+  Film,
+  Lock,
+  Mic,
+  MicOff,
+  Play,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  Theater,
+  UserCheck,
+  X,
+} from "lucide-react";
+import { updateCompanion } from "../api";
+import { recorder, type MicPermissionState } from "../audio/recorder";
+import { soundFx } from "../audio/soundFx";
+import type { DanceStyle, MapNode, MapResponse, VideoItem } from "../types";
+import { CompanionAvatar } from "./CompanionAvatar";
+
+interface WorldMapProps {
+  mapData: MapResponse;
+  activeChildId: string;
+  onStartNode: (node: MapNode) => void;
+  onOpenVideo: (video: VideoItem) => void;
+  onOpenStickerCastle: () => void;
+  onOpenBookshelf: () => void;
+  onOpenParentLab: () => void;
+  onRefreshMap: () => void;
+}
+
+// 12 stepping-stone positions (% x, % y) curving playfully across the 3 realms
+const NODE_COORDS: { x: number; y: number }[] = [
+  // Unit 1: Rainbow Meadow (left third)
+  { x: 8, y: 66 },
+  { x: 16, y: 42 },
+  { x: 23, y: 64 },
+  { x: 30, y: 36 },
+  // Unit 2: Fairy Cake Castle (middle third)
+  { x: 41, y: 58 },
+  { x: 49, y: 34 },
+  { x: 56, y: 60 },
+  { x: 63, y: 34 },
+  // Unit 3: Fuzzy Puppet Theater (right third)
+  { x: 73, y: 58 },
+  { x: 81, y: 35 },
+  { x: 88, y: 62 },
+  { x: 93, y: 33 },
+];
+
+const DANCE_OPTIONS: DanceStyle[] = ["rainbow_twirl", "muppet_wiggle", "fairy_spin"];
+
+export const WorldMap: React.FC<WorldMapProps> = ({
+  mapData,
+  activeChildId,
+  onStartNode,
+  onOpenVideo,
+  onOpenStickerCastle,
+  onOpenBookshelf,
+  onOpenParentLab,
+  onRefreshMap,
+}) => {
+  const [micState, setMicState] = useState<MicPermissionState>(recorder.getState());
+  const [closetOpen, setClosetOpen] = useState(false);
+  const [theaterOpen, setTheaterOpen] = useState(false);
+  const [savingCloset, setSavingCloset] = useState(false);
+  const [previewDance, setPreviewDance] = useState<DanceStyle | null>(null);
+  const [lockedShakeId, setLockedShakeId] = useState<string | null>(null);
+
+  // Parent hold-2s + simple arithmetic gate
+  const [holdProgress, setHoldProgress] = useState(0);
+  const [gateOpen, setGateOpen] = useState(false);
+  const [gateA, setGateA] = useState(3);
+  const [gateB, setGateB] = useState(4);
+  const [gateAnswer, setGateAnswer] = useState("");
+  const [gateError, setGateError] = useState(false);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdStartRef = useRef<number>(0);
+
+  useEffect(() => {
+    return recorder.subscribe(setMicState);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current !== null) {
+        window.clearInterval(holdTimerRef.current);
+      }
+    };
+  }, []);
+
+  const nodes = mapData.nodes;
+  const currentActiveNodeIdx = useMemo(() => {
+    const firstUnlocked = nodes.findIndex((n) => n.status === "unlocked");
+    if (firstUnlocked >= 0) return firstUnlocked;
+    return Math.max(0, nodes.length - 1);
+  }, [nodes]);
+
+  const pathD = useMemo(() => {
+    const pts = nodes.map((_, i) => NODE_COORDS[i] ?? { x: 8 + i * 7.5, y: 50 });
+    if (pts.length === 0) return "";
+    return pts
+      .map((p, idx) => {
+        if (idx === 0) return `M ${p.x} ${p.y}`;
+        const prev = pts[idx - 1];
+        const cx = (prev.x + p.x) / 2;
+        return `C ${cx} ${prev.y}, ${cx} ${p.y}, ${p.x} ${p.y}`;
+      })
+      .join(" ");
+  }, [nodes]);
+
+  const startHoldParent = () => {
+    if (holdTimerRef.current !== null) window.clearInterval(holdTimerRef.current);
+    holdStartRef.current = performance.now();
+    setHoldProgress(4);
+    holdTimerRef.current = window.setInterval(() => {
+      const elapsed = performance.now() - holdStartRef.current;
+      const pct = Math.min(100, (elapsed / 2000) * 100);
+      setHoldProgress(pct);
+      if (pct >= 100) {
+        if (holdTimerRef.current !== null) {
+          window.clearInterval(holdTimerRef.current);
+          holdTimerRef.current = null;
+        }
+        setHoldProgress(0);
+        const a = 2 + Math.floor(Math.random() * 5);
+        const b = 2 + Math.floor(Math.random() * 5);
+        setGateA(a);
+        setGateB(b);
+        setGateAnswer("");
+        setGateError(false);
+        setGateOpen(true);
+      }
+    }, 50);
+  };
+
+  const cancelHoldParent = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearInterval(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    setHoldProgress(0);
+  };
+
+  const submitGate = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (Number(gateAnswer.trim()) === gateA + gateB) {
+      setGateOpen(false);
+      onOpenParentLab();
+    } else {
+      setGateError(true);
+      setGateAnswer("");
+    }
+  };
+
+  const handleNodeClick = (node: MapNode) => {
+    if (node.status === "locked") {
+      soundFx.playOopsTone();
+      setLockedShakeId(node.node_id);
+      window.setTimeout(() => setLockedShakeId(null), 500);
+      return;
+    }
+    soundFx.playTileTap();
+    onStartNode(node);
+  };
+
+  const handleChooseCompanion = async (avatarId: string) => {
+    setSavingCloset(true);
+    soundFx.playSuccessChime();
+    try {
+      await updateCompanion(activeChildId, avatarId, mapData.profile.equipped_props ?? []);
+      setPreviewDance(DANCE_OPTIONS[Math.floor(Math.random() * DANCE_OPTIONS.length)]);
+      window.setTimeout(() => setPreviewDance(null), 2600);
+      onRefreshMap();
+    } finally {
+      setSavingCloset(false);
+    }
+  };
+
+  const handleToggleProp = async (propId: string) => {
+    setSavingCloset(true);
+    soundFx.playStarShine();
+    const current = mapData.profile.equipped_props ?? [];
+    const next = current.includes(propId)
+      ? current.filter((p) => p !== propId)
+      : [...current, propId];
+    try {
+      await updateCompanion(activeChildId, mapData.profile.avatar_id, next);
+      onRefreshMap();
+    } finally {
+      setSavingCloset(false);
+    }
+  };
+
+  const companionCoords = NODE_COORDS[currentActiveNodeIdx] ?? { x: 12, y: 60 };
+
+  return (
+    <div className="safe-area-shell relative flex h-full w-full flex-col overflow-hidden bg-gradient-to-b from-[#bae6fd] via-[#fef3c7] to-[#fde68a]">
+      {/* 3 Illustrated Realm Backdrops blended side-by-side with soft feathered seams */}
+      <div className="pointer-events-none absolute inset-0">
+        <div className="grid h-full w-full grid-cols-3 opacity-80">
+          <div className="relative overflow-hidden">
+            <img
+              src="/api/media/art/realms/realm_1.png"
+              alt=""
+              className="h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-sky-200/35 via-transparent to-emerald-950/15" />
+          </div>
+          <div className="relative overflow-hidden">
+            <img
+              src="/api/media/art/realms/realm_2.png"
+              alt=""
+              className="h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-pink-200/35 via-transparent to-purple-950/15" />
+          </div>
+          <div className="relative overflow-hidden">
+            <img
+              src="/api/media/art/realms/realm_3.png"
+              alt=""
+              className="h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-indigo-200/35 via-transparent to-amber-950/15" />
+          </div>
+        </div>
+        <div
+          aria-hidden="true"
+          className="absolute inset-y-0 left-[33.33%] w-16 -translate-x-1/2 bg-gradient-to-r from-transparent via-amber-50/70 to-transparent"
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-y-0 left-[66.67%] w-16 -translate-x-1/2 bg-gradient-to-r from-transparent via-pink-50/70 to-transparent"
+        />
+      </div>
+
+      {/* Top Rainbow Star Constellation Sky & Subtle Adult Utility Strip */}
+      <header className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-4 pt-3 sm:px-6">
+        {/* Constellation Sky Pill */}
+        <div
+          aria-label={`Stars earned: ${mapData.total_stars}`}
+          className="flex items-center gap-2 rounded-full border-2 border-white/80 bg-[#241645]/82 px-4 py-2 shadow-lg backdrop-blur-md"
+        >
+          <div className="flex items-center gap-1.5">
+            {nodes.map((n, idx) => {
+              const lit = n.status === "completed";
+              return (
+                <span
+                  key={n.node_id}
+                  style={{ animationDelay: `${idx * 150}ms` }}
+                  className={`inline-flex items-center justify-center transition-transform ${
+                    lit ? "animate-star-twinkle scale-110 text-amber-300" : "text-white/25"
+                  }`}
+                >
+                  <Star
+                    className={`h-4 w-4 sm:h-5 sm:w-5 ${
+                      lit ? "fill-amber-300 drop-shadow-[0_0_6px_rgba(252,211,77,0.9)]" : ""
+                    }`}
+                  />
+                </span>
+              );
+            })}
+          </div>
+          <span className="ml-2 rounded-full bg-amber-400 px-2.5 py-0.5 text-sm font-bold text-[#241645]">
+            {mapData.total_stars}
+          </span>
+        </div>
+
+        {/* Subtle Parent & Active Profile Badge */}
+        <div className="flex items-center gap-2">
+          {/* Calm non-interactive active profile pill (switch inside Parent Lab) */}
+          <div
+            aria-label={`Active profile: ${mapData.profile.name}`}
+            className="flex h-11 items-center gap-1.5 rounded-full border-2 border-white/75 bg-white/85 px-4 text-sm font-bold text-[#4b3f5e] shadow-md backdrop-blur-sm"
+          >
+            <UserCheck className="h-4 w-4 text-pink-500" />
+            <span>{mapData.profile.name}</span>
+          </div>
+
+          {/* Compact Mic Status Badge (Parent grants mic permission once on tablet) */}
+          <button
+            type="button"
+            onClick={() => {
+              void recorder.requestPermission();
+            }}
+            aria-label={
+              micState === "granted" ? "Microphone enabled" : "Enable microphone for recordings"
+            }
+            title={
+              micState === "granted"
+                ? "Mic Ready (background recording active)"
+                : "Tap once to enable tablet microphone"
+            }
+            className={`tactile-btn flex h-12 items-center gap-1.5 rounded-full border-2 border-white/80 px-3.5 text-xs font-bold shadow-md backdrop-blur-sm ${
+              micState === "granted"
+                ? "bg-emerald-500/90 text-white"
+                : micState === "denied"
+                  ? "bg-rose-500/85 text-white"
+                  : "bg-white/85 text-[#4b3f5e]"
+            }`}
+          >
+            {micState === "granted" ? (
+              <Mic className="h-4 w-4" />
+            ) : (
+              <MicOff className="h-4 w-4" />
+            )}
+            <span className="hidden sm:inline">
+              {micState === "granted" ? "Mic On" : micState === "denied" ? "Mic Blocked" : "Mic"}
+            </span>
+          </button>
+
+          {/* Subtle Parent View Hold-2s Button */}
+          <button
+            type="button"
+            aria-label="Parent Lab (Hold 2 seconds)"
+            title="Hold 2 seconds for Parent Lab"
+            style={{ touchAction: "none" }}
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={startHoldParent}
+            onPointerUp={cancelHoldParent}
+            onPointerLeave={cancelHoldParent}
+            onPointerCancel={cancelHoldParent}
+            className="tactile-btn relative flex h-12 items-center gap-1.5 overflow-hidden rounded-full border-2 border-white/80 bg-[#2a2138]/80 px-4 text-xs font-bold text-white shadow-md backdrop-blur-sm"
+          >
+            {holdProgress > 0 && (
+              <span
+                style={{ width: `${holdProgress}%` }}
+                className="pointer-events-none absolute inset-y-0 left-0 bg-amber-400/55 transition-none"
+              />
+            )}
+            <SlidersHorizontal className="relative z-10 h-4 w-4" />
+            <span className="relative z-10 hidden sm:inline">Parent</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Winding Stepping-Stone Trail */}
+      <main className="relative z-10 flex-1 overflow-x-auto md:overflow-hidden">
+        <div className="relative h-full min-w-[820px] md:min-w-0">
+        {/* SVG Dashed Rainbow Trail Path */}
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          aria-hidden="true"
+        >
+          <path
+            d={pathD}
+            fill="none"
+            stroke="rgba(255,255,255,0.65)"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeDasharray="2.5 2.5"
+          />
+          <path
+            d={pathD}
+            fill="none"
+            stroke="rgba(251,191,36,0.55)"
+            strokeWidth="1"
+            strokeLinecap="round"
+            strokeDasharray="2.5 2.5"
+          />
+        </svg>
+
+        {/* Active Companion Floating Beside Current Quest */}
+        <div
+          style={{
+            left: `${Math.min(89, Math.max(6, companionCoords.x))}%`,
+            top: `${Math.max(12, companionCoords.y - 17)}%`,
+          }}
+          className="pointer-events-auto absolute z-20 -translate-x-1/2 -translate-y-1/2 transition-all duration-500"
+        >
+          <CompanionAvatar
+            avatarId={mapData.profile.avatar_id}
+            equippedProps={mapData.profile.equipped_props}
+            size="md"
+            onClick={() => {
+              soundFx.playStarShine();
+              setClosetOpen(true);
+            }}
+          />
+        </div>
+
+        {/* 12 Stepping-Stone Quest Medallions (Zero-Text for Child) */}
+        {nodes.map((node, idx) => {
+          const coord = NODE_COORDS[idx] ?? { x: 8 + idx * 7.5, y: 50 };
+          const isCompleted = node.status === "completed";
+          const isUnlocked = node.status === "unlocked";
+          const isLocked = node.status === "locked";
+          const isShowtime = node.node_type === "showtime";
+
+          return (
+            <button
+              key={node.node_id}
+              type="button"
+              data-node-id={node.node_id}
+              data-status={node.status}
+              aria-label={`Quest ${node.node_id}: ${node.title}`}
+              style={{ left: `${coord.x}%`, top: `${coord.y}%` }}
+              onClick={() => handleNodeClick(node)}
+              className={`tactile-btn kid-target absolute z-20 flex h-[72px] w-[72px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-4 shadow-xl transition-all sm:h-20 sm:w-20 ${
+                lockedShakeId === node.node_id ? "animate-wobble" : ""
+              } ${
+                isCompleted
+                  ? "border-amber-200 bg-gradient-to-br from-emerald-400 to-teal-500 text-white"
+                  : isUnlocked
+                    ? isShowtime
+                      ? "border-white bg-gradient-to-br from-rose-500 via-pink-500 to-amber-400 text-white ring-8 ring-amber-300/75 animate-pulse"
+                      : "border-white bg-gradient-to-br from-amber-400 via-orange-400 to-pink-500 text-white ring-8 ring-yellow-200/80"
+                    : "border-white/50 bg-slate-200/80 text-slate-500 backdrop-blur-sm"
+              }`}
+            >
+              {isLocked ? (
+                <Lock className="h-7 w-7" />
+              ) : isShowtime ? (
+                <Theater className="h-9 w-9 drop-shadow" />
+              ) : isCompleted ? (
+                <Check className="h-9 w-9 stroke-[3]" />
+              ) : (
+                <Play className="ml-1 h-9 w-9 fill-white drop-shadow" />
+              )}
+
+              {/* Earned Star Pip */}
+              {isCompleted && (
+                <span className="absolute -top-2 -right-2 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-amber-400 text-white shadow">
+                  <Star className="h-4 w-4 fill-white" />
+                </span>
+              )}
+
+              {/* Unit-1/2/3 Intro Video Film Icon Indicator */}
+              {!isLocked && node.intro_video_url && (
+                <span className="absolute -bottom-2 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-purple-600 text-white shadow">
+                  <Film className="h-3.5 w-3.5" />
+                </span>
+              )}
+
+              {/* Subtle numeral pill only (no reading words) */}
+              <span className="absolute -bottom-3 rounded-full border border-white/80 bg-white/95 px-2 py-0.5 text-xs font-bold text-[#2a2138] shadow">
+                {idx + 1}
+              </span>
+            </button>
+          );
+        })}
+        </div>
+      </main>
+
+      {/* Bottom Zero-Text Child Icon Dock */}
+      <nav
+        aria-label="Play corners"
+        className="relative z-20 flex items-center justify-center gap-4 px-4 pb-4 sm:gap-6"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            soundFx.playTileTap();
+            setTheaterOpen(true);
+          }}
+          aria-label="Sound Theater"
+          title="Sound Theater"
+          className="tactile-btn kid-target flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
+        >
+          <Film className="h-9 w-9" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundFx.playTileTap();
+            onOpenStickerCastle();
+          }}
+          aria-label="Sticker Castle"
+          title="Sticker Castle"
+          className="tactile-btn kid-target relative flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
+        >
+          <Castle className="h-9 w-9" />
+          {mapData.stickers.length > 0 && (
+            <span className="absolute -top-2 -right-2 flex h-7 min-w-[28px] items-center justify-center rounded-full border-2 border-white bg-amber-400 px-1.5 text-xs font-bold text-[#2a2138]">
+              {mapData.stickers.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundFx.playTileTap();
+            onOpenBookshelf();
+          }}
+          aria-label="Bookshelf"
+          title="Bookshelf"
+          className="tactile-btn kid-target relative flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-amber-400 to-orange-500 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
+        >
+          <BookOpen className="h-9 w-9" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundFx.playTileTap();
+            setClosetOpen(true);
+          }}
+          aria-label="Companion & Props Closet"
+          title="Companion & Props Closet"
+          className="tactile-btn kid-target flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-teal-400 to-cyan-500 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
+        >
+          <Sparkles className="h-9 w-9" />
+        </button>
+      </nav>
+
+      {/* Sound Theater Picker Modal */}
+      {theaterOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Sound Theater"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-2xl rounded-[2rem] border-4 border-purple-200 bg-[#fffaf2] p-6 shadow-2xl">
+            <div className="mb-5 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-purple-600 text-white">
+                  <Film className="h-7 w-7" />
+                </span>
+                <h2 className="text-2xl font-bold text-[#2a2138]">Sound Theater</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTheaterOpen(false)}
+                aria-label="Close"
+                className="tactile-btn kid-target flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 text-slate-700"
+              >
+                <X className="h-7 w-7" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              {(mapData.videos.length > 0
+                ? mapData.videos
+                : [
+                    { skill_id: "sh", title: "S + H = Sh!", video_url: "/api/media/videos/sh.mp4", unlocked: true },
+                    { skill_id: "a_e", title: "Magic e!", video_url: "/api/media/videos/a_e.mp4", unlocked: true },
+                    { skill_id: "ch", title: "C + H = Ch!", video_url: "/api/media/videos/ch.mp4", unlocked: true },
+                  ]
+              ).map((vid) => (
+                <button
+                  key={vid.skill_id}
+                  type="button"
+                  onClick={() => {
+                    setTheaterOpen(false);
+                    onOpenVideo(vid);
+                  }}
+                  className="tactile-btn kid-target flex flex-col items-center justify-center gap-3 rounded-3xl border-4 border-purple-200 bg-gradient-to-br from-purple-50 to-pink-50 p-6 shadow-md"
+                >
+                  <span className="flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-purple-500 to-pink-500 text-white shadow">
+                    <Play className="ml-1 h-8 w-8 fill-white" />
+                  </span>
+                  <span className="text-2xl font-bold text-[#2a2138]">
+                    {vid.skill_id === "a_e" ? "ā_e" : vid.skill_id}
+                  </span>
+                  <span className="text-sm font-bold text-purple-700">{vid.title}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Companion & Props Closet Modal */}
+      {closetOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Companion & Props Closet"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+        >
+          <div className="max-h-[92dvh] w-full max-w-4xl overflow-y-auto scroll-contain rounded-[2rem] border-4 border-pink-200 bg-[#fffaf2] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-2xl font-bold text-[#2a2138]">Dress-Up Closet</h2>
+              <button
+                type="button"
+                onClick={() => setClosetOpen(false)}
+                aria-label="Close closet"
+                className="tactile-btn kid-target flex h-16 w-16 items-center justify-center rounded-full bg-rose-100 text-rose-700"
+              >
+                <X className="h-7 w-7" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-12">
+              {/* Live Companion Preview */}
+              <div className="flex flex-col items-center justify-center rounded-3xl border-4 border-amber-100 bg-gradient-to-b from-sky-50 to-pink-50 p-6 md:col-span-5">
+                <CompanionAvatar
+                  avatarId={mapData.profile.avatar_id}
+                  equippedProps={mapData.profile.equipped_props}
+                  danceStyle={previewDance}
+                  size="xl"
+                  onClick={() => {
+                    soundFx.playConfettiPop();
+                    setPreviewDance(DANCE_OPTIONS[Math.floor(Math.random() * DANCE_OPTIONS.length)]);
+                    window.setTimeout(() => setPreviewDance(null), 2600);
+                  }}
+                />
+                <p className="mt-4 text-sm font-bold text-purple-700">Tap friend to dance!</p>
+              </div>
+
+              {/* Companions & Earned Props */}
+              <div className="flex flex-col gap-5 md:col-span-7">
+                <div>
+                  <p className="mb-2 text-sm font-bold uppercase tracking-wider text-slate-500">
+                    Reading Buddies
+                  </p>
+                  <div className="grid grid-cols-4 gap-3">
+                    {mapData.companions.map((comp) => {
+                      const active = mapData.profile.avatar_id === comp.id;
+                      return (
+                        <button
+                          key={comp.id}
+                          type="button"
+                          disabled={savingCloset}
+                          onClick={() => void handleChooseCompanion(comp.id)}
+                          className={`tactile-btn kid-target flex flex-col items-center gap-1.5 rounded-2xl border-3 p-2.5 ${
+                            active
+                              ? "border-pink-500 bg-pink-50 shadow-md"
+                              : "border-slate-200 bg-white"
+                          }`}
+                        >
+                          <img
+                            src={comp.image_url}
+                            alt={comp.name}
+                            className="h-14 w-14 rounded-full object-cover"
+                          />
+                          <span className="text-sm font-bold text-[#2a2138]">{comp.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="mb-2 text-sm font-bold uppercase tracking-wider text-slate-500">
+                    Earned Props
+                  </p>
+                  {mapData.props.length === 0 ? (
+                    <div className="rounded-2xl border-2 border-dashed border-amber-300 bg-amber-50/70 p-4 text-center text-sm font-bold text-amber-800">
+                      Open presents after quests to unlock tiaras, wings, glasses, and bowties!
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      {mapData.props.map((prop) => {
+                        const equipped = (mapData.profile.equipped_props ?? []).includes(
+                          prop.item_id
+                        );
+                        return (
+                          <button
+                            key={prop.item_id}
+                            type="button"
+                            disabled={savingCloset}
+                            onClick={() => void handleToggleProp(prop.item_id)}
+                            className={`tactile-btn kid-target flex flex-col items-center gap-1.5 rounded-2xl border-3 p-3 ${
+                              equipped
+                                ? "border-amber-500 bg-amber-50 shadow-md"
+                                : "border-slate-200 bg-white"
+                            }`}
+                          >
+                            <img
+                              src={prop.image_url}
+                              alt={prop.name}
+                              className="h-12 w-12 object-contain"
+                            />
+                            <span className="text-xs font-bold text-[#2a2138]">{prop.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Parent Arithmetic Gate Modal */}
+      {gateOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Parent check"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={submitGate}
+            className="w-full max-w-sm rounded-3xl border-4 border-slate-200 bg-white p-6 text-center shadow-2xl"
+          >
+            <h2 className="mb-1 text-xl font-bold text-[#2a2138]">Grown-Up Check</h2>
+            <p className="mb-4 text-sm text-slate-500">Solve to open the Parent Lab</p>
+            <div className="mb-4 rounded-2xl bg-slate-100 py-3 text-3xl font-bold text-[#2a2138]">
+              {gateA} + {gateB} = ?
+            </div>
+            <input
+              type="text"
+              inputMode="numeric"
+              autoFocus
+              value={gateAnswer}
+              onChange={(e) => {
+                setGateAnswer(e.target.value);
+                setGateError(false);
+              }}
+              aria-label="Math answer"
+              className="mb-3 w-full rounded-xl border-2 border-slate-300 px-4 py-2.5 text-center text-xl font-bold focus:border-purple-500 focus:outline-none"
+            />
+            {gateError && (
+              <p className="mb-3 text-sm font-bold text-rose-600">Try again!</p>
+            )}
+            <div className="mb-4 grid grid-cols-5 gap-2">
+              {[3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setGateAnswer(String(n))}
+                  className="tactile-btn h-12 rounded-xl bg-slate-100 text-lg font-bold text-[#2a2138]"
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setGateOpen(false)}
+                className="tactile-btn flex-1 rounded-xl bg-slate-200 py-3 font-bold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="tactile-btn flex-1 rounded-xl bg-[#2a2138] py-3 font-bold text-white"
+              >
+                Enter Lab
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

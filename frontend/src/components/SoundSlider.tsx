@@ -1,0 +1,224 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Sparkles, Star } from "lucide-react";
+import { soundFx } from "../audio/soundFx";
+
+export interface SoundSliderProps {
+  steps: number;
+  mode?: "word" | "sentence";
+  resetKey?: string | number;
+  label?: string;
+  onProgress?: (activeIndex: number | null, progress: number) => void;
+  onComplete?: () => void;
+  className?: string;
+}
+
+const RAIL_INSET_PX = 28;
+const COMPLETE_THRESHOLD = 0.94;
+
+export const SoundSlider: React.FC<SoundSliderProps> = ({
+  steps,
+  mode = "word",
+  resetKey,
+  label,
+  onProgress,
+  onComplete,
+  className = "",
+}) => {
+  const safeSteps = Math.max(1, steps);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const lastStepIdxRef = useRef<number | null>(null);
+  const sawStartRef = useRef<boolean>(false);
+  const completedRef = useRef<boolean>(false);
+
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+
+  const [progress, setProgress] = useState(0);
+  const [completed, setCompleted] = useState(false);
+  const [isSliding, setIsSliding] = useState(false);
+
+  useEffect(() => {
+    activePointerIdRef.current = null;
+    lastStepIdxRef.current = null;
+    sawStartRef.current = false;
+    completedRef.current = false;
+    setProgress(0);
+    setCompleted(false);
+    setIsSliding(false);
+    onProgressRef.current?.(null, 0);
+  }, [resetKey, safeSteps]);
+
+  const computeClamped = (clientX: number): number => {
+    const track = trackRef.current;
+    if (!track) return 0;
+    const rect = track.getBoundingClientRect();
+    const usableWidth = Math.max(1, rect.width - RAIL_INSET_PX * 2);
+    const raw = (clientX - (rect.left + RAIL_INSET_PX)) / usableWidth;
+    return Math.max(0, Math.min(1, raw));
+  };
+
+  const updateFromClientX = useCallback(
+    (clientX: number) => {
+      if (completedRef.current) return;
+      const clamped = computeClamped(clientX);
+      const activeIdx = Math.min(safeSteps - 1, Math.floor(clamped * safeSteps));
+
+      // Require starting from left 60% or passing at least one earlier step
+      if (clamped <= 0.6 || activeIdx < safeSteps - 1 || safeSteps === 1) {
+        sawStartRef.current = true;
+      }
+
+      if (activeIdx !== lastStepIdxRef.current) {
+        lastStepIdxRef.current = activeIdx;
+        // Subtle fairy shimmer only — NO auto-speaking TTS while sliding so child blends aloud
+        soundFx.playScratchShimmer();
+      }
+
+      if (clamped >= COMPLETE_THRESHOLD && sawStartRef.current) {
+        completedRef.current = true;
+        setProgress(1);
+        setCompleted(true);
+        soundFx.playSparkle();
+        onProgressRef.current?.(mode === "sentence" ? null : safeSteps - 1, 1);
+        onCompleteRef.current?.();
+      } else {
+        setProgress(clamped);
+        onProgressRef.current?.(activeIdx, clamped);
+      }
+    },
+    [mode, safeSteps]
+  );
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerIdRef.current !== null) return;
+    e.preventDefault();
+
+    // Allow re-sliding freely on sentences (ShowtimeReader & BookshelfModal)
+    if (mode === "sentence" && completedRef.current) {
+      completedRef.current = false;
+      sawStartRef.current = false;
+      lastStepIdxRef.current = null;
+      setCompleted(false);
+    }
+
+    activePointerIdRef.current = e.pointerId;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsSliding(true);
+    const clamped = computeClamped(e.clientX);
+    if (clamped <= 0.6 || safeSteps === 1) {
+      sawStartRef.current = true;
+    }
+    updateFromClientX(e.clientX);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    updateFromClientX(e.clientX);
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    activePointerIdRef.current = null;
+    setIsSliding(false);
+    if (mode === "sentence" || !completedRef.current) {
+      onProgressRef.current?.(null, completedRef.current ? 1 : progress);
+    }
+  };
+
+  const activeIdx =
+    isSliding && !completed
+      ? Math.min(safeSteps - 1, Math.floor(progress * safeSteps))
+      : null;
+
+  return (
+    <div
+      data-testid="sound-slider"
+      data-mode={mode}
+      data-completed={completed ? "true" : "false"}
+      data-progress={Math.round(progress * 100)}
+      className={`no-select flex w-full flex-col items-center gap-1.5 ${className}`}
+    >
+      {label && (
+        <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-purple-700">
+          <Sparkles className="h-4 w-4 text-amber-500" />
+          <span>{label}</span>
+        </div>
+      )}
+
+      <div
+        ref={trackRef}
+        role="slider"
+        aria-label={mode === "word" ? "Word sound slider" : "Sentence reading tracker"}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(progress * 100)}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        style={{ touchAction: "none" }}
+        className="relative flex h-14 w-full cursor-pointer items-center px-7"
+      >
+        <div className="relative h-5 w-full overflow-hidden rounded-full border-2 border-white bg-gradient-to-r from-pink-100 via-amber-100 to-teal-100 shadow-inner">
+          <div
+            style={{ width: `${Math.round(progress * 100)}%` }}
+            className={`h-full rounded-full bg-gradient-to-r from-[#ff7eb6] via-[#ffd166] to-[#4ecdc4] transition-[width] ${
+              isSliding ? "duration-0" : "duration-200"
+            }`}
+          />
+        </div>
+
+        <div
+          className={`pointer-events-none absolute inset-x-7 flex items-center ${
+            safeSteps === 1 ? "justify-center" : "justify-between"
+          }`}
+        >
+          {Array.from({ length: safeSteps }, (_, idx) => {
+            const dotPos = safeSteps === 1 ? 0.5 : idx / (safeSteps - 1);
+            const passed = completed || progress >= dotPos - 0.02;
+            const current = activeIdx === idx;
+            return (
+              <span
+                key={`step-dot-${idx}`}
+                className={`h-3.5 w-3.5 rounded-full border-2 border-white transition-transform duration-150 ${
+                  current
+                    ? "scale-150 bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]"
+                    : passed
+                      ? "scale-110 bg-amber-400 shadow"
+                      : "bg-white/90"
+                }`}
+              />
+            );
+          })}
+        </div>
+
+        <div className="pointer-events-none absolute inset-y-0 inset-x-7">
+          <div
+            style={{
+              left: `${progress * 100}%`,
+              transform: "translate(-50%, -50%)",
+            }}
+            className={`absolute top-1/2 flex h-14 w-14 items-center justify-center rounded-full border-4 border-white shadow-lg transition-transform duration-150 ${
+              completed
+                ? "scale-105 bg-gradient-to-br from-emerald-400 to-teal-500 text-white ring-4 ring-emerald-200"
+                : isSliding
+                  ? "scale-115 bg-gradient-to-br from-pink-500 to-amber-400 text-white ring-6 ring-amber-200/80"
+                  : progress === 0
+                    ? "animate-pulse bg-gradient-to-br from-amber-300 to-pink-400 text-white ring-4 ring-amber-200/70"
+                    : "bg-gradient-to-br from-amber-400 to-pink-500 text-white"
+            }`}
+          >
+            <Star
+              className={`h-7 w-7 ${
+                completed || isSliding ? "fill-white" : "fill-amber-100"
+              }`}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
