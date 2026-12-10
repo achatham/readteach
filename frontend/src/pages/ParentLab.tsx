@@ -485,7 +485,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                       LLM Pedagogical Judge
                     </h2>
                     <p className="text-xs text-stone-500">
-                      Multimodal analysis over recent trials & audio clips (gemini-3.8-flash)
+                      Multimodal analysis over recent trials &amp; up-to-5-min reading audio clips (gemini-3.8-flash)
                     </p>
                   </div>
                 </div>
@@ -597,11 +597,15 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                             </span>
                             <span className="font-bold text-stone-600">{clip.node_id}</span>
                             <span className="text-stone-400">
-                              {(clip.duration_ms / 1000).toFixed(1)}s
+                              {clip.duration_ms >= 60000
+                                ? `${Math.floor(clip.duration_ms / 60000)}m ${Math.round((clip.duration_ms % 60000) / 1000)}s`
+                                : `${(clip.duration_ms / 1000).toFixed(1)}s`}
                             </span>
                           </div>
-                          <p className="text-base font-bold text-stone-900">
-                            Expected: “{clip.expected_text}”
+                          <p className="max-h-28 overflow-y-auto whitespace-pre-line text-sm font-bold text-stone-900">
+                            {clip.context_type.includes("session")
+                              ? clip.expected_text
+                              : `Expected: “${clip.expected_text}”`}
                           </p>
                           <audio
                             controls

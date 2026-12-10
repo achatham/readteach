@@ -4,6 +4,13 @@ import { placeSticker } from "../api";
 import { soundFx } from "../audio/soundFx";
 import type { PlacedSticker } from "../types";
 
+const CHARACTER_STICKER_IDS = new Set([
+  "sticker_pam",
+  "sticker_pip",
+  "sticker_gus",
+  "sticker_mim",
+]);
+
 interface StickerCastleProps {
   childId: string;
   stickers: PlacedSticker[];
@@ -29,7 +36,16 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
 
   useEffect(() => {
     setLocalStickers(stickers);
-  }, [stickers]);
+    try {
+      const key = `readquest_seen_stickers_${childId}`;
+      const existing = JSON.parse(window.localStorage.getItem(key) || "[]") as string[];
+      const merged = new Set(existing);
+      for (const st of stickers) merged.add(st.id);
+      window.localStorage.setItem(key, JSON.stringify(Array.from(merged)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [childId, stickers]);
 
   const placedStickers = localStickers.filter(
     (s) => s.placed_x !== null && s.placed_y !== null
@@ -160,40 +176,51 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
             className="h-full w-full object-cover select-none"
           />
 
-          {/* Placed Stickers on Castle */}
-          {placedStickers.map((sticker) => (
-            <button
-              key={sticker.id}
-              type="button"
-              data-placed-sticker={sticker.id}
-              aria-label={sticker.name}
-              style={{
-                left: `${(sticker.placed_x ?? 0.5) * 100}%`,
-                top: `${(sticker.placed_y ?? 0.5) * 100}%`,
-                touchAction: "none",
-              }}
-              onPointerDown={(e) => handleStickerPointerDown(e, sticker)}
-              onPointerMove={handleStickerPointerMove}
-              onPointerUp={(e) => handleStickerPointerUp(e, sticker)}
-              onPointerCancel={(e) => {
-                if (e.pointerId === activePointerIdRef.current) {
-                  activePointerIdRef.current = null;
-                  setDraggingId(null);
-                  setDragPos(null);
-                }
-              }}
-              className={`tactile-btn absolute -translate-x-1/2 -translate-y-1/2 rounded-full p-1 transition-transform ${
-                selectedId === sticker.id ? "scale-115 ring-4 ring-amber-400" : ""
-              }`}
-            >
-              <img
-                src={sticker.image_url}
-                alt={sticker.name}
-                draggable={false}
-                className="h-16 w-16 object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.3)] sm:h-22 sm:w-22"
-              />
-            </button>
-          ))}
+          {/* Placed Stickers on Castle (people sit in z-10, accessories/crowns layer cleanly on top in z-20) */}
+          {placedStickers.map((sticker) => {
+            const isPerson = CHARACTER_STICKER_IDS.has(sticker.item_id);
+            const isSelected = selectedId === sticker.id;
+            const zClass = isSelected ? "z-30" : isPerson ? "z-10" : "z-20";
+
+            return (
+              <button
+                key={sticker.id}
+                type="button"
+                data-placed-sticker={sticker.id}
+                data-sticker-item={sticker.item_id}
+                aria-label={sticker.name}
+                style={{
+                  left: `${(sticker.placed_x ?? 0.5) * 100}%`,
+                  top: `${(sticker.placed_y ?? 0.5) * 100}%`,
+                  touchAction: "none",
+                }}
+                onPointerDown={(e) => handleStickerPointerDown(e, sticker)}
+                onPointerMove={handleStickerPointerMove}
+                onPointerUp={(e) => handleStickerPointerUp(e, sticker)}
+                onPointerCancel={(e) => {
+                  if (e.pointerId === activePointerIdRef.current) {
+                    activePointerIdRef.current = null;
+                    setDraggingId(null);
+                    setDragPos(null);
+                  }
+                }}
+                className={`tactile-btn absolute -translate-x-1/2 -translate-y-1/2 rounded-full p-1 transition-transform ${zClass} ${
+                  isSelected ? "scale-115 ring-4 ring-amber-400" : ""
+                }`}
+              >
+                <img
+                  src={sticker.image_url}
+                  alt={sticker.name}
+                  draggable={false}
+                  className={
+                    isPerson
+                      ? "h-24 w-24 object-contain drop-shadow-[0_6px_12px_rgba(0,0,0,0.32)] sm:h-32 sm:w-32"
+                      : "h-16 w-16 object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.3)] sm:h-22 sm:w-22"
+                  }
+                />
+              </button>
+            );
+          })}
         </div>
       </div>
 

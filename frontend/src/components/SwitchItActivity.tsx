@@ -16,6 +16,7 @@ import { SoundSlider } from "./SoundSlider";
 interface SwitchItActivityProps {
   item: SwitchItItem;
   previousItem: SwitchItItem | null;
+  playPromptAudio?: boolean;
   childId: string;
   sessionId: string;
   nodeId: string;
@@ -42,6 +43,7 @@ interface DragState {
 export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
   item,
   previousItem,
+  playPromptAudio = true,
   childId,
   sessionId,
   nodeId,
@@ -146,17 +148,20 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
     hintUsedRef.current = false;
     hasAdvancedRef.current = false;
 
-    void recorder.startRecording();
-    // Play target word FIRST so a fast child tap never truncates it before hearing the word
-    void player.playSequence([item.target_audio_url, item.prompt_audio_url]);
+    // Play target word FIRST so a fast child tap never truncates it before hearing the word;
+    // play the instructional prompt only once per session when playPromptAudio is true.
+    if (playPromptAudio && item.prompt_audio_url) {
+      void player.playSequence([item.target_audio_url, item.prompt_audio_url]);
+    } else {
+      void player.playUrl(item.target_audio_url);
+    }
 
     return () => {
       if (advanceTimerRef.current !== null) {
         window.clearTimeout(advanceTimerRef.current);
       }
-      recorder.abort();
     };
-  }, [item, buildInitialSlots, isMutationStep]);
+  }, [item, buildInitialSlots, isMutationStep, playPromptAudio]);
 
   // Measure Magic-e SVG arc over the solved Elkonin boxes when an a_e word is solved
   useLayoutEffect(() => {
@@ -251,19 +256,9 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
         setSpeechBubble(null);
         setSolved(true);
         soundFx.playSuccessChime();
+        recorder.markEvent(`Solved Switch-It: ${item.target_word}`);
 
         const trialPromise = (async () => {
-          const recorded = await recorder.stopRecording();
-          const clipId = await Promise.race([
-            recorder.uploadClip(recorded, {
-              childId,
-              sessionId,
-              nodeId,
-              contextType: "qa_trial",
-              expectedText: item.target_word,
-            }),
-            new Promise<null>((r) => window.setTimeout(() => r(null), 650)),
-          ]);
           const res = await recordTrial(childId, {
             session_id: sessionId,
             node_id: nodeId,
@@ -281,7 +276,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
             rt_ms: rtMs,
             first_tap_ms: firstTap,
             distractor_chosen: null,
-            audio_clip_id: clipId,
+            audio_clip_id: null,
           }).catch(() => null);
           if (res?.queue_retry) hadRetryRef.current = true;
           latestResultRef.current = res;
@@ -292,19 +287,9 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
       } else {
         soundFx.playOopsTone();
         setWobble(true);
+        recorder.markEvent(`Switch-It miss on ${item.target_word}: ${placedTexts.join("")}`);
 
         const trialPromise = (async () => {
-          const recorded = await recorder.stopRecording();
-          const clipId = await Promise.race([
-            recorder.uploadClip(recorded, {
-              childId,
-              sessionId,
-              nodeId,
-              contextType: "qa_trial",
-              expectedText: item.target_word,
-            }),
-            new Promise<null>((r) => window.setTimeout(() => r(null), 650)),
-          ]);
           const res = await recordTrial(childId, {
             session_id: sessionId,
             node_id: nodeId,
@@ -322,7 +307,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
             rt_ms: rtMs,
             first_tap_ms: firstTap,
             distractor_chosen: placedTexts.join(""),
-            audio_clip_id: clipId,
+            audio_clip_id: null,
           }).catch(() => null);
           if (res?.queue_retry) hadRetryRef.current = true;
           if (res?.hasty_tap) {
@@ -343,7 +328,6 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
           const firstOpen = corrected.findIndex((s) => s === null);
           setSelectedSlotIdx(firstOpen === -1 ? 0 : firstOpen);
           submittingRef.current = false;
-          void recorder.startRecording();
         }, 480);
       }
     },
@@ -517,7 +501,9 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
                   ? "Awesome reading!"
                   : "Slide your finger to read it!"
                 : isMutationStep
-                  ? "Change just one sound!"
+                  ? playPromptAudio
+                    ? "Change just one sound!"
+                    : "Make the next word!"
                   : "Build the word!"}
             </p>
           </div>

@@ -441,7 +441,7 @@ async def upload_audio_clip(
 ) -> dict[str, Any]:
     if not SAFE_ID_RE.match(child_id):
         raise HTTPException(status_code=400, detail="Invalid child_id")
-    if context_type not in {"qa_trial", "showtime_page"}:
+    if context_type not in {"qa_trial", "showtime_page", "reading_session", "showtime_session"}:
         raise HTTPException(status_code=400, detail="Invalid context_type")
 
     with db_session() as conn:

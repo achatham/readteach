@@ -3,8 +3,11 @@ import { uploadAudioClip } from "../api";
 export type MicPermissionState = "unknown" | "granted" | "denied" | "unsupported";
 
 type MicListener = (state: MicPermissionState) => void;
+type RecordingListener = (active: boolean) => void;
 
 const MIC_STORAGE_KEY = "readquest_mic_granted";
+const MIC_PROMPTED_KEY = "readquest_mic_prompted";
+const MAX_RECORDING_MS = 5 * 60 * 1000; // 5 minutes max per continuous reading session
 
 function pickMimeType(): string {
   if (typeof MediaRecorder === "undefined") return "";
@@ -19,27 +22,66 @@ function pickMimeType(): string {
   return "";
 }
 
+function formatOffset(elapsedMs: number): string {
+  const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
+}
+
 export interface RecordedClip {
   blob: Blob;
   durationMs: number;
 }
 
+export interface SessionRecordingMeta {
+  childId: string;
+  sessionId: string;
+  nodeId: string;
+  contextType: "reading_session" | "showtime_session";
+  initialLabel?: string;
+}
+
 class BackgroundRecorder {
   private permission: MicPermissionState = "unknown";
   private listeners = new Set<MicListener>();
-  private sessionStream: MediaStream | null = null;
-  private sessionOpen = false;
-  private sessionGeneration = 0;
-  private recordingGeneration = 0;
-  private activeRecorder: MediaRecorder | null = null;
-  private activeStopResolver: ((cb: (clip: RecordedClip | null) => void) => void) | null = null;
+  private recListeners = new Set<RecordingListener>();
   private initPromise: Promise<MicPermissionState> | null = null;
+
+  private activeRecorder: MediaRecorder | null = null;
+  private activeStream: MediaStream | null = null;
+  private activeMeta: SessionRecordingMeta | null = null;
+  private activeChunks: Blob[] = [];
+  private activeStartedAt = 0;
+  private activeEvents: string[] = [];
+  private lastEventLabel = "";
+  private autoStopTimer: number | null = null;
+  private sessionSeq = 0;
+  private stopPromise: Promise<string | null> | null = null;
 
   private setPermission(next: MicPermissionState): void {
     this.permission = next;
     for (const listener of this.listeners) {
       listener(next);
     }
+  }
+
+  private notifyRecording(active: boolean): void {
+    for (const listener of this.recListeners) {
+      listener(active);
+    }
+  }
+
+  isRecording(): boolean {
+    return this.activeRecorder !== null && this.activeRecorder.state !== "inactive";
+  }
+
+  subscribeRecording(listener: RecordingListener): () => void {
+    this.recListeners.add(listener);
+    listener(this.isRecording());
+    return () => {
+      this.recListeners.delete(listener);
+    };
   }
 
   async init(): Promise<MicPermissionState> {
@@ -104,9 +146,18 @@ class BackgroundRecorder {
       return "unsupported";
     }
     try {
+      window.localStorage?.setItem(MIC_PROMPTED_KEY, "1");
+    } catch {
+      // ignore storage errors
+    }
+    try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((t) => t.stop());
-      window.localStorage?.setItem(MIC_STORAGE_KEY, "1");
+      try {
+        window.localStorage?.setItem(MIC_STORAGE_KEY, "1");
+      } catch {
+        // ignore
+      }
       this.setPermission("granted");
       return "granted";
     } catch {
@@ -115,24 +166,29 @@ class BackgroundRecorder {
     }
   }
 
-  /**
-   * Opens a single shared MediaStream for the duration of a lesson or Showtime session
-   * so Android Chrome doesn't renegotiate audio hardware 15 times per lesson.
-   */
-  async openSession(): Promise<void> {
-    this.sessionOpen = true;
-    const mySessionGen = ++this.sessionGeneration;
-    await this.init();
-    if (
-      this.permission !== "granted" ||
-      !this.sessionOpen ||
-      this.sessionGeneration !== mySessionGen
-    ) {
-      return;
+  async ensurePermissionOnce(): Promise<MicPermissionState> {
+    const state = await this.init();
+    if (state !== "unknown") return state;
+    try {
+      if (window.localStorage?.getItem(MIC_PROMPTED_KEY) === "1") {
+        return state;
+      }
+    } catch {
+      // ignore
     }
-    if (this.sessionStream && this.sessionStream.active) {
-      return;
+    return this.requestPermission();
+  }
+
+  async startSessionRecording(meta: SessionRecordingMeta): Promise<void> {
+    // Finish any prior session cleanly before starting a new one
+    if (this.activeRecorder || this.stopPromise) {
+      await this.finishSessionRecording();
     }
+
+    const mySeq = ++this.sessionSeq;
+    const perm = await this.ensurePermissionOnce();
+    if (perm !== "granted" || mySeq !== this.sessionSeq) return;
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -141,184 +197,184 @@ class BackgroundRecorder {
           autoGainControl: true,
         },
       });
-      if (!this.sessionOpen || this.sessionGeneration !== mySessionGen) {
+      if (mySeq !== this.sessionSeq) {
         stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      this.sessionStream = stream;
-    } catch {
-      // Silent no-op if unavailable
-    }
-  }
-
-  /**
-   * Releases the shared session MediaStream when leaving a lesson or Showtime session.
-   */
-  closeSession(): void {
-    this.sessionOpen = false;
-    this.sessionGeneration += 1;
-    this.abort();
-    if (this.sessionStream) {
-      this.sessionStream.getTracks().forEach((t) => t.stop());
-      this.sessionStream = null;
-    }
-  }
-
-  async startRecording(): Promise<void> {
-    const myRecGen = ++this.recordingGeneration;
-    const mySessionGen = this.sessionGeneration;
-    await this.init();
-    if (this.permission !== "granted") return;
-    if (this.recordingGeneration !== myRecGen || this.sessionGeneration !== mySessionGen) {
-      return;
-    }
-
-    this.abortRecordingOnly();
-
-    try {
-      let stream = this.sessionStream;
-      if (!stream || !stream.active) {
-        const fresh = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-        if (
-          this.recordingGeneration !== myRecGen ||
-          this.sessionGeneration !== mySessionGen
-        ) {
-          fresh.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        if (this.sessionOpen) {
-          this.sessionStream = fresh;
-        }
-        stream = fresh;
-      }
-
-      if (
-        this.recordingGeneration !== myRecGen ||
-        this.sessionGeneration !== mySessionGen
-      ) {
-        if (!this.sessionOpen) {
-          stream.getTracks().forEach((t) => t.stop());
-        }
         return;
       }
 
       const mimeType = pickMimeType();
       const rec = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32000 })
+        : new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
 
-      const localChunks: Blob[] = [];
-      const startedAt = performance.now();
-
+      const chunks: Blob[] = [];
       rec.addEventListener("dataavailable", (evt: BlobEvent) => {
         if (evt.data && evt.data.size > 0) {
-          localChunks.push(evt.data);
+          chunks.push(evt.data);
         }
       });
 
       this.activeRecorder = rec;
-      this.activeStopResolver = (callbackResolve) => {
-        const finish = () => {
-          const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
-          const mime = rec.mimeType || "audio/webm";
-          const blob = new Blob(localChunks, { type: mime });
-          if (!this.sessionOpen && this.sessionStream !== stream) {
-            stream.getTracks().forEach((t) => t.stop());
-          }
-          if (blob.size < 128 || durationMs < 120) {
-            callbackResolve(null);
-          } else {
-            callbackResolve({ blob, durationMs });
-          }
-        };
+      this.activeStream = stream;
+      this.activeMeta = meta;
+      this.activeChunks = chunks;
+      this.activeStartedAt = performance.now();
+      this.activeEvents = [];
+      this.lastEventLabel = "";
+      if (meta.initialLabel) {
+        this.markEvent(meta.initialLabel);
+      }
 
+      if (this.autoStopTimer !== null) {
+        window.clearTimeout(this.autoStopTimer);
+      }
+      this.autoStopTimer = window.setTimeout(() => {
+        void this.finishSessionRecording();
+      }, MAX_RECORDING_MS);
+
+      rec.start(2000);
+      this.notifyRecording(true);
+    } catch {
+      this.cleanupHardware();
+    }
+  }
+
+  markEvent(label: string): void {
+    if (!this.activeRecorder || !label.trim()) return;
+    const clean = label.trim();
+    if (clean === this.lastEventLabel) return;
+    this.lastEventLabel = clean;
+    const stamp = formatOffset(performance.now() - this.activeStartedAt);
+    this.activeEvents.push(`[${stamp}] ${clean}`);
+  }
+
+  private cleanupHardware(): void {
+    if (this.autoStopTimer !== null) {
+      window.clearTimeout(this.autoStopTimer);
+      this.autoStopTimer = null;
+    }
+    if (this.activeStream) {
+      this.activeStream.getTracks().forEach((t) => t.stop());
+      this.activeStream = null;
+    }
+    this.activeRecorder = null;
+    this.activeMeta = null;
+    this.activeChunks = [];
+    this.notifyRecording(false);
+  }
+
+  async finishSessionRecording(): Promise<string | null> {
+    if (this.stopPromise) return this.stopPromise;
+    this.sessionSeq += 1;
+
+    const rec = this.activeRecorder;
+    const stream = this.activeStream;
+    const meta = this.activeMeta;
+    const chunks = this.activeChunks;
+    const startedAt = this.activeStartedAt;
+    const timelineText = this.activeEvents.join("\n").slice(0, 3800);
+
+    if (this.autoStopTimer !== null) {
+      window.clearTimeout(this.autoStopTimer);
+      this.autoStopTimer = null;
+    }
+    this.activeRecorder = null;
+    this.activeStream = null;
+    this.activeMeta = null;
+    this.activeChunks = [];
+    this.activeEvents = [];
+    this.lastEventLabel = "";
+    this.notifyRecording(false);
+
+    if (!rec || !meta) {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      return null;
+    }
+
+    const work = (async (): Promise<string | null> => {
+      const blob = await new Promise<Blob | null>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          if (stream) stream.getTracks().forEach((t) => t.stop());
+          const mime = rec.mimeType || "audio/webm";
+          const built = new Blob(chunks, { type: mime });
+          resolve(built.size >= 200 ? built : null);
+        };
         if (rec.state === "inactive") {
-          finish();
+          done();
           return;
         }
-        rec.addEventListener("stop", finish, { once: true });
+        rec.addEventListener("stop", done, { once: true });
         try {
           rec.stop();
         } catch {
-          finish();
+          done();
         }
-      };
+        window.setTimeout(done, 1200);
+      });
 
-      rec.start(250);
-    } catch {
-      this.abortRecordingOnly();
-    }
+      const durationMs = Math.min(
+        MAX_RECORDING_MS,
+        Math.max(0, Math.round(performance.now() - startedAt))
+      );
+      if (!blob || durationMs < 400) return null;
+
+      try {
+        const ext = blob.type.includes("mp4") ? "m4a" : "webm";
+        const formData = new FormData();
+        formData.append("file", blob, `session.${ext}`);
+        formData.append("session_id", meta.sessionId);
+        formData.append("node_id", meta.nodeId);
+        formData.append("context_type", meta.contextType);
+        formData.append(
+          "expected_text",
+          timelineText || `${meta.contextType} (${meta.nodeId})`
+        );
+        formData.append("duration_ms", String(durationMs));
+
+        const res = await uploadAudioClip(meta.childId, formData);
+        return res.clip_id ?? null;
+      } catch {
+        return null;
+      }
+    })();
+
+    this.stopPromise = work.finally(() => {
+      this.stopPromise = null;
+    });
+
+    // Wait up to 4s so the clip lands in SQLite before Judge runs, without ever freezing Present Unwrap
+    return Promise.race([
+      this.stopPromise,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+    ]);
   }
 
-  private abortRecordingOnly(): void {
-    const rec = this.activeRecorder;
-    this.activeRecorder = null;
-    this.activeStopResolver = null;
-    try {
-      if (rec && rec.state !== "inactive") {
-        rec.stop();
-      }
-    } catch {
-      // ignore
-    }
+  // Legacy wrappers preserved for zero breaking imports
+  async openSession(): Promise<void> {
+    await this.init();
+  }
+
+  closeSession(): void {
+    void this.finishSessionRecording();
+  }
+
+  async startRecording(): Promise<void> {
+    // Session recording runs continuously across LessonRunner / ShowtimeReader
   }
 
   abort(): void {
-    this.recordingGeneration += 1;
-    this.abortRecordingOnly();
+    // No-op during continuous session recording
   }
 
   async stopRecording(): Promise<RecordedClip | null> {
-    const rec = this.activeRecorder;
-    const stopper = this.activeStopResolver;
-    this.activeRecorder = null;
-    this.activeStopResolver = null;
-    if (!rec || !stopper) return null;
-
-    return new Promise<RecordedClip | null>((resolve) => {
-      let done = false;
-      const settle = (clip: RecordedClip | null) => {
-        if (done) return;
-        done = true;
-        resolve(clip);
-      };
-      stopper(settle);
-      window.setTimeout(() => settle(null), 400);
-    });
+    return null;
   }
 
-  async uploadClip(
-    clip: RecordedClip | null,
-    params: {
-      childId: string;
-      sessionId: string;
-      nodeId: string;
-      contextType: "qa_trial" | "showtime_page";
-      expectedText: string;
-    }
-  ): Promise<string | null> {
-    if (!clip) return null;
-    try {
-      const ext = clip.blob.type.includes("mp4") ? "m4a" : "webm";
-      const formData = new FormData();
-      formData.append("file", clip.blob, `clip.${ext}`);
-      formData.append("session_id", params.sessionId);
-      formData.append("node_id", params.nodeId);
-      formData.append("context_type", params.contextType);
-      formData.append("expected_text", params.expectedText);
-      formData.append("duration_ms", String(clip.durationMs));
-
-      const res = await uploadAudioClip(params.childId, formData);
-      return res.clip_id ?? null;
-    } catch {
-      return null;
-    }
+  async uploadClip(): Promise<string | null> {
+    return null;
   }
 }
 

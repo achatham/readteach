@@ -293,7 +293,7 @@ export interface JudgmentRecord {
 export interface AudioClipRecord {
   id: string;
   node_id: string;
-  context_type: "qa_trial" | "showtime_page" | string;
+  context_type: "qa_trial" | "showtime_page" | "reading_session" | "showtime_session" | string;
   expected_text: string;
   playback_url: string;
   duration_ms: number;

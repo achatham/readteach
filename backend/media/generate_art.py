@@ -261,6 +261,50 @@ def build_static_specs() -> list[ArtSpec]:
                 + ISOLATED_CUTOUT_STYLE
             ),
         ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_pam.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                f"Full-body cheerful storybook illustration of {CHAR_PAM}, standing happily and waving with one hand, wearing pastel shoes (without a big crown so kids can place one on her head). "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_pip.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                f"Full-body cheerful storybook illustration of {CHAR_PIP}, fluttering playfully in mid-air holding her glowing star-tipped fairy wand. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_gus.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                f"Full-body cheerful storybook illustration of {CHAR_GUS}, standing upright in a joyful goofy puppet pose waving both fuzzy blue hands. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_mim.png",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                f"Full-body cheerful storybook illustration of {CHAR_MIM}, striking a joyful playful stage star pose with open hands and warm felt puppet texture. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
         # 2.5 Companion Props (4)
         ArtSpec(
             group="props",

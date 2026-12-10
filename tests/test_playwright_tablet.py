@@ -641,6 +641,34 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
                     )
                     _assert_no_double_punctuation(page, f"Silly Picture Match #{item_idx}")
 
+                    # Verify bigger font, distinct sight-word heart indicator, and SoundSlider on Silly Match
+                    silly_slider = page.locator('[data-testid="sound-slider"][data-mode="sentence"]')
+                    silly_slider.wait_for(state="visible", timeout=4000)
+                    sight_words = page.locator('[data-sight="true"]')
+                    assert sight_words.count() >= 1, "Expected sight-word heart indicator in Silly Match"
+                    font_px = page.evaluate(
+                        """() => {
+                            const el = document.querySelector('[data-word]');
+                            return el ? parseFloat(getComputedStyle(el).fontSize) : 0;
+                        }"""
+                    )
+                    assert font_px >= 36, f"Expected larger Silly Match font >=36px, got {font_px}"
+                    for idx_card in range(scene_btns.count()):
+                        cbox = scene_btns.nth(idx_card).bounding_box()
+                        assert cbox and cbox["y"] + cbox["height"] <= 800, f"Silly Match card clipped: {cbox}"
+
+                    sbox_slider = silly_slider.bounding_box()
+                    assert sbox_slider
+                    _drag_pointer(
+                        page,
+                        sbox_slider["x"] + 20,
+                        sbox_slider["y"] + sbox_slider["height"] / 2,
+                        sbox_slider["x"] + sbox_slider["width"] - 14,
+                        sbox_slider["y"] + sbox_slider["height"] / 2,
+                        steps=12,
+                    )
+                    assert silly_slider.get_attribute("data-completed") == "true"
+
                     if not captured_silly_shot:
                         page.screenshot(
                             path=str(screenshot_dir / "05_silly_match.png"),
@@ -709,18 +737,29 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
             )
             assert page.locator('button[data-node-id="u1_l2"]').get_attribute("data-status") == "unlocked"
             assert page.locator('[aria-label="Stars earned: 1"]').is_visible()
+            # Unseen newly earned crown triggers badge '1' before visiting Sticker Castle
+            badge = page.locator('[data-testid="sticker-badge"]')
+            badge.wait_for(state="visible", timeout=4000)
+            assert badge.inner_text().strip() == "1"
 
             # ===============================================================
-            # FLOW 5: STICKER CASTLE (drag/place & persistence)
+            # FLOW 5: STICKER CASTLE (people present, layer crown on top, badge clears)
             # ===============================================================
             page.locator('button[aria-label="Sticker Castle"]').tap()
             page.get_by_role("heading", name="Sticker Castle").wait_for(state="visible", timeout=5000)
             castle_img = page.locator('img[alt="Sticker Castle"]')
             _assert_all_images_loaded(castle_img, "sticker castle backdrop")
 
-            tray_sticker = page.locator('button[aria-label^="Sticker "]').first
+            # Verify Pam, Pip, Gus, Mim starter character friends are already standing in the castle!
+            for person_id in ("sticker_pam", "sticker_pip", "sticker_gus", "sticker_mim"):
+                p_loc = page.locator(f'button[data-sticker-item="{person_id}"]')
+                p_loc.wait_for(state="visible", timeout=4000)
+            _assert_all_images_loaded(
+                page.locator("button[data-placed-sticker] img"), "starter castle friends"
+            )
+
+            tray_sticker = page.locator(f'button[aria-label="Sticker {reward_name}"]')
             tray_sticker.wait_for(state="visible", timeout=4000)
-            assert reward_name in (tray_sticker.get_attribute("aria-label") or "")
 
             tbox = tray_sticker.bounding_box()
             sbox = castle_img.bounding_box()
@@ -733,22 +772,27 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
                     page,
                     tbox["x"] + tbox["width"] / 2,
                     tbox["y"] + tbox["height"] / 2,
-                    sbox["x"] + sbox["width"] * 0.62,
-                    sbox["y"] + sbox["height"] * 0.48,
+                    sbox["x"] + sbox["width"] * 0.30,
+                    sbox["y"] + sbox["height"] * 0.56,
                     steps=14,
                 )
 
-            placed = page.locator("button[data-placed-sticker]").first
-            placed.wait_for(state="visible", timeout=4000)
-            placed_style_before = placed.get_attribute("style") or ""
+            placed_crown = page.locator('button[data-sticker-item="sticker_crown"]')
+            placed_crown.wait_for(state="visible", timeout=4000)
+            placed_style_before = placed_crown.get_attribute("style") or ""
             page.wait_for_timeout(150)
             page.screenshot(path=str(screenshot_dir / "07_sticker_castle.png"), full_page=False)
 
-            # Verify persistence across full page reload
+            # Verify persistence across full page reload AND badge cleared on World Map
             page.reload(wait_until="networkidle")
+            assert page.locator('[data-testid="sticker-badge"]').count() == 0, (
+                "Sticker badge stayed visible after sticker was seen & placed!"
+            )
             page.locator('button[aria-label="Sticker Castle"]').tap()
-            page.locator("button[data-placed-sticker]").first.wait_for(state="visible", timeout=5000)
-            placed_style_after = page.locator("button[data-placed-sticker]").first.get_attribute("style") or ""
+            page.locator('button[data-sticker-item="sticker_crown"]').wait_for(state="visible", timeout=5000)
+            placed_style_after = (
+                page.locator('button[data-sticker-item="sticker_crown"]').get_attribute("style") or ""
+            )
             assert placed_style_before == placed_style_after, (
                 f"Placed sticker position did not persist: {placed_style_before} vs {placed_style_after}"
             )

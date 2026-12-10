@@ -197,6 +197,17 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
   const companionCoords = NODE_COORDS[currentActiveNodeIdx] ?? { x: 12, y: 60 };
 
+  let unseenStickerCount = 0;
+  try {
+    const key = `readquest_seen_stickers_${mapData.profile.id}`;
+    const seen = new Set<string>(JSON.parse(window.localStorage.getItem(key) || "[]") as string[]);
+    unseenStickerCount = mapData.stickers.filter(
+      (s) => s.placed_x === null && !seen.has(s.id)
+    ).length;
+  } catch {
+    unseenStickerCount = mapData.stickers.filter((s) => s.placed_x === null).length;
+  }
+
   return (
     <div className="safe-area-shell relative flex h-full w-full flex-col overflow-hidden bg-gradient-to-b from-[#bae6fd] via-[#fef3c7] to-[#fde68a]">
       {/* 3 Illustrated Realm Backdrops blended side-by-side with soft feathered seams */}
@@ -476,9 +487,12 @@ export const WorldMap: React.FC<WorldMapProps> = ({
           className="tactile-btn kid-target relative flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
         >
           <Castle className="h-9 w-9" />
-          {mapData.stickers.length > 0 && (
-            <span className="absolute -top-2 -right-2 flex h-7 min-w-[28px] items-center justify-center rounded-full border-2 border-white bg-amber-400 px-1.5 text-xs font-bold text-[#2a2138]">
-              {mapData.stickers.length}
+          {unseenStickerCount > 0 && (
+            <span
+              data-testid="sticker-badge"
+              className="absolute -top-2 -right-2 flex h-7 min-w-[28px] items-center justify-center rounded-full border-2 border-white bg-amber-400 px-1.5 text-xs font-bold text-[#2a2138]"
+            >
+              {unseenStickerCount}
             </span>
           )}
         </button>

@@ -92,8 +92,8 @@ PHONEME_SPECS: dict[str, PhonemeSpec] = {
     "y": PhonemeSpec("yes.\n...\nyuh.\n...\nyuh.", mode="last_burst", max_dur_s=0.20),
     # Short vowels + Magic-e long A
     "a": PhonemeSpec("cat.\n...\naaah.\n...\naaah.", mode="last_burst", max_dur_s=0.30),
-    "e": PhonemeSpec("get", mode="word_slice", max_dur_s=0.16, slice_start_s=0.065, slice_end_s=0.205),
-    "i": PhonemeSpec("win", mode="word_slice", max_dur_s=0.16, slice_start_s=0.110, slice_end_s=0.260),
+    "e": PhonemeSpec("bed, red, pen.\n...\neeh.\n...\neeh.", mode="last_burst", max_dur_s=0.34),
+    "i": PhonemeSpec("fish, sit, pin.\n...\niih.\n...\niih.", mode="last_burst", max_dur_s=0.26),
     "o": PhonemeSpec("octopus.\n...\naww.\n...\naww.", mode="last_burst", max_dur_s=0.32),
     "u": PhonemeSpec("cup.\n...\nuhh.\n...\nuhh.", mode="last_burst", max_dur_s=0.28),
     "a_e": PhonemeSpec("A", mode="direct", max_dur_s=0.45),

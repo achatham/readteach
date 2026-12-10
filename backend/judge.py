@@ -303,10 +303,12 @@ def _call_gemini_judge(
         "You are an encouraging early-literacy pedagogical coach reviewing a 4.5-year-old child's "
         "Chapter 1 phonics session (skills: cvc_bd, sh, a_e, ch; scaffolds 0..3 where 3=full guides, 0=plain print). "
         "Analyze the attached JSON session telemetry (reaction times, hasty taps <1200ms, minimal-pair confusions, "
-        "Showtime parent ratings) AND any attached child voice audio clips (listening carefully for letter-sound "
-        "accuracy, b/d swaps, sh vs s, short vs long a, ch vs sh). "
+        "Showtime parent ratings) AND any attached child voice audio clips (including continuous up-to-5-minute "
+        "`reading_session` / `showtime_session` recordings annotated with `[mm:ss]` timeline markers showing what "
+        "words/sentences were on screen). Listen carefully across the audio for what the child read aloud well, "
+        "where she hesitated, self-corrected, or substituted sounds (short vowels i/e/a/o/u, b/d, sh/ch/s, long a_e). "
         "Return strict JSON matching the schema with: "
-        "1) concise parent-friendly summary_text (2-4 sentences), "
+        "1) concise parent-friendly summary_text (2-5 sentences summarizing both telemetry and what was heard in the audio), "
         "2) skill_adjustments ONLY for skills with total_trials > 0, with extra_rep_weight in [0.5, 2.0], "
         "recommended_scaffold within +-1 of current scaffold_level in [0, 3], and brief note, "
         "3) 2-6 recommended_words from Chapter 1 phonics (e.g. ship, fish, cake, chip, cape, chop).\n\n"
@@ -314,15 +316,18 @@ def _call_gemini_judge(
     )
 
     contents: list[Any] = [prompt_text]
+    attached_bytes = 0
     for clip in clips:
         try:
             clip_path = _resolve_clip_path(clip["child_id"], clip["file_path"])
             if clip_path.is_file():
                 audio_bytes = clip_path.read_bytes()
-                if audio_bytes:
+                if audio_bytes and (attached_bytes + len(audio_bytes) <= 14 * 1024 * 1024):
+                    attached_bytes += len(audio_bytes)
                     contents.append(
-                        f"Audio clip {clip['id']} (expected: '{clip['expected_text']}', "
-                        f"adult_verdict: '{clip['adult_verdict']}', human_label: '{clip['human_label_text']}'):"
+                        f"Audio clip {clip['id']} (type={clip['context_type']}, duration_ms={clip['duration_ms']}, "
+                        f"timeline_or_expected:\n{clip['expected_text']}\n"
+                        f"adult_verdict='{clip['adult_verdict']}', human_label='{clip['human_label_text']}'):"
                     )
                     contents.append(
                         types.Part.from_bytes(
@@ -437,7 +442,10 @@ def run_judgment(child_id: str) -> dict[str, Any]:
             """
             SELECT * FROM audio_clips
             WHERE child_id = ?
-            ORDER BY judged ASC, created_at DESC
+            ORDER BY
+                judged ASC,
+                CASE WHEN context_type IN ('reading_session', 'showtime_session') THEN 0 ELSE 1 END,
+                created_at DESC
             LIMIT 5
             """,
             (child_id,),

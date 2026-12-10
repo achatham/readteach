@@ -328,10 +328,12 @@ def test_progression_no_duplicate_replay_rewards_and_book_scaffolds(api_env) -> 
 
     mp = client.get("/api/profiles/reader/map").json()
     assert mp["total_stars"] == 3
-    assert len(mp["stickers"]) == 2
+    assert len(mp["stickers"]) == 6  # 4 starter character friends + 2 earned stickers
+    earned_stickers = [s for s in mp["stickers"] if s["placed_x"] is None]
+    assert len(earned_stickers) == 2
     assert len(mp["props"]) == 1
 
-    sticker_id = mp["stickers"][0]["id"]
+    sticker_id = earned_stickers[0]["id"]
     pl = client.post(
         "/api/profiles/reader/stickers/place",
         json={"reward_id": sticker_id, "placed_x": 0.42, "placed_y": 0.61},
@@ -554,6 +556,20 @@ def test_judge_safety_guards_fallback_and_concurrency(api_env, monkeypatch: pyte
             "distractor_chosen": "silly_u1_fish_ship",
         },
     )
+
+    # Also verify continuous reading_session clip upload with timeline markers
+    sess_up = client.post(
+        "/api/profiles/reader/audio/clips",
+        data={
+            "session_id": start["session_id"],
+            "node_id": "u1_l1",
+            "context_type": "reading_session",
+            "expected_text": "[0:00] Switch-It: fish\n[0:18] Word Door: ship",
+            "duration_ms": "45000",
+        },
+        files={"file": ("session.wav", wav_bytes, "audio/wav")},
+    )
+    assert sess_up.status_code == 200
 
     # 1. Missing API key -> graceful fallback; ONLY 'sh' (total_trials > 0) adjusted; audio_clips.judged stays 0;
     #    silly_match uses prompt_text ('A big fish is in a shop!') instead of leaking raw 's_u1_1'

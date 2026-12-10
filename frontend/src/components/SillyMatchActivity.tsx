@@ -13,9 +13,11 @@ import type {
 } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
 import { PhonicsWord, buildFallbackPhonicsWord } from "./PhonicsWord";
+import { SoundSlider } from "./SoundSlider";
 
 interface SillyMatchActivityProps {
   item: SillyMatchItem;
+  playPromptAudio?: boolean;
   childId: string;
   sessionId: string;
   nodeId: string;
@@ -25,6 +27,7 @@ interface SillyMatchActivityProps {
 
 export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
   item,
+  playPromptAudio = true,
   childId,
   sessionId,
   nodeId,
@@ -36,6 +39,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
   const [wrongScenes, setWrongScenes] = useState<Set<string>>(new Set());
   const [hintRevealed, setHintRevealed] = useState(false);
   const [speechBubble, setSpeechBubble] = useState<string | null>(null);
+  const [trackedWordIdx, setTrackedWordIdx] = useState<number | null>(null);
 
   const mountedAtRef = useRef<number>(performance.now());
   const attemptsRef = useRef<number>(0);
@@ -57,6 +61,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     setWrongScenes(new Set());
     setHintRevealed(false);
     setSpeechBubble(null);
+    setTrackedWordIdx(null);
 
     mountedAtRef.current = performance.now();
     attemptsRef.current = 0;
@@ -67,16 +72,16 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     hadRetryRef.current = false;
     hasAdvancedRef.current = false;
 
-    void recorder.startRecording();
-    void player.playUrl(item.prompt_audio_url);
+    if (playPromptAudio && item.prompt_audio_url) {
+      void player.playUrl(item.prompt_audio_url);
+    }
 
     return () => {
       if (advanceTimerRef.current !== null) {
         window.clearTimeout(advanceTimerRef.current);
       }
-      recorder.abort();
     };
-  }, [item]);
+  }, [item, playPromptAudio]);
 
   const finishAndAdvance = useCallback(async () => {
     if (hasAdvancedRef.current) return;
@@ -116,25 +121,14 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     const assisted = assistedRef.current || attemptNum > 1;
 
     if (choice.is_target) {
-      // Synchronous celebration BEFORE any async upload/API call
+      // Synchronous celebration BEFORE any async API call
       setSpeechBubble(null);
       setMatchedSceneId(choice.scene_id);
       soundFx.playSuccessChime();
       void player.playUrl(item.sentence_audio_url);
+      recorder.markEvent(`Silly Match solved: ${item.sentence_text}`);
 
       const trialPromise = (async () => {
-        const recorded = await recorder.stopRecording();
-        const clipId = await Promise.race([
-          recorder.uploadClip(recorded, {
-            childId,
-            sessionId,
-            nodeId,
-            contextType: "qa_trial",
-            expectedText: item.sentence_text,
-          }),
-          new Promise<null>((r) => window.setTimeout(() => r(null), 650)),
-        ]);
-
         const res = await recordTrial(childId, {
           session_id: sessionId,
           node_id: nodeId,
@@ -152,7 +146,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           rt_ms: nowMs,
           first_tap_ms: nowMs,
           distractor_chosen: null,
-          audio_clip_id: clipId,
+          audio_clip_id: null,
         }).catch(() => null);
 
         if (res?.queue_retry) hadRetryRef.current = true;
@@ -168,20 +162,9 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
       soundFx.playOopsTone();
       setWobbleSceneId(choice.scene_id);
       setWrongScenes((prev) => new Set(prev).add(choice.scene_id));
+      recorder.markEvent(`Silly Match miss (${item.sentence_text}): ${choice.scene_id}`);
 
       const trialPromise = (async () => {
-        const recorded = await recorder.stopRecording();
-        const clipId = await Promise.race([
-          recorder.uploadClip(recorded, {
-            childId,
-            sessionId,
-            nodeId,
-            contextType: "qa_trial",
-            expectedText: item.sentence_text,
-          }),
-          new Promise<null>((r) => window.setTimeout(() => r(null), 650)),
-        ]);
-
         const res = await recordTrial(childId, {
           session_id: sessionId,
           node_id: nodeId,
@@ -199,7 +182,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           rt_ms: nowMs,
           first_tap_ms: nowMs,
           distractor_chosen: choice.scene_id,
-          audio_clip_id: clipId,
+          audio_clip_id: null,
         }).catch(() => null);
 
         if (res?.queue_retry) hadRetryRef.current = true;
@@ -215,7 +198,6 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
       window.setTimeout(() => {
         setWobbleSceneId((prev) => (prev === choice.scene_id ? null : prev));
         submittingRef.current = false;
-        void recorder.startRecording();
       }, 450);
     }
   };
@@ -229,7 +211,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
         }));
 
   return (
-    <div className="relative flex h-full w-full flex-col items-center justify-between gap-4 px-4 py-4 sm:px-8 sm:py-5">
+    <div className="relative flex h-full w-full flex-col items-center justify-between gap-3 px-4 py-3 sm:px-8 sm:py-4">
       <div className="flex w-full max-w-5xl items-center gap-4">
         <CompanionAvatar
           avatarId={profile.avatar_id}
@@ -239,22 +221,38 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           size="sm"
         />
 
-        <div className="flex flex-1 flex-wrap items-baseline justify-center gap-x-2.5 gap-y-1 rounded-[2rem] border-4 border-amber-200 bg-white/95 px-6 py-3 shadow-lg">
-          {tokens.map((tok, idx) => (
-            <PhonicsWord
-              key={`${idx}-${tok.word}`}
-              wordData={tok.word_token}
-              hintRevealed={hintRevealed}
-              autoHintOnS1={true}
-              onWordTap={() => {
-                assistedRef.current = true;
-              }}
-              onPhonemeTap={() => {
-                assistedRef.current = true;
-              }}
-              size="md"
-            />
-          ))}
+        <div className="flex flex-1 flex-col items-center gap-2 rounded-[2rem] border-4 border-amber-200 bg-white/95 px-6 py-3 sm:px-8 sm:py-4 shadow-lg">
+          <div className="flex flex-wrap items-baseline justify-center gap-x-3 gap-y-1">
+            {tokens.map((tok, idx) => (
+              <PhonicsWord
+                key={`${idx}-${tok.word}`}
+                wordData={tok.word_token}
+                hintRevealed={hintRevealed}
+                autoHintOnS1={true}
+                onWordTap={() => {
+                  assistedRef.current = true;
+                }}
+                onPhonemeTap={() => {
+                  assistedRef.current = true;
+                }}
+                size="xl"
+                className={
+                  trackedWordIdx === idx
+                    ? "rounded-2xl bg-amber-100 ring-2 ring-amber-300 transition-colors"
+                    : "transition-colors"
+                }
+              />
+            ))}
+          </div>
+
+          <SoundSlider
+            key={item.item_id}
+            mode="sentence"
+            steps={tokens.length}
+            onProgress={(stepIdx) => setTrackedWordIdx(stepIdx)}
+            onComplete={() => setTrackedWordIdx(null)}
+            className="w-full max-w-2xl"
+          />
         </div>
 
         <div className="flex items-center gap-2">
@@ -285,7 +283,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
         </div>
       </div>
 
-      <div className="grid w-full max-w-5xl flex-1 grid-cols-1 items-center gap-4 sm:grid-cols-3 sm:gap-6">
+      <div className="grid min-h-0 w-full max-w-5xl flex-1 grid-cols-1 items-center gap-4 sm:grid-cols-3 sm:gap-6">
         {item.choices.map((choice) => {
           const isMatched = matchedSceneId === choice.scene_id;
           const isWobbling = wobbleSceneId === choice.scene_id;
@@ -328,12 +326,12 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
         })}
       </div>
 
-      <div className="flex h-16 items-center justify-center">
+      <div className="flex h-14 shrink-0 items-center justify-center">
         {matchedSceneId && (
           <button
             type="button"
             onClick={() => void finishAndAdvance()}
-            className="tactile-btn kid-target flex h-16 items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-500 px-8 text-xl font-bold text-white shadow-lg"
+            className="tactile-btn kid-target flex h-14 items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-500 px-8 text-xl font-bold text-white shadow-lg"
           >
             <span>Next</span>
             <ArrowRight className="h-6 w-6" />

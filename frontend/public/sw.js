@@ -4,8 +4,8 @@
 // - Cache-first in SHELL_CACHE for /manifest.webmanifest, /icon.svg, and /assets/*
 // - Safe .catch() handling + /api/health probe so cross-origin oauth2-proxy redirects always emit auth-bounce
 
-const MEDIA_CACHE = "readquest-media-v1";
-const SHELL_CACHE = "readquest-shell-v1";
+const MEDIA_CACHE = "readquest-media-v2";
+const SHELL_CACHE = "readquest-shell-v2";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

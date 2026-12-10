@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Star } from "lucide-react";
+import { ArrowLeft, Mic, Star } from "lucide-react";
 import { completeLesson } from "../api";
 import { player } from "../audio/player";
 import { recorder } from "../audio/recorder";
@@ -69,21 +69,54 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
   const [index, setIndex] = useState(0);
   const [completion, setCompletion] = useState<LessonCompleteResponse | null>(null);
   const [finishing, setFinishing] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
 
   const retriedIdsRef = useRef<Set<string>>(new Set());
+  const sessionRecStartedRef = useRef<boolean>(false);
 
   useEffect(() => {
-    void recorder.openSession();
+    const unsub = recorder.subscribeRecording(setIsRecording);
     return () => {
-      recorder.closeSession();
+      unsub();
+      if (sessionRecStartedRef.current) {
+        sessionRecStartedRef.current = false;
+        void recorder.finishSessionRecording();
+      }
     };
   }, []);
 
   const currentItem = queue[index] ?? null;
+
+  useEffect(() => {
+    if (showIntro || finishing || completion || !currentItem) return;
+    const label =
+      currentItem.activity_type === "switch_it"
+        ? `Switch-It: ${currentItem.target_word}`
+        : currentItem.activity_type === "word_doors"
+          ? `Word Door: ${currentItem.target_word}`
+          : `Silly Match: ${currentItem.sentence_text}`;
+
+    if (!sessionRecStartedRef.current) {
+      sessionRecStartedRef.current = true;
+      void recorder.startSessionRecording({
+        childId,
+        sessionId: lesson.session_id,
+        nodeId: lesson.node_id,
+        contextType: "reading_session",
+        initialLabel: label,
+      });
+    } else {
+      recorder.markEvent(label);
+    }
+  }, [showIntro, finishing, completion, currentItem, childId, lesson.session_id, lesson.node_id]);
   const prevItem =
     index > 0 && queue[index - 1]?.activity_type === "switch_it"
       ? (queue[index - 1] as SwitchItItem)
       : null;
+  const playPromptAudio =
+    Boolean(currentItem?.prompt_audio_url) &&
+    queue.findIndex((q) => q.prompt_audio_url === currentItem?.prompt_audio_url) ===
+      index;
 
   const handleItemComplete = async (result: TrialResponse | null): Promise<void> => {
     const item = queue[index];
@@ -110,8 +143,11 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
     if (finishing) return;
     setFinishing(true);
     try {
+      if (sessionRecStartedRef.current) {
+        sessionRecStartedRef.current = false;
+        await recorder.finishSessionRecording();
+      }
       const done = await completeLesson(childId, lesson.node_id, lesson.session_id);
-      recorder.closeSession();
       setCompletion(done);
       onLessonCompleted();
     } catch (err) {
@@ -138,7 +174,10 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
           type="button"
           onClick={() => {
             player.stop();
-            recorder.closeSession();
+            if (sessionRecStartedRef.current) {
+              sessionRecStartedRef.current = false;
+              void recorder.finishSessionRecording();
+            }
             onExitMap();
           }}
           aria-label="Back to Map"
@@ -165,8 +204,19 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
           ))}
         </div>
 
-        <div className="w-20 text-right text-sm font-bold text-slate-500">
-          {Math.min(index + 1, Math.max(1, queue.length))} / {Math.max(1, queue.length)}
+        <div className="flex min-w-[5rem] items-center justify-end gap-2 text-sm font-bold text-slate-500">
+          {isRecording && (
+            <span
+              title="Listening & recording session for Parent Lab"
+              className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-bold text-rose-700"
+            >
+              <Mic className="h-3.5 w-3.5 animate-pulse" />
+              REC
+            </span>
+          )}
+          <span>
+            {Math.min(index + 1, Math.max(1, queue.length))} / {Math.max(1, queue.length)}
+          </span>
         </div>
       </header>
 
@@ -180,6 +230,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
             key={`${currentItem.item_id}-${index}`}
             item={currentItem}
             previousItem={prevItem}
+            playPromptAudio={playPromptAudio}
             childId={childId}
             sessionId={lesson.session_id}
             nodeId={lesson.node_id}
@@ -190,6 +241,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
           <WordDoorsActivity
             key={`${currentItem.item_id}-${index}`}
             item={currentItem}
+            playPromptAudio={playPromptAudio}
             childId={childId}
             sessionId={lesson.session_id}
             nodeId={lesson.node_id}
@@ -200,6 +252,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
           <SillyMatchActivity
             key={`${currentItem.item_id}-${index}`}
             item={currentItem}
+            playPromptAudio={playPromptAudio}
             childId={childId}
             sessionId={lesson.session_id}
             nodeId={lesson.node_id}

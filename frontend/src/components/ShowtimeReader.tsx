@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   HelpCircle,
+  Mic,
   Sparkles,
   Theater,
   Volume2,
@@ -48,16 +49,22 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   const [showMissedPicker, setShowMissedPicker] = useState(false);
   const [submittingFinish, setSubmittingFinish] = useState(false);
   const [trackedWordIdx, setTrackedWordIdx] = useState<number | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
 
   const pendingPageSavesRef = useRef<Promise<unknown>[]>([]);
+  const showtimeRecStartedRef = useRef(false);
 
   const page = book.pages[pageIdx];
   const isLastPage = pageIdx >= book.pages.length - 1;
 
   useEffect(() => {
-    void recorder.openSession();
+    const unsub = recorder.subscribeRecording(setIsRecording);
     return () => {
-      recorder.closeSession();
+      unsub();
+      if (showtimeRecStartedRef.current) {
+        showtimeRecStartedRef.current = false;
+        void recorder.finishSessionRecording();
+      }
     };
   }, []);
 
@@ -78,11 +85,20 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     setShowMissedPicker(false);
     setTrackedWordIdx(null);
 
-    void recorder.startRecording();
-    return () => {
-      recorder.abort();
-    };
-  }, [curtainOpen, pageIdx, page]);
+    const label = `Page ${page.page_num}: ${page.text}`;
+    if (!showtimeRecStartedRef.current) {
+      showtimeRecStartedRef.current = true;
+      void recorder.startSessionRecording({
+        childId,
+        sessionId,
+        nodeId,
+        contextType: "showtime_session",
+        initialLabel: label,
+      });
+    } else {
+      recorder.markEvent(label);
+    }
+  }, [curtainOpen, pageIdx, page, childId, sessionId, nodeId]);
 
   const toggleMissedWord = (word: string) => {
     const clean = word.replace(/[^a-zA-Z'-]/g, "").toLowerCase();
@@ -101,27 +117,20 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
 
     const currentPage = page;
     const currentMissed = [...missedWords];
+    recorder.markEvent(
+      `Graded Page ${currentPage.page_num}: ${rating}${
+        currentMissed.length ? ` (missed: ${currentMissed.join(", ")})` : ""
+      }`
+    );
 
     const savePromise = (async () => {
-      const recorded = await recorder.stopRecording();
-      const clipId = await Promise.race([
-        recorder.uploadClip(recorded, {
-          childId,
-          sessionId,
-          nodeId,
-          contextType: "showtime_page",
-          expectedText: currentPage.text,
-        }),
-        new Promise<null>((r) => window.setTimeout(() => r(null), 1200)),
-      ]);
-
       await recordShowtimePage(childId, book.book_id, {
         session_id: sessionId,
         page_num: currentPage.page_num,
         page_text: currentPage.text,
         adult_rating: rating,
         missed_words: currentMissed,
-        audio_clip_id: clipId,
+        audio_clip_id: null,
         human_transcript: "",
       }).catch(() => undefined);
     })();
@@ -137,8 +146,11 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     }
     if (submittingFinish) return;
     setSubmittingFinish(true);
-    recorder.closeSession();
     try {
+      if (showtimeRecStartedRef.current) {
+        showtimeRecStartedRef.current = false;
+        await recorder.finishSessionRecording();
+      }
       await Promise.allSettled(pendingPageSavesRef.current);
       const completion = await completeLesson(childId, nodeId, sessionId);
       onCompleted(completion);
@@ -230,7 +242,10 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
         <button
           type="button"
           onClick={() => {
-            recorder.closeSession();
+            if (showtimeRecStartedRef.current) {
+              showtimeRecStartedRef.current = false;
+              void recorder.finishSessionRecording();
+            }
             onExitMap();
           }}
           aria-label="Back to Map"
@@ -259,8 +274,16 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
           </div>
         </div>
 
-        <div className="w-20 text-right text-sm font-bold text-slate-500">
-          {pageIdx + 1} / {book.pages.length}
+        <div className="flex min-w-[5rem] items-center justify-end gap-2 text-sm font-bold text-slate-500">
+          {isRecording && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-bold text-rose-700">
+              <Mic className="h-3.5 w-3.5 animate-pulse" />
+              REC
+            </span>
+          )}
+          <span>
+            {pageIdx + 1} / {book.pages.length}
+          </span>
         </div>
       </div>
 

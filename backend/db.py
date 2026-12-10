@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+from backend.curriculum import STARTER_CHARACTER_STICKERS
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "readteach.db"
 DEFAULT_CLIPS_DIR = PROJECT_ROOT / "data" / "clips"
@@ -288,6 +290,29 @@ def init_db(db_path: Path | None = None) -> Path:
                     VALUES (?, ?, 0, NULL)
                     """,
                     (profile_id, book_id),
+                )
+
+        # Idempotently seed/backfill starter character friends in Sticker Castle for all profiles
+        profile_ids = [r["id"] for r in conn.execute("SELECT id FROM profiles").fetchall()]
+        for pid in profile_ids:
+            for item_id, name, px, py in STARTER_CHARACTER_STICKERS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO rewards (
+                        id, child_id, node_id, reward_type, item_id, name,
+                        image_url, placed_x, placed_y, created_at
+                    ) VALUES (?, ?, 'starter', 'sticker', ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        f"starter_{pid}_{item_id}",
+                        pid,
+                        item_id,
+                        name,
+                        f"/api/media/art/stickers/{item_id}.png",
+                        px,
+                        py,
+                        now,
+                    ),
                 )
 
     return resolved
