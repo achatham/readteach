@@ -644,7 +644,7 @@ def complete_lesson(child_id: str, node_id: str, session_id: str | None = None) 
                 conn.execute(
                     """
                     SELECT COUNT(*) AS cnt FROM rewards
-                    WHERE child_id = ? AND reward_type IN ('sticker', 'prop')
+                    WHERE child_id = ? AND reward_type IN ('sticker', 'prop') AND node_id != 'starter'
                     """,
                     (child_id,),
                 ).fetchone()["cnt"]

@@ -86,7 +86,7 @@ def test_phonics_word_cake_and_sight_words() -> None:
                 "text": "c",
                 "grapheme_id": "c",
                 "kind": "consonant",
-                "audio_url": "/api/media/audio/phonemes/c.mp3",
+                "audio_url": "/api/media/audio/phonemes/c.mp3?v=2",
             },
             {
                 "text": "a",
@@ -94,13 +94,13 @@ def test_phonics_word_cake_and_sight_words() -> None:
                 "kind": "long_vowel_target",
                 "macron": "ā",
                 "link_group": 1,
-                "audio_url": "/api/media/audio/phonemes/a_e.mp3",
+                "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=2",
             },
             {
                 "text": "k",
                 "grapheme_id": "k",
                 "kind": "consonant",
-                "audio_url": "/api/media/audio/phonemes/k.mp3",
+                "audio_url": "/api/media/audio/phonemes/k.mp3?v=2",
             },
             {
                 "text": "e",
@@ -184,14 +184,14 @@ def test_switch_it_chains_one_grapheme_and_magic_e_tiles() -> None:
         u2_chain = build_switch_it_chain(u2_node, scaffold_level=3)
         for step in u2_chain:
             for tile in step["tile_bank"]:
-                assert tile["audio_url"] != "/api/media/audio/phonemes/e.mp3"
+                assert not (tile["audio_url"] or "").startswith("/api/media/audio/phonemes/e.mp3")
             if step["target_word"].endswith("e"):
                 e_tile = next(t for t in step["tile_bank"] if t["text"] == "e")
                 a_tile = next(t for t in step["tile_bank"] if t["text"] == "a")
                 assert e_tile["grapheme_id"] == "magic_e"
                 assert e_tile["audio_url"] is None
                 assert a_tile["grapheme_id"] == "a_e"
-                assert a_tile["audio_url"] == "/api/media/audio/phonemes/a_e.mp3"
+                assert a_tile["audio_url"] == "/api/media/audio/phonemes/a_e.mp3?v=2"
 
 
 def test_word_doors_silly_sentences_and_books_integrity() -> None:

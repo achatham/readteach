@@ -24,11 +24,6 @@ const SIGHT_WORDS = new Set([
   "to",
   "of",
   "is",
-  "in",
-  "on",
-  "at",
-  "it",
-  "and",
   "i",
   "he",
   "she",
@@ -124,7 +119,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: prefix.slice(i, i + 2),
           grapheme_id: two,
           kind: "digraph",
-          audio_url: `/api/media/audio/phonemes/${two}.mp3`,
+          audio_url: `/api/media/audio/phonemes/${two}.mp3?v=2`,
         });
         i += 2;
       } else {
@@ -134,7 +129,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: ch,
           grapheme_id: low,
           kind: VOWELS.has(low) ? "short_vowel" : "consonant",
-          audio_url: `/api/media/audio/phonemes/${low}.mp3`,
+          audio_url: `/api/media/audio/phonemes/${low}.mp3?v=2`,
         });
         i += 1;
       }
@@ -146,13 +141,13 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
       kind: "long_vowel_target",
       macron: vowelChar === "A" ? "Ā" : "ā",
       link_group: 1,
-      audio_url: "/api/media/audio/phonemes/a_e.mp3",
+      audio_url: "/api/media/audio/phonemes/a_e.mp3?v=2",
     });
     segments.push({
       text: midChar,
       grapheme_id: midChar.toLowerCase(),
       kind: "consonant",
-      audio_url: `/api/media/audio/phonemes/${midChar.toLowerCase()}.mp3`,
+      audio_url: `/api/media/audio/phonemes/${midChar.toLowerCase()}.mp3?v=2`,
     });
     segments.push({
       text: endChar,
@@ -170,7 +165,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: core.slice(i, i + 2),
           grapheme_id: two,
           kind: "digraph",
-          audio_url: `/api/media/audio/phonemes/${two}.mp3`,
+          audio_url: `/api/media/audio/phonemes/${two}.mp3?v=2`,
         });
         i += 2;
       } else {
@@ -180,7 +175,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: ch,
           grapheme_id: low,
           kind: VOWELS.has(low) ? "short_vowel" : "consonant",
-          audio_url: `/api/media/audio/phonemes/${low}.mp3`,
+          audio_url: `/api/media/audio/phonemes/${low}.mp3?v=2`,
         });
         i += 1;
       }
@@ -346,10 +341,15 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
     onPhonemeTap?.(seg);
   };
 
+  const hasSightWord =
+    Boolean(normalizedWord.is_sight_word) ||
+    normalizedWord.segments.some((s) => s.kind === "sight");
+
   return (
     <span
       data-word={normalizedWord.word}
       data-scaffold={effectiveScaffold}
+      data-sight={hasSightWord ? "true" : undefined}
       onClick={interactive && !disableWordTap ? handleWordClick : undefined}
       role={interactive && !disableWordTap ? "button" : undefined}
       tabIndex={interactive && !disableWordTap ? 0 : undefined}
@@ -423,7 +423,10 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
           }
 
           let letterClasses = "text-[#2a2138]";
-          if (effectiveScaffold === 3) {
+          if (seg.kind === "sight") {
+            letterClasses =
+              "rounded-xl bg-sky-50/95 px-[0.22em] text-sky-700 ring-1 ring-sky-200/90";
+          } else if (effectiveScaffold === 3) {
             if (seg.kind === "long_vowel_target") {
               letterClasses = "text-[#e11d48]";
             } else if (seg.kind === "silent_e") {
@@ -453,6 +456,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
             seg.kind !== "silent_e";
 
           const showTieBar = effectiveScaffold === 3 && seg.kind === "digraph";
+          const showSightHeart = seg.kind === "sight";
 
           return (
             <span
@@ -465,6 +469,21 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
               <span className={`inline-block transition-colors duration-300 ${letterClasses}`}>
                 {displayChar}
               </span>
+
+              {/* Distinct heart indicator underneath sight words so they stand out from decodable words */}
+              {showSightHeart && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -bottom-[0.58em] left-1/2 flex h-[0.46em] w-[0.46em] -translate-x-1/2 items-center justify-center"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    className="h-[0.34em] w-[0.34em] min-h-[11px] min-w-[11px] fill-rose-400 drop-shadow-[0_1px_1px_rgba(244,63,94,0.2)]"
+                  >
+                    <path d="M8 14.2S1.5 10.1 1.5 5.4A3.4 3.4 0 0 1 8 3.6a3.4 3.4 0 0 1 6.5 1.8c0 4.7-6.5 8.8-6.5 8.8Z" />
+                  </svg>
+                </span>
+              )}
 
               {/* Digraph tie-bar at S3 (positioned out of flow so baseline stays locked) */}
               {showTieBar && (

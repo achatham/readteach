@@ -10,6 +10,7 @@ import { PhonicsWord } from "./PhonicsWord";
 
 interface WordDoorsActivityProps {
   item: WordDoorsItem;
+  playPromptAudio?: boolean;
   childId: string;
   sessionId: string;
   nodeId: string;
@@ -25,6 +26,7 @@ const DOOR_PALETTES = [
 
 export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
   item,
+  playPromptAudio = true,
   childId,
   sessionId,
   nodeId,
@@ -67,17 +69,19 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
     hintUsedRef.current = false;
     hasAdvancedRef.current = false;
 
-    void recorder.startRecording();
     // Play target word FIRST so fast taps never skip the target audio
-    void player.playSequence([item.target_audio_url, item.prompt_audio_url]);
+    if (playPromptAudio && item.prompt_audio_url) {
+      void player.playSequence([item.target_audio_url, item.prompt_audio_url]);
+    } else {
+      void player.playUrl(item.target_audio_url);
+    }
 
     return () => {
       if (advanceTimerRef.current !== null) {
         window.clearTimeout(advanceTimerRef.current);
       }
-      recorder.abort();
     };
-  }, [item]);
+  }, [item, playPromptAudio]);
 
   const finishAndAdvance = useCallback(async () => {
     if (hasAdvancedRef.current) return;
@@ -117,25 +121,14 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
     const assisted = hintUsedRef.current || attemptNum > 1;
 
     if (choice.is_target) {
-      // Synchronous celebration BEFORE any async upload/API call
+      // Synchronous celebration BEFORE any async API call
       setSpeechBubble(null);
       setSolvedWord(choice.word);
       soundFx.playSuccessChime();
       void player.playUrl(item.target_audio_url);
+      recorder.markEvent(`Word Door solved: ${item.target_word}`);
 
       const trialPromise = (async () => {
-        const recorded = await recorder.stopRecording();
-        const clipId = await Promise.race([
-          recorder.uploadClip(recorded, {
-            childId,
-            sessionId,
-            nodeId,
-            contextType: "qa_trial",
-            expectedText: item.target_word,
-          }),
-          new Promise<null>((r) => window.setTimeout(() => r(null), 650)),
-        ]);
-
         const res = await recordTrial(childId, {
           session_id: sessionId,
           node_id: nodeId,
@@ -153,7 +146,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
           rt_ms: nowMs,
           first_tap_ms: nowMs,
           distractor_chosen: null,
-          audio_clip_id: clipId,
+          audio_clip_id: null,
         }).catch(() => null);
 
         if (res?.queue_retry) hadRetryRef.current = true;
@@ -166,24 +159,13 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
         void finishAndAdvance();
       }, 1150);
     } else {
-      // Synchronous neutral oops + wobble BEFORE any async upload/API call
+      // Synchronous neutral oops + wobble BEFORE any async API call
       soundFx.playOopsTone();
       setWobbleWord(choice.word);
       setWrongWords((prev) => new Set(prev).add(choice.word));
+      recorder.markEvent(`Word Door miss (${item.target_word}): tapped ${choice.word}`);
 
       const trialPromise = (async () => {
-        const recorded = await recorder.stopRecording();
-        const clipId = await Promise.race([
-          recorder.uploadClip(recorded, {
-            childId,
-            sessionId,
-            nodeId,
-            contextType: "qa_trial",
-            expectedText: item.target_word,
-          }),
-          new Promise<null>((r) => window.setTimeout(() => r(null), 650)),
-        ]);
-
         const res = await recordTrial(childId, {
           session_id: sessionId,
           node_id: nodeId,
@@ -202,7 +184,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
           rt_ms: nowMs,
           first_tap_ms: nowMs,
           distractor_chosen: choice.word,
-          audio_clip_id: clipId,
+          audio_clip_id: null,
         }).catch(() => null);
 
         if (res?.queue_retry) hadRetryRef.current = true;
@@ -218,7 +200,6 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
       window.setTimeout(() => {
         setWobbleWord((prev) => (prev === choice.word ? null : prev));
         submittingRef.current = false;
-        void recorder.startRecording();
       }, 450);
     }
   };

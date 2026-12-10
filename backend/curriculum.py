@@ -99,6 +99,14 @@ STICKERS: list[dict[str, str]] = [
     {"item_id": "sticker_castle_flag", "name": "Castle Banner Flag", "image_url": "/api/media/art/stickers/sticker_castle_flag.png"},
 ]
 
+# Pre-placed character friends in Sticker Castle so crowns/wands can go right on them!
+STARTER_CHARACTER_STICKERS: list[tuple[str, str, float, float]] = [
+    ("sticker_pam", "Princess Pam", 0.30, 0.73),
+    ("sticker_pip", "Fairy Pip", 0.58, 0.50),
+    ("sticker_gus", "Gus Puppet", 0.69, 0.75),
+    ("sticker_mim", "Mim Puppet", 0.45, 0.79),
+]
+
 PROPS: list[dict[str, str]] = [
     {"item_id": "prop_tiara", "name": "Star Tiara", "image_url": "/api/media/art/props/prop_tiara.png"},
     {"item_id": "prop_wings", "name": "Fairy Wings", "image_url": "/api/media/art/props/prop_wings.png"},
@@ -155,7 +163,7 @@ def _segment_prefix(orig_slice: str, lower_slice: str) -> list[dict[str, Any]]:
                 "text": orig_slice[i : i + 2],
                 "grapheme_id": dig,
                 "kind": "digraph",
-                "audio_url": f"/api/media/audio/phonemes/{dig}.mp3",
+                "audio_url": f"/api/media/audio/phonemes/{dig}.mp3?v=2",
             })
             i += 2
             continue
@@ -167,10 +175,10 @@ def _segment_prefix(orig_slice: str, lower_slice: str) -> list[dict[str, Any]]:
                 "text": ch_orig,
                 "grapheme_id": ch_lower,
                 "kind": "short_vowel",
-                "audio_url": f"/api/media/audio/phonemes/{ch_lower}.mp3",
+                "audio_url": f"/api/media/audio/phonemes/{ch_lower}.mp3?v=2",
             })
         else:
-            audio = f"/api/media/audio/phonemes/{ch_lower}.mp3" if ch_lower in SINGLE_CONSONANTS else None
+            audio = f"/api/media/audio/phonemes/{ch_lower}.mp3?v=2" if ch_lower in SINGLE_CONSONANTS else None
             segments.append({
                 "text": ch_orig,
                 "grapheme_id": ch_lower,
@@ -217,14 +225,14 @@ def segment_word(word: str) -> tuple[list[dict[str, Any]], bool]:
                     "kind": "long_vowel_target",
                     "macron": "ā",
                     "link_group": 1,
-                    "audio_url": "/api/media/audio/phonemes/a_e.mp3",
+                    "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=2",
                 })
                 c_lower = lower[c_idx]
                 segments.append({
                     "text": clean[c_idx],
                     "grapheme_id": c_lower,
                     "kind": "consonant",
-                    "audio_url": f"/api/media/audio/phonemes/{c_lower}.mp3" if c_lower in SINGLE_CONSONANTS else None,
+                    "audio_url": f"/api/media/audio/phonemes/{c_lower}.mp3?v=2" if c_lower in SINGLE_CONSONANTS else None,
                 })
                 segments.append({
                     "text": clean[e_idx],
@@ -239,7 +247,7 @@ def segment_word(word: str) -> tuple[list[dict[str, Any]], bool]:
                         "text": clean[s_idx],
                         "grapheme_id": "s",
                         "kind": "consonant",
-                        "audio_url": "/api/media/audio/phonemes/s.mp3",
+                        "audio_url": "/api/media/audio/phonemes/s.mp3?v=2",
                     })
                 return segments, False
 
@@ -338,13 +346,13 @@ def _word_tile_dicts(word: str) -> list[dict[str, Any]]:
         if seg["kind"] == "silent_e":
             tiles.append({"grapheme_id": "magic_e", "text": "e", "audio_url": None})
         elif seg["kind"] == "long_vowel_target":
-            tiles.append({"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3"})
+            tiles.append({"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=2"})
         else:
             gid = seg["grapheme_id"]
             tiles.append({
                 "grapheme_id": gid,
                 "text": seg["text"].lower(),
-                "audio_url": f"/api/media/audio/phonemes/{gid}.mp3",
+                "audio_url": f"/api/media/audio/phonemes/{gid}.mp3?v=2",
             })
     return tiles
 
@@ -354,11 +362,11 @@ def _tile_dict_from_id(tile_id: str) -> dict[str, Any]:
     if tile_id == "magic_e":
         return {"grapheme_id": "magic_e", "text": "e", "audio_url": None}
     if tile_id == "a_e":
-        return {"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3"}
+        return {"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=2"}
     return {
         "grapheme_id": tile_id,
         "text": tile_id,
-        "audio_url": f"/api/media/audio/phonemes/{tile_id}.mp3",
+        "audio_url": f"/api/media/audio/phonemes/{tile_id}.mp3?v=2",
     }
 
 
@@ -1064,7 +1072,7 @@ def validate_curriculum() -> dict[str, Any]:
                 raise ValueError(f"Step {idx} of {node_id} missing changed_index")
             if unit == 2:
                 for tile in step["tile_bank"]:
-                    if tile["audio_url"] == "/api/media/audio/phonemes/e.mp3":
+                    if tile["audio_url"] and tile["audio_url"].startswith("/api/media/audio/phonemes/e.mp3"):
                         raise ValueError(f"Unit 2 tile_bank leaked short phonemes/e.mp3 in {node_id}")
         chain_stats[node_id] = len(steps)
 
