@@ -1,0 +1,249 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Andika";
+  src: url("/fonts/Andika-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Andika";
+  src: url("/fonts/Andika-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: "Andika", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Andika", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  --ease-out-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --bg-storybook: #fdf7ee;
+  --ink-primary: #2a2138;
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+  font-family: "Andika", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overscroll-behavior: none;
+}
+
+body {
+  background-color: var(--bg-storybook);
+  color: var(--ink-primary);
+  font-family: "Andika", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+/* Prevent iOS/Android auto-zoom on small inputs */
+input,
+textarea,
+select {
+  font-size: 16px;
+}
+
+/* Native-feeling touch controls */
+button,
+a,
+[role="button"],
+.tappable {
+  touch-action: manipulation;
+}
+
+button,
+[role="button"],
+.game-tile,
+.no-select {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+@layer base {
+  .safe-area-shell {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+  }
+}
+
+.scroll-contain {
+  overscroll-behavior: contain;
+}
+
+/* Minimum 64px child touch targets */
+.kid-target {
+  min-width: 64px;
+  min-height: 64px;
+}
+
+.tactile-btn {
+  transition: transform 120ms var(--ease-out-snappy), box-shadow 120ms var(--ease-out-snappy), filter 120ms;
+}
+
+.tactile-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tactile-btn:hover:not(:disabled) {
+    transform: translateY(-2px);
+    filter: brightness(1.03);
+  }
+  .hover-lift:hover {
+    transform: translateY(-3px) scale(1.02);
+  }
+}
+
+/* Storybook Animations */
+@keyframes companion-float {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+.animate-companion-float {
+  animation: companion-float 3.2s ease-in-out infinite;
+}
+
+@keyframes dance-rainbow-twirl {
+  0% { transform: scale(1) rotate(0deg) translateY(0); }
+  20% { transform: scale(1.12) rotate(-14deg) translateY(-14px); }
+  40% { transform: scale(1.15) rotate(18deg) translateY(-20px); }
+  60% { transform: scale(1.12) rotate(-16deg) translateY(-10px); }
+  80% { transform: scale(1.16) rotate(360deg) translateY(-16px); }
+  100% { transform: scale(1) rotate(360deg) translateY(0); }
+}
+
+@keyframes dance-muppet-wiggle {
+  0%, 100% { transform: translateX(0) rotate(0deg) scale(1); }
+  15% { transform: translateX(-10px) rotate(-12deg) scale(1.08, 0.94); }
+  30% { transform: translateX(10px) rotate(12deg) scale(0.95, 1.1); }
+  45% { transform: translateX(-12px) rotate(-15deg) translateY(-14px); }
+  60% { transform: translateX(12px) rotate(15deg) translateY(-18px); }
+  75% { transform: translateX(-8px) rotate(-10deg) scale(1.1, 0.95); }
+  90% { transform: translateX(6px) rotate(8deg) scale(1.04); }
+}
+
+@keyframes dance-fairy-spin {
+  0% { transform: translateY(0) scale(1) rotate(0deg); }
+  25% { transform: translateY(-22px) scale(1.14) rotate(180deg); }
+  50% { transform: translateY(-10px) scale(1.08) rotate(360deg); }
+  75% { transform: translateY(-26px) scale(1.16) rotate(540deg); }
+  100% { transform: translateY(0) scale(1) rotate(720deg); }
+}
+
+.animate-dance-rainbow-twirl {
+  animation: dance-rainbow-twirl 1.5s var(--ease-spring) 2;
+}
+
+.animate-dance-muppet-wiggle {
+  animation: dance-muppet-wiggle 0.95s ease-in-out 3;
+}
+
+.animate-dance-fairy-spin {
+  animation: dance-fairy-spin 1.45s var(--ease-spring) 2;
+}
+
+@keyframes door-wobble {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  20% { transform: translateX(-8px) rotate(-2deg); }
+  40% { transform: translateX(8px) rotate(2deg); }
+  60% { transform: translateX(-6px) rotate(-1.5deg); }
+  80% { transform: translateX(6px) rotate(1.5deg); }
+}
+
+.animate-wobble {
+  animation: door-wobble 0.45s ease-in-out;
+}
+
+@keyframes present-wiggle {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  20% { transform: rotate(-6deg) scale(1.04, 0.97); }
+  45% { transform: rotate(6deg) scale(0.97, 1.05); }
+  70% { transform: rotate(-4deg) scale(1.03); }
+}
+
+.animate-present-wiggle {
+  animation: present-wiggle 0.6s var(--ease-spring);
+}
+
+@keyframes confetti-pop {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg) scale(0.6);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--tx, 0px), var(--ty, 140px)) rotate(var(--rot, 360deg)) scale(1.1);
+  }
+}
+
+.animate-confetti {
+  animation: confetti-pop 1.3s var(--ease-out-snappy) forwards;
+}
+
+@keyframes scaffold-hint-glow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.7);
+    background-color: rgba(254, 243, 199, 0.85);
+  }
+  50% {
+    box-shadow: 0 0 24px 6px rgba(251, 191, 36, 0.45);
+    background-color: rgba(254, 243, 199, 0.5);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+    background-color: rgba(254, 243, 199, 0.25);
+  }
+}
+
+.animate-hint-glow {
+  animation: scaffold-hint-glow 1.8s ease-out forwards;
+}
+
+@keyframes slot-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(245, 158, 11, 0.15);
+  }
+}
+
+.animate-slot-pulse {
+  animation: slot-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes star-twinkle {
+  0%, 100% { transform: scale(1); opacity: 0.95; }
+  50% { transform: scale(1.18); opacity: 1; }
+}
+
+.animate-star-twinkle {
+  animation: star-twinkle 2.4s ease-in-out infinite;
+}

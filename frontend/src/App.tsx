@@ -1,0 +1,221 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  getMap,
+  getProfiles,
+  startLesson,
+  subscribeAuthBounce,
+  type AuthBounceEvent,
+} from "./api";
+import { player } from "./audio/player";
+import { AuthOverlay } from "./components/AuthOverlay";
+import { BookshelfModal } from "./components/BookshelfModal";
+import { LessonRunner } from "./components/LessonRunner";
+import { PresentUnwrap } from "./components/PresentUnwrap";
+import { ShowtimeReader } from "./components/ShowtimeReader";
+import { SoundVideoModal } from "./components/SoundVideoModal";
+import { StickerCastle } from "./components/StickerCastle";
+import { WorldMap } from "./components/WorldMap";
+import { ParentLab } from "./pages/ParentLab";
+import type {
+  LessonCompleteResponse,
+  LessonStartResponse,
+  MapNode,
+  MapResponse,
+  Profile,
+  VideoItem,
+} from "./types";
+import { installWakeLock } from "./utils/wakeLock";
+
+type ActiveView =
+  | { kind: "map" }
+  | { kind: "lesson"; lesson: LessonStartResponse }
+  | { kind: "showtime"; lesson: LessonStartResponse }
+  | { kind: "present"; completion: LessonCompleteResponse }
+  | { kind: "castle" }
+  | { kind: "lab" };
+
+const PROFILE_STORAGE_KEY = "readquest_active_child";
+
+export const App: React.FC = () => {
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [activeChildId, setActiveChildId] = useState<string>(() => {
+    try {
+      return window.localStorage?.getItem(PROFILE_STORAGE_KEY) || "reader";
+    } catch {
+      return "reader";
+    }
+  });
+  const [mapData, setMapData] = useState<MapResponse | null>(null);
+  const [view, setView] = useState<ActiveView>({ kind: "map" });
+  const [bookshelfOpen, setBookshelfOpen] = useState(false);
+  const [theaterVideo, setTheaterVideo] = useState<VideoItem | null>(null);
+  const [authEvent, setAuthEvent] = useState<AuthBounceEvent | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const unsubscribeAuth = subscribeAuthBounce((evt) => {
+      setAuthEvent(evt);
+    });
+    const releaseWakeLock = installWakeLock();
+    return () => {
+      unsubscribeAuth();
+      releaseWakeLock();
+    };
+  }, []);
+
+  const refreshAll = useCallback(
+    async (targetChildId = activeChildId) => {
+      try {
+        const [profList, map] = await Promise.all([
+          getProfiles(),
+          getMap(targetChildId),
+        ]);
+        setProfiles(profList);
+        setMapData(map);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeChildId]
+  );
+
+  useEffect(() => {
+    void refreshAll(activeChildId);
+  }, [activeChildId, refreshAll]);
+
+  const handleSelectProfile = (childId: string) => {
+    setActiveChildId(childId);
+    try {
+      window.localStorage?.setItem(PROFILE_STORAGE_KEY, childId);
+    } catch {
+      // ignore storage errors
+    }
+    setView((prev) => (prev.kind === "lab" ? prev : { kind: "map" }));
+  };
+
+  const handleStartNode = async (node: MapNode) => {
+    player.stop();
+    const lesson = await startLesson(activeChildId, node.node_id);
+    if (lesson.node_type === "showtime" && lesson.book) {
+      setView({ kind: "showtime", lesson });
+    } else {
+      setView({ kind: "lesson", lesson });
+    }
+  };
+
+  const handleExitToMap = () => {
+    player.stop();
+    setView({ kind: "map" });
+    void refreshAll(activeChildId);
+  };
+
+  if (loading || !mapData) {
+    return (
+      <>
+        <div className="safe-area-shell flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#ffe6f2] via-[#fff5d6] to-[#d9f7ff] p-6 text-center">
+          <div className="mb-4 h-20 w-20 animate-bounce rounded-full border-4 border-white bg-gradient-to-br from-pink-400 to-amber-400 shadow-xl" />
+          <p className="text-2xl font-bold text-[#2a2138]">Loading ReadQuest...</p>
+        </div>
+        <AuthOverlay event={authEvent} onDismissOffline={() => setAuthEvent(null)} />
+      </>
+    );
+  }
+
+  return (
+    <div className="relative h-full w-full overflow-hidden">
+      {view.kind === "map" && (
+        <WorldMap
+          mapData={mapData}
+          activeChildId={activeChildId}
+          onStartNode={(node) => void handleStartNode(node)}
+          onOpenVideo={(vid) => setTheaterVideo(vid)}
+          onOpenStickerCastle={() => setView({ kind: "castle" })}
+          onOpenBookshelf={() => setBookshelfOpen(true)}
+          onOpenParentLab={() => setView({ kind: "lab" })}
+          onRefreshMap={() => void refreshAll(activeChildId)}
+        />
+      )}
+
+      {view.kind === "lesson" && (
+        <LessonRunner
+          childId={activeChildId}
+          lesson={view.lesson}
+          profile={mapData.profile}
+          onExitMap={handleExitToMap}
+          onLessonCompleted={() => void refreshAll(activeChildId)}
+          onOpenStickerCastle={() => {
+            void refreshAll(activeChildId);
+            setView({ kind: "castle" });
+          }}
+        />
+      )}
+
+      {view.kind === "showtime" && view.lesson.book && (
+        <ShowtimeReader
+          childId={activeChildId}
+          sessionId={view.lesson.session_id}
+          nodeId={view.lesson.node_id}
+          book={view.lesson.book}
+          scaffoldLevel={view.lesson.scaffold_level}
+          profile={mapData.profile}
+          onExitMap={handleExitToMap}
+          onCompleted={(completion) => {
+            void refreshAll(activeChildId);
+            setView({ kind: "present", completion });
+          }}
+        />
+      )}
+
+      {view.kind === "present" && (
+        <PresentUnwrap
+          completion={view.completion}
+          profile={mapData.profile}
+          onDoneToMap={handleExitToMap}
+          onOpenStickerCastle={() => setView({ kind: "castle" })}
+        />
+      )}
+
+      {view.kind === "castle" && (
+        <StickerCastle
+          childId={activeChildId}
+          stickers={mapData.stickers}
+          onClose={handleExitToMap}
+          onUpdated={() => void refreshAll(activeChildId)}
+        />
+      )}
+
+      {view.kind === "lab" && (
+        <ParentLab
+          childId={activeChildId}
+          profiles={profiles}
+          nodes={mapData.nodes}
+          onSelectProfile={handleSelectProfile}
+          onBackToMap={handleExitToMap}
+          onDataMutated={() => void refreshAll(activeChildId)}
+        />
+      )}
+
+      {bookshelfOpen && (
+        <BookshelfModal
+          childId={activeChildId}
+          initialBooks={mapData.books}
+          onClose={() => setBookshelfOpen(false)}
+        />
+      )}
+
+      {theaterVideo && (
+        <SoundVideoModal
+          videoUrl={theaterVideo.video_url}
+          title={theaterVideo.title}
+          doneLabel="Back to Map"
+          onDone={() => setTheaterVideo(null)}
+          onClose={() => setTheaterVideo(null)}
+        />
+      )}
+
+      <AuthOverlay event={authEvent} onDismissOffline={() => setAuthEvent(null)} />
+    </div>
+  );
+};
+
+export default App;

@@ -1,0 +1,698 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  ArrowLeft,
+  Brain,
+  Check,
+  Download,
+  LockOpen,
+  RefreshCw,
+  Save,
+  Sparkles,
+  Volume2,
+} from "lucide-react";
+import {
+  getExportJsonlUrl,
+  getLabOverview,
+  runLabJudge,
+  updateLabClip,
+  updateLabSkill,
+} from "../api";
+import type {
+  AudioClipRecord,
+  LabOverviewResponse,
+  MapNode,
+  Profile,
+  SkillState,
+} from "../types";
+
+interface ParentLabProps {
+  childId: string;
+  profiles: Profile[];
+  nodes: MapNode[];
+  onSelectProfile: (childId: string) => void;
+  onBackToMap: () => void;
+  onDataMutated: () => void;
+}
+
+const SKILL_NAMES: Record<string, string> = {
+  cvc_bd: "CVC + b/d Polish",
+  sh: "Digraph sh",
+  a_e: "Magic-e (a_e)",
+  ch: "Digraph ch & sh/ch",
+};
+
+const SCAFFOLD_LABELS: Record<number, string> = {
+  3: "S3 Full Guides",
+  2: "S2 Underline",
+  1: "S1 Hint Ready",
+  0: "S0 Plain Print",
+};
+
+type ClipVerdict = "got_it" | "helped" | "tricky" | "missed";
+
+const VALID_VERDICTS: ClipVerdict[] = ["got_it", "helped", "tricky", "missed"];
+
+function normalizeVerdict(v: string | null | undefined): ClipVerdict {
+  if (v && VALID_VERDICTS.includes(v as ClipVerdict)) {
+    return v as ClipVerdict;
+  }
+  return "got_it";
+}
+
+interface ClipDraft {
+  human_label_text: string;
+  adult_verdict: ClipVerdict;
+  saving: boolean;
+  saved: boolean;
+}
+
+export const ParentLab: React.FC<ParentLabProps> = ({
+  childId,
+  profiles,
+  nodes,
+  onSelectProfile,
+  onBackToMap,
+  onDataMutated,
+}) => {
+  const [overview, setOverview] = useState<LabOverviewResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [runningJudge, setRunningJudge] = useState(false);
+  const [unlockingAll, setUnlockingAll] = useState(false);
+  const [busySkill, setBusySkill] = useState<string | null>(null);
+  const [clipDrafts, setClipDrafts] = useState<Record<string, ClipDraft>>({});
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const data = await getLabOverview(childId);
+      setOverview(data);
+      const nextDrafts: Record<string, ClipDraft> = {};
+      for (const clip of data.clips ?? []) {
+        nextDrafts[clip.id] = {
+          human_label_text: clip.human_label_text ?? "",
+          adult_verdict: normalizeVerdict(clip.adult_verdict),
+          saving: false,
+          saved: false,
+        };
+      }
+      setClipDrafts(nextDrafts);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to load Parent Lab");
+    } finally {
+      setLoading(false);
+    }
+  }, [childId]);
+
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview]);
+
+  const handleSetScaffold = async (skill: SkillState, level: number) => {
+    setBusySkill(skill.skill_id);
+    try {
+      await updateLabSkill(childId, skill.skill_id, { scaffold_level: level });
+      await loadOverview();
+      onDataMutated();
+    } finally {
+      setBusySkill(null);
+    }
+  };
+
+  const handleSetWeight = async (skill: SkillState, weight: number) => {
+    setBusySkill(skill.skill_id);
+    try {
+      await updateLabSkill(childId, skill.skill_id, { extra_rep_weight: weight });
+      await loadOverview();
+      onDataMutated();
+    } finally {
+      setBusySkill(null);
+    }
+  };
+
+  const handleUnlockNode = async (node: MapNode) => {
+    setBusySkill(node.node_id);
+    try {
+      await updateLabSkill(childId, node.skill_id, { unlock_node_id: node.node_id });
+      await loadOverview();
+      onDataMutated();
+    } finally {
+      setBusySkill(null);
+    }
+  };
+
+  const handleUnlockAllNodes = async () => {
+    setUnlockingAll(true);
+    try {
+      await updateLabSkill(childId, "sh", { unlock_all: true });
+      await loadOverview();
+      onDataMutated();
+    } finally {
+      setUnlockingAll(false);
+    }
+  };
+
+  const handleRunJudge = async () => {
+    setRunningJudge(true);
+    setErrorMsg(null);
+    try {
+      await runLabJudge(childId);
+      await loadOverview();
+      onDataMutated();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Judge run failed");
+    } finally {
+      setRunningJudge(false);
+    }
+  };
+
+  const handleSaveClip = async (clip: AudioClipRecord) => {
+    const draft = clipDrafts[clip.id];
+    if (!draft) return;
+    setClipDrafts((prev) => ({
+      ...prev,
+      [clip.id]: { ...draft, saving: true, saved: false },
+    }));
+    try {
+      await updateLabClip(childId, clip.id, {
+        human_label_text: draft.human_label_text,
+        adult_verdict: draft.adult_verdict,
+      });
+      setClipDrafts((prev) => ({
+        ...prev,
+        [clip.id]: { ...draft, saving: false, saved: true },
+      }));
+    } catch {
+      setClipDrafts((prev) => ({
+        ...prev,
+        [clip.id]: { ...draft, saving: false, saved: false },
+      }));
+    }
+  };
+
+  const latestJudgment = overview?.judgments?.[0] ?? null;
+
+  return (
+    <div className="safe-area-shell min-h-full w-full overflow-y-auto scroll-contain bg-[#f6f4f0] text-[#1f2937]">
+      {/* Top Studio Header */}
+      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 bg-white/95 px-4 py-3 backdrop-blur-md sm:px-6">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBackToMap}
+            className="tactile-btn flex h-12 items-center gap-2 rounded-xl border border-stone-200 bg-stone-100 px-4 font-bold text-stone-800"
+          >
+            <ArrowLeft className="h-5 w-5" />
+            <span>Back to Map</span>
+          </button>
+          <div>
+            <h1 className="text-xl font-bold text-stone-900">ReadQuest Parent Lab</h1>
+            <p className="text-xs text-stone-500">
+              Adaptive Scaffolding, Multimodal Judge & Speech Clip Labeling
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Profile Selector */}
+          <div className="flex items-center rounded-xl border border-stone-200 bg-stone-100 p-1">
+            {profiles.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onSelectProfile(p.id)}
+                className={`rounded-lg px-3.5 py-1.5 text-sm font-bold transition-colors ${
+                  p.id === childId
+                    ? "bg-stone-900 text-white shadow-sm"
+                    : "text-stone-600"
+                }`}
+              >
+                {p.name}
+              </button>
+            ))}
+          </div>
+
+          <a
+            href={getExportJsonlUrl(childId)}
+            download={`readquest-${childId}-clips.jsonl`}
+            className="tactile-btn flex h-11 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-sm font-bold text-emerald-800"
+          >
+            <Download className="h-4 w-4" />
+            <span>Export JSONL</span>
+          </a>
+        </div>
+      </header>
+
+      <main className="mx-auto flex max-w-6xl flex-col gap-6 p-4 sm:p-6">
+        {errorMsg && (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-bold text-rose-700">
+            {errorMsg}
+          </div>
+        )}
+
+        {loading && !overview ? (
+          <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center font-bold text-stone-500">
+            Loading telemetry...
+          </div>
+        ) : overview ? (
+          <>
+            {/* Summary Telemetry + Confusion Matrix */}
+            <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-stone-400">
+                  <Activity className="h-4 w-4 text-sky-500" />
+                  <span>Recent Activity</span>
+                </div>
+                <div className="mt-3 flex items-baseline gap-6">
+                  <div>
+                    <p className="text-3xl font-bold text-stone-900">
+                      {overview.recent_trials_count}
+                    </p>
+                    <p className="text-xs font-bold text-stone-500">Trials Logged</p>
+                  </div>
+                  <div>
+                    <p className="text-3xl font-bold text-amber-600">
+                      {overview.hasty_taps_count}
+                    </p>
+                    <p className="text-xs font-bold text-stone-500">Hasty Taps (&lt;1.2s)</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm md:col-span-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-stone-400">
+                  Confusion Matrix (Observed Error Pairs)
+                </p>
+                {overview.confusions.length === 0 ? (
+                  <p className="mt-3 text-sm text-stone-500">
+                    No recurring error pairs logged yet.
+                  </p>
+                ) : (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {overview.confusions.map((c) => (
+                      <span
+                        key={c.pair}
+                        className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-sm font-bold text-rose-800"
+                      >
+                        <span>{c.pair}</span>
+                        <span className="rounded-full bg-rose-200 px-2 py-0.5 text-xs">
+                          {c.count}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Skill Cards & 1-Tap Scaffold Overrides */}
+            <section>
+              <h2 className="mb-3 text-lg font-bold text-stone-900">
+                Skill Mastery & Scaffold Controls
+              </h2>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {overview.skills.map((skill) => {
+                  const masteryPct = Math.round((skill.mastery_score ?? 0) * 100);
+                  const accPct =
+                    skill.total_trials > 0
+                      ? Math.round((skill.correct_trials / skill.total_trials) * 100)
+                      : null;
+                  const weight = skill.extra_rep_weight ?? 1.0;
+
+                  return (
+                    <div
+                      key={skill.skill_id}
+                      data-skill-card={skill.skill_id}
+                      className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <span className="inline-block rounded-md bg-purple-100 px-2 py-0.5 text-xs font-bold text-purple-800">
+                            {skill.skill_id}
+                          </span>
+                          <h3 className="mt-1 text-lg font-bold text-stone-900">
+                            {SKILL_NAMES[skill.skill_id] ?? skill.skill_id}
+                          </h3>
+                        </div>
+                        <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">
+                          {SCAFFOLD_LABELS[skill.scaffold_level] ?? `S${skill.scaffold_level}`}
+                        </span>
+                      </div>
+
+                      {/* Mastery Bar */}
+                      <div>
+                        <div className="mb-1 flex justify-between text-xs font-bold text-stone-600">
+                          <span>Mastery</span>
+                          <span>{masteryPct}%</span>
+                        </div>
+                        <div className="h-3 w-full overflow-hidden rounded-full bg-stone-100">
+                          <div
+                            style={{ width: `${masteryPct}%` }}
+                            className="h-full rounded-full bg-gradient-to-r from-pink-500 to-amber-400 transition-all"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 rounded-xl bg-stone-50 p-2.5 text-center text-xs">
+                        <div>
+                          <p className="font-bold text-stone-800">
+                            {accPct !== null ? `${accPct}%` : "—"}
+                          </p>
+                          <p className="text-stone-500">
+                            Accuracy ({skill.correct_trials}/{skill.total_trials})
+                          </p>
+                        </div>
+                        <div>
+                          <p className="font-bold text-stone-800">
+                            {skill.median_rt_ms !== null ? `${skill.median_rt_ms} ms` : "—"}
+                          </p>
+                          <p className="text-stone-500">Median RT</p>
+                        </div>
+                        <div>
+                          <p className="font-bold text-stone-800">{skill.streak}</p>
+                          <p className="text-stone-500">Streak</p>
+                        </div>
+                      </div>
+
+                      {/* 1-Tap Scaffold Override */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-stone-500">
+                          Override Scaffold:
+                        </span>
+                        <div className="flex gap-1.5">
+                          {[3, 2, 1, 0].map((lvl) => (
+                            <button
+                              key={lvl}
+                              type="button"
+                              disabled={busySkill === skill.skill_id}
+                              onClick={() => void handleSetScaffold(skill, lvl)}
+                              className={`h-9 min-w-[44px] rounded-lg border px-2.5 text-xs font-bold ${
+                                skill.scaffold_level === lvl
+                                  ? "border-stone-900 bg-stone-900 text-white"
+                                  : "border-stone-200 bg-stone-50 text-stone-700"
+                              }`}
+                            >
+                              S{lvl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Rep Weight Override */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-stone-500">
+                          Rep Weight:
+                        </span>
+                        <div className="flex gap-1.5">
+                          {[1.0, 1.5, 2.0].map((w) => (
+                            <button
+                              key={w}
+                              type="button"
+                              disabled={busySkill === skill.skill_id}
+                              onClick={() => void handleSetWeight(skill, w)}
+                              className={`h-8 rounded-lg border px-2.5 text-xs font-bold ${
+                                Math.abs(weight - w) < 0.05
+                                  ? "border-purple-600 bg-purple-600 text-white"
+                                  : "border-stone-200 bg-stone-50 text-stone-700"
+                              }`}
+                            >
+                              {w.toFixed(1)}x
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 1-Tap Node Unlocks */}
+            <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-bold text-stone-900">Map Node Unlocks</h2>
+                <button
+                  type="button"
+                  disabled={unlockingAll}
+                  onClick={() => void handleUnlockAllNodes()}
+                  className="tactile-btn flex h-10 items-center gap-1.5 rounded-xl bg-purple-600 px-4 text-sm font-bold text-white shadow-sm disabled:opacity-50"
+                >
+                  <LockOpen className="h-4 w-4" />
+                  <span>{unlockingAll ? "Unlocking..." : "Unlock All Nodes"}</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-6">
+                {nodes.map((node) => {
+                  const unlocked = node.status !== "locked";
+                  return (
+                    <button
+                      key={node.node_id}
+                      type="button"
+                      disabled={unlocked || busySkill === node.node_id}
+                      onClick={() => void handleUnlockNode(node)}
+                      className={`flex flex-col items-start rounded-xl border p-2.5 text-left text-xs ${
+                        node.status === "completed"
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                          : node.status === "unlocked"
+                            ? "border-amber-300 bg-amber-50 text-amber-900"
+                            : "border-stone-200 bg-stone-50 text-stone-700"
+                      }`}
+                    >
+                      <span className="font-bold">{node.node_id}</span>
+                      <span className="truncate w-full text-[11px] opacity-80">
+                        {node.title}
+                      </span>
+                      <span className="mt-1 font-bold uppercase text-[10px]">
+                        {node.status === "locked" ? "Tap to Unlock" : node.status}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* LLM Pedagogical Judge Panel */}
+            <section className="rounded-2xl border border-purple-200 bg-white p-5 shadow-sm">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-100 text-purple-700">
+                    <Brain className="h-6 w-6" />
+                  </span>
+                  <div>
+                    <h2 className="text-lg font-bold text-stone-900">
+                      LLM Pedagogical Judge
+                    </h2>
+                    <p className="text-xs text-stone-500">
+                      Multimodal analysis over recent trials & audio clips (gemini-3.8-flash)
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={runningJudge}
+                  onClick={() => void handleRunJudge()}
+                  className="tactile-btn flex h-12 items-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 px-5 text-sm font-bold text-white shadow disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-4 w-4 ${runningJudge ? "animate-spin" : ""}`} />
+                  <span>{runningJudge ? "Analyzing..." : "Run Judge Now"}</span>
+                </button>
+              </div>
+
+              {latestJudgment ? (
+                <div className="rounded-2xl border border-purple-100 bg-purple-50/50 p-4">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-purple-700">
+                    <span className="font-bold">Model: {latestJudgment.model_id}</span>
+                    <span>{new Date(latestJudgment.created_at).toLocaleString()}</span>
+                  </div>
+                  <p className="text-sm leading-relaxed text-stone-800">
+                    {latestJudgment.summary_text}
+                  </p>
+
+                  {latestJudgment.recommended_words &&
+                    latestJudgment.recommended_words.length > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <span className="flex items-center gap-1 text-xs font-bold text-purple-800">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          Focus Words:
+                        </span>
+                        {latestJudgment.recommended_words.map((w) => (
+                          <span
+                            key={w}
+                            className="rounded-full border border-purple-200 bg-white px-3 py-0.5 text-xs font-bold text-purple-900"
+                          >
+                            {w}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                  {latestJudgment.skill_adjustments &&
+                    Object.keys(latestJudgment.skill_adjustments).length > 0 && (
+                      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {Object.entries(latestJudgment.skill_adjustments).map(
+                          ([sid, adj]) => (
+                            <div
+                              key={sid}
+                              className="rounded-xl border border-purple-100 bg-white p-3 text-xs"
+                            >
+                              <div className="flex items-center justify-between font-bold text-stone-800">
+                                <span>{sid}</span>
+                                <span>
+                                  S{adj.recommended_scaffold} · {adj.extra_rep_weight}x
+                                </span>
+                              </div>
+                              {adj.note && (
+                                <p className="mt-1 text-stone-600">{adj.note}</p>
+                              )}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
+                </div>
+              ) : (
+                <p className="rounded-xl bg-stone-50 p-4 text-sm text-stone-500">
+                  No judgments yet. Complete a lesson or click "Run Judge Now" to generate coaching notes.
+                </p>
+              )}
+            </section>
+
+            {/* Q&A & Showtime Audio Clips Inbox */}
+            <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+              <div className="mb-4 flex items-center gap-2">
+                <Volume2 className="h-5 w-5 text-pink-500" />
+                <h2 className="text-lg font-bold text-stone-900">
+                  Q&A & Showtime Audio Clips Inbox ({overview.clips.length})
+                </h2>
+              </div>
+
+              {overview.clips.length === 0 ? (
+                <p className="rounded-xl bg-stone-50 p-4 text-sm text-stone-500">
+                  No audio clips recorded yet. Enable the Mic badge on the map to capture voice clips during reading and Q&A.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {overview.clips.map((clip) => {
+                    const draft = clipDrafts[clip.id] ?? {
+                      human_label_text: clip.human_label_text ?? "",
+                      adult_verdict: normalizeVerdict(clip.adult_verdict),
+                      saving: false,
+                      saved: false,
+                    };
+                    const speakerName = overview.profile?.name || "they";
+
+                    return (
+                      <div
+                        key={clip.id}
+                        data-clip-id={clip.id}
+                        className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-stone-50/70 p-4 lg:flex-row lg:items-center lg:justify-between"
+                      >
+                        <div className="flex flex-col gap-1.5 lg:max-w-sm">
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="rounded-md bg-sky-100 px-2 py-0.5 font-bold text-sky-800">
+                              {clip.context_type}
+                            </span>
+                            <span className="font-bold text-stone-600">{clip.node_id}</span>
+                            <span className="text-stone-400">
+                              {(clip.duration_ms / 1000).toFixed(1)}s
+                            </span>
+                          </div>
+                          <p className="text-base font-bold text-stone-900">
+                            Expected: “{clip.expected_text}”
+                          </p>
+                          <audio
+                            controls
+                            preload="none"
+                            src={clip.playback_url}
+                            className="mt-1 h-10 w-full max-w-xs"
+                          />
+                        </div>
+
+                        <div className="flex flex-1 flex-wrap items-center gap-2 lg:justify-end">
+                          <input
+                            type="text"
+                            placeholder={`What ${speakerName} actually said`}
+                            aria-label={`What ${speakerName} actually said`}
+                            value={draft.human_label_text}
+                            onChange={(e) =>
+                              setClipDrafts((prev) => ({
+                                ...prev,
+                                [clip.id]: {
+                                  ...draft,
+                                  human_label_text: e.target.value,
+                                  saved: false,
+                                },
+                              }))
+                            }
+                            className="min-w-[200px] flex-1 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-base text-stone-900 lg:max-w-xs"
+                          />
+
+                          <div className="flex flex-wrap rounded-xl border border-stone-300 bg-white p-1">
+                            {VALID_VERDICTS.map((verdictOption) => {
+                              const active = draft.adult_verdict === verdictOption;
+                              const activeStyle =
+                                verdictOption === "got_it"
+                                  ? "bg-emerald-500 text-white"
+                                  : verdictOption === "helped"
+                                    ? "bg-amber-500 text-white"
+                                    : verdictOption === "tricky"
+                                      ? "bg-orange-500 text-white"
+                                      : "bg-rose-500 text-white";
+                              return (
+                                <button
+                                  key={verdictOption}
+                                  type="button"
+                                  onClick={() =>
+                                    setClipDrafts((prev) => ({
+                                      ...prev,
+                                      [clip.id]: {
+                                        ...draft,
+                                        adult_verdict: verdictOption,
+                                        saved: false,
+                                      },
+                                    }))
+                                  }
+                                  className={`rounded-lg px-2.5 py-1.5 text-xs font-bold ${
+                                    active ? activeStyle : "text-stone-600"
+                                  }`}
+                                >
+                                  {verdictOption}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={draft.saving}
+                            onClick={() => void handleSaveClip(clip)}
+                            className="tactile-btn flex h-11 items-center gap-1.5 rounded-xl bg-stone-900 px-4 text-sm font-bold text-white disabled:opacity-50"
+                          >
+                            {draft.saved ? (
+                              <>
+                                <Check className="h-4 w-4 text-emerald-400" />
+                                <span>Saved</span>
+                              </>
+                            ) : (
+                              <>
+                                <Save className="h-4 w-4" />
+                                <span>{draft.saving ? "Saving..." : "Save"}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </>
+        ) : null}
+      </main>
+    </div>
+  );
+};
