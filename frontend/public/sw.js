@@ -4,8 +4,9 @@
 // - Cache-first in SHELL_CACHE for /manifest.webmanifest, /icon.svg, and /assets/*
 // - Safe .catch() handling + /api/health probe so cross-origin oauth2-proxy redirects always emit auth-bounce
 
+const BUILD_ID = "__READQUEST_BUILD_ID__";
 const MEDIA_CACHE = "readquest-media-v2";
-const SHELL_CACHE = "readquest-shell-v2";
+const SHELL_CACHE = `readquest-shell-${BUILD_ID}`;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -24,7 +25,6 @@ self.addEventListener("install", (event) => {
         ),
     ])
   );
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
@@ -40,6 +40,12 @@ self.addEventListener("activate", (event) => {
       )
       .then(() => self.clients.claim())
   );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 async function notifyAuthBounce(loginUrl) {
@@ -109,6 +115,7 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname === "/sw.js" || url.pathname === "/version.json") return;
 
   // Never cache HTTP Range requests (used by <video> MP4 streaming)
   if (request.headers.has("range")) {

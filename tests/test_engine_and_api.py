@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import judge
-from backend.db import db_session, get_connection, init_db
+from backend.db import PROJECT_ROOT, db_session, get_connection, init_db
 from backend.server import _INITIALIZED_DB_PATHS, app
 
 
@@ -739,7 +739,7 @@ def test_spa_serving_and_unlock_all(api_env, monkeypatch: pytest.MonkeyPatch) ->
     root = client.get("/")
     assert root.status_code == 200
     assert "ReadQuest" in root.text
-    assert root.headers["cache-control"] == "no-cache"
+    assert root.headers["cache-control"] == "no-cache, no-store, must-revalidate"
 
     asset = client.get("/assets/app.js")
     assert asset.status_code == 200
@@ -751,3 +751,37 @@ def test_spa_serving_and_unlock_all(api_env, monkeypatch: pytest.MonkeyPatch) ->
     mp = client.get("/api/profiles/sandbox/map").json()
     assert all(n["status"] != "locked" for n in mp["nodes"])
     assert all(b["unlocked"] is True for b in mp["books"])
+
+
+def test_pwa_update_manifest_and_cache_headers(api_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    client: TestClient = api_env["client"]
+
+    dist_dir = api_env["tmp_path"] / "frontend_dist_pwa"
+    (dist_dir / "assets").mkdir(parents=True, exist_ok=True)
+    (dist_dir / "index.html").write_text("<!doctype html><html><body>ReadQuest</body></html>", encoding="utf-8")
+    (dist_dir / "sw.js").write_text('const BUILD_ID = "abc123";', encoding="utf-8")
+    (dist_dir / "version.json").write_text('{"buildId": "abc123"}', encoding="utf-8")
+    (dist_dir / "manifest.webmanifest").write_text('{"name": "ReadQuest"}', encoding="utf-8")
+    (dist_dir / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    monkeypatch.setenv("READTEACH_FRONTEND_DIST", str(dist_dir))
+
+    for path in ("/", "/index.html", "/sw.js", "/version.json", "/manifest.webmanifest"):
+        resp = client.get(path)
+        assert resp.status_code == 200, f"Unexpected status on {path}: {resp.status_code}"
+        cc = resp.headers.get("cache-control", "")
+        assert "no-cache" in cc and "no-store" in cc, f"Expected no-cache/no-store for {path}, got {cc!r}"
+
+    asset = client.get("/assets/app.js")
+    assert asset.status_code == 200
+    assert "immutable" in asset.headers.get("cache-control", "")
+
+    real_dist = PROJECT_ROOT / "frontend" / "dist"
+    if real_dist.is_dir():
+        version_data = json.loads((real_dist / "version.json").read_text(encoding="utf-8"))
+        build_id = version_data.get("buildId")
+        assert isinstance(build_id, str) and len(build_id) > 0
+        sw_text = (real_dist / "sw.js").read_text(encoding="utf-8")
+        assert "__READQUEST_BUILD_ID__" not in sw_text
+        assert build_id in sw_text
+        assert "SKIP_WAITING" in sw_text
+        assert 'MEDIA_CACHE = "readquest-media-v2"' in sw_text

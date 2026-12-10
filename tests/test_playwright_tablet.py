@@ -1403,3 +1403,140 @@ def test_unit2_magic_e_wrong_door_retry_and_auth_overlay(
         finally:
             auth_ctx.close()
             browser.close()
+
+
+def test_pwa_auto_update_defers_in_lesson_and_reloads_on_map(live_server: dict[str, Any]) -> None:
+    """Verify SW registration doesn't reload on first install, defers auto-reload during an
+    active lesson, auto-reloads on returning to the World Map, avoids reload loops for the same
+    buildId, and shows a manual 'Update ready — Reload' banner in Parent Lab without auto-reloading.
+    """
+    base_url = live_server["base_url"]
+    recorder = NetworkAndErrorRecorder()
+    dist_sw_path = PROJECT_ROOT / "frontend" / "dist" / "sw.js"
+    dist_version_path = PROJECT_ROOT / "frontend" / "dist" / "version.json"
+    dist_build_id = json.loads(dist_version_path.read_text(encoding="utf-8"))["buildId"]
+    dist_sw_text = dist_sw_path.read_text(encoding="utf-8")
+
+    with sync_playwright() as p:
+        executable = _find_chromium_executable(p.chromium.executable_path)
+        browser = p.chromium.launch(
+            executable_path=executable,
+            headless=True,
+        )
+        context = browser.new_context(
+            viewport={"width": 1280, "height": 800},
+            has_touch=True,
+            is_mobile=False,
+            service_workers="allow",
+        )
+        page = context.new_page()
+        recorder.attach(page)
+
+        try:
+            page.add_init_script("window.localStorage.setItem('readquest_active_child', 'sandbox');")
+            page.goto(base_url, wait_until="networkidle")
+            page.locator('button[aria-label="Bookshelf"]').wait_for(state="visible", timeout=10000)
+
+            # Set boot marker AFTER initial load; confirm first-time SW install does NOT reload
+            page.evaluate("() => { window.__bootMarker = 'boot-1'; }")
+            page.wait_for_function(
+                """async () => {
+                    if (!('serviceWorker' in navigator)) return false;
+                    const reg = await navigator.serviceWorker.ready;
+                    return Boolean(reg && reg.active);
+                }""",
+                timeout=8000,
+            )
+            page.wait_for_timeout(600)
+            assert page.evaluate("() => window.__bootMarker") == "boot-1", (
+                "First-time SW install unexpectedly triggered a page reload!"
+            )
+
+            # Enter u1_l1 lesson so safeToReload becomes false
+            with page.expect_response(
+                lambda r: r.url.endswith("/api/profiles/sandbox/lessons/u1_l1/start") and r.status == 200
+            ):
+                page.locator('button[data-node-id="u1_l1"]').tap()
+
+            start_quest_btn = page.locator('[role="dialog"]').get_by_role("button", name="Start Quest!")
+            try:
+                start_quest_btn.wait_for(state="visible", timeout=2500)
+                start_quest_btn.tap()
+                start_quest_btn.wait_for(state="hidden", timeout=4000)
+            except Exception:
+                pass
+
+            page.locator('button[aria-label="Back to Map"]').wait_for(state="visible", timeout=5000)
+
+            # Intercept /version.json and /sw.js to advertise a newer build while Iris is in a lesson
+            mock_build = {"id": "e2e-next-build-1"}
+
+            def handle_version(route) -> None:
+                route.fulfill(
+                    status=200,
+                    headers={"Cache-Control": "no-store"},
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps({"buildId": mock_build["id"]}),
+                )
+
+            def handle_sw(route) -> None:
+                route.fulfill(
+                    status=200,
+                    headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+                    content_type="application/javascript; charset=utf-8",
+                    body=dist_sw_text.replace(dist_build_id, mock_build["id"]),
+                )
+
+            context.route("**/version.json*", handle_version)
+            context.route("**/sw.js", handle_sw)
+
+            # Force immediate update check while inside active lesson
+            page.evaluate("() => window.dispatchEvent(new Event('online'))")
+            page.wait_for_timeout(1500)
+            assert page.evaluate("() => window.__bootMarker") == "boot-1", (
+                "PWA auto-reloaded while child was inside an active lesson!"
+            )
+            assert page.locator('button[aria-label="Back to Map"]').is_visible()
+
+            # Exit back to World Map -> safeToReload becomes true and triggers automatic reload
+            with page.expect_event("load", timeout=10000):
+                page.locator('button[aria-label="Back to Map"]').tap()
+
+            page.locator('button[aria-label="Bookshelf"]').wait_for(state="visible", timeout=8000)
+            assert page.evaluate("() => window.__bootMarker === undefined"), (
+                "Expected full page reload upon returning to World Map with pending update!"
+            )
+
+            # Anti-reload-loop check: set boot-2, fire online again for same buildId -> no loop
+            page.evaluate("() => { window.__bootMarker = 'boot-2'; }")
+            page.evaluate("() => window.dispatchEvent(new Event('online'))")
+            page.wait_for_timeout(1200)
+            assert page.evaluate("() => window.__bootMarker") == "boot-2", (
+                "PWA reloaded again for the same buildId within cooldown (reload loop)!"
+            )
+
+            # Open Parent Lab, advertise another newer buildId -> must defer reload & show banner
+            _open_parent_lab_via_gate(page)
+            page.evaluate("() => { window.sessionStorage.removeItem('readquest_pwa_reload_at'); window.sessionStorage.removeItem('readquest_pwa_reload_build'); }")
+            mock_build["id"] = "e2e-next-build-2"
+            page.evaluate("() => window.dispatchEvent(new Event('online'))")
+
+            banner = page.locator('[data-testid="pwa-update-banner"]')
+            banner.wait_for(state="visible", timeout=5000)
+            page.wait_for_timeout(800)
+            assert page.evaluate("() => window.__bootMarker") == "boot-2", (
+                "PWA auto-reloaded inside Parent Lab instead of showing the manual reload banner!"
+            )
+
+            # Clicking the Parent Lab banner triggers manual reload
+            with page.expect_event("load", timeout=10000):
+                banner.tap()
+
+            page.locator('button[aria-label="Bookshelf"]').wait_for(state="visible", timeout=8000)
+            assert page.evaluate("() => window.__bootMarker === undefined"), (
+                "Expected reload after clicking Parent Lab update banner!"
+            )
+            recorder.assert_zero_errors()
+        finally:
+            context.close()
+            browser.close()

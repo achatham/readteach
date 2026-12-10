@@ -890,10 +890,15 @@ def serve_spa(full_path: str) -> Response:
     if not dist_dir.is_dir() or not index_file.is_file():
         return JSONResponse(status_code=404, content={"detail": "Frontend dist not built"})
 
+    no_cache_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
     if full_path:
         candidate = (dist_dir / full_path).resolve()
         if candidate.is_relative_to(dist_dir) and candidate.is_file():
-            headers = {"Cache-Control": "no-cache"} if full_path in {"sw.js", "index.html"} else None
+            headers: dict[str, str] | None = None
+            if full_path in {"sw.js", "index.html", "version.json", "manifest.webmanifest"}:
+                headers = no_cache_headers
+            elif full_path.startswith("assets/"):
+                headers = {"Cache-Control": "public, max-age=31536000, immutable"}
             return FileResponse(candidate, media_type=_guess_media_type(candidate), headers=headers)
 
-    return FileResponse(index_file, media_type="text/html", headers={"Cache-Control": "no-cache"})
+    return FileResponse(index_file, media_type="text/html", headers=no_cache_headers)
