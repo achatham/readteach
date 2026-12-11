@@ -4,6 +4,7 @@ import { soundFx } from "../audio/soundFx";
 
 export interface SoundSliderProps {
   steps: number;
+  stepPositions?: number[];
   mode?: "word" | "sentence";
   resetKey?: string | number;
   label?: string;
@@ -17,6 +18,7 @@ const COMPLETE_THRESHOLD = 0.94;
 
 export const SoundSlider: React.FC<SoundSliderProps> = ({
   steps,
+  stepPositions,
   mode = "word",
   resetKey,
   label,
@@ -25,6 +27,30 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
   className = "",
 }) => {
   const safeSteps = Math.max(1, steps);
+  const customPositions =
+    stepPositions && stepPositions.length === safeSteps ? stepPositions : null;
+  const customPositionsRef = useRef<number[] | null>(customPositions);
+  customPositionsRef.current = customPositions;
+
+  const resolveActiveIdx = useCallback(
+    (p: number): number => {
+      const positions = customPositionsRef.current;
+      if (positions && positions.length === safeSteps) {
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < positions.length; i++) {
+          const dist = Math.abs(p - positions[i]);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = i;
+          }
+        }
+        return bestIdx;
+      }
+      return Math.min(safeSteps - 1, Math.floor(p * safeSteps));
+    },
+    [safeSteps]
+  );
   const trackRef = useRef<HTMLDivElement | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const lastStepIdxRef = useRef<number | null>(null);
@@ -64,7 +90,7 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
     (clientX: number) => {
       if (completedRef.current) return;
       const clamped = computeClamped(clientX);
-      const activeIdx = Math.min(safeSteps - 1, Math.floor(clamped * safeSteps));
+      const activeIdx = resolveActiveIdx(clamped);
 
       // Require starting from left 60% or passing at least one earlier step
       if (clamped <= 0.6 || activeIdx < safeSteps - 1 || safeSteps === 1) {
@@ -89,7 +115,7 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
         onProgressRef.current?.(activeIdx, clamped);
       }
     },
-    [mode, safeSteps]
+    [mode, resolveActiveIdx, safeSteps]
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -129,9 +155,7 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
   };
 
   const activeIdx =
-    isSliding && !completed
-      ? Math.min(safeSteps - 1, Math.floor(progress * safeSteps))
-      : null;
+    isSliding && !completed ? resolveActiveIdx(progress) : null;
 
   return (
     <div
@@ -155,12 +179,17 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(progress * 100)}
+        onContextMenu={(e) => e.preventDefault()}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
-        style={{ touchAction: "none" }}
-        className="relative flex h-14 w-full cursor-pointer items-center px-7"
+        style={{
+          touchAction: "none",
+          WebkitTouchCallout: "none",
+          WebkitUserSelect: "none",
+        }}
+        className="relative flex h-14 w-full cursor-pointer select-none items-center px-7"
       >
         <div className="relative h-5 w-full overflow-hidden rounded-full border-2 border-white bg-gradient-to-r from-pink-100 via-amber-100 to-teal-100 shadow-inner">
           <div
@@ -171,19 +200,23 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
           />
         </div>
 
-        <div
-          className={`pointer-events-none absolute inset-x-7 flex items-center ${
-            safeSteps === 1 ? "justify-center" : "justify-between"
-          }`}
-        >
+        <div className="pointer-events-none absolute inset-y-0 inset-x-7">
           {Array.from({ length: safeSteps }, (_, idx) => {
-            const dotPos = safeSteps === 1 ? 0.5 : idx / (safeSteps - 1);
+            const dotPos = customPositions
+              ? customPositions[idx]
+              : safeSteps === 1
+                ? 0.5
+                : idx / (safeSteps - 1);
             const passed = completed || progress >= dotPos - 0.02;
             const current = activeIdx === idx;
             return (
               <span
                 key={`step-dot-${idx}`}
-                className={`h-3.5 w-3.5 rounded-full border-2 border-white transition-transform duration-150 ${
+                style={{
+                  left: `${dotPos * 100}%`,
+                  transform: "translate(-50%, -50%)",
+                }}
+                className={`absolute top-1/2 h-3.5 w-3.5 rounded-full border-2 border-white transition-transform duration-150 ${
                   current
                     ? "scale-150 bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]"
                     : passed
