@@ -8,6 +8,7 @@ import type {
   LessonStartResponse,
   MapResponse,
   Profile,
+  ReadingCheckResult,
   ShowtimePageRequest,
   SkillState,
   TrialRequest,
@@ -300,6 +301,7 @@ export async function transcribeLabClip(
   ok: boolean;
   clip_id: string;
   auto_transcript: string;
+  reading_check?: ReadingCheckResult | null;
   transcript_status: string;
   transcript_model: string;
 }> {

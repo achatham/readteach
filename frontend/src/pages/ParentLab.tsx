@@ -207,6 +207,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                   ? {
                       ...c,
                       auto_transcript: res.auto_transcript,
+                      reading_check: res.reading_check ?? null,
                       transcript_status: res.transcript_status,
                       transcript_model: res.transcript_model,
                     }
@@ -513,7 +514,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                       LLM Pedagogical Judge
                     </h2>
                     <p className="text-xs text-stone-500">
-                      Multimodal analysis over recent trials &amp; up-to-5-min reading audio clips (gemini-3.8-flash)
+                      Multimodal analysis over recent trials &amp; up-to-5-min reading audio clips (gemini-4-hydrogen)
                     </p>
                   </div>
                 </div>
@@ -710,10 +711,10 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                             <Sparkles className="h-3.5 w-3.5" />
                             <span>
                               {isTranscribing
-                                ? "Transcribing..."
-                                : clip.auto_transcript
-                                  ? "Re-transcribe"
-                                  : "Transcribe"}
+                                ? "Checking..."
+                                : clip.reading_check || clip.auto_transcript
+                                  ? "Re-check"
+                                  : "Check Reading"}
                             </span>
                           </button>
 
@@ -738,29 +739,90 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                         </div>
                         </div>
 
-                        {(clip.auto_transcript || isTranscribing || clip.transcript_status === "failed") && (
+                        {(clip.reading_check || clip.auto_transcript || isTranscribing || clip.transcript_status === "failed") && (
                           <div
                             data-testid="clip-auto-transcript"
                             className="rounded-xl border border-indigo-100 bg-white px-3.5 py-2.5 text-xs text-stone-700"
                           >
-                            <div className="mb-1 flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-indigo-700">
+                            <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-indigo-700">
                               <span>
-                                Auto-Transcript ({clip.transcript_model || "gemini-transcribe-1"})
+                                Script Check ({clip.transcript_model || "gemini-4-hydrogen"})
                               </span>
                               {isTranscribing && (
-                                <span className="text-amber-600">Transcribing...</span>
+                                <span className="text-amber-600">Checking audio...</span>
                               )}
                               {!isTranscribing && clip.transcript_status === "failed" && (
-                                <span className="text-rose-600">Failed — click Transcribe to retry</span>
+                                <span className="text-rose-600">Failed — click Check Reading to retry</span>
                               )}
                             </div>
-                            {clip.auto_transcript ? (
+                            {clip.reading_check ? (
+                              <div className="flex flex-col gap-2">
+                                <p className="text-xs font-medium leading-relaxed text-stone-800">
+                                  {clip.reading_check.overall_summary}
+                                </p>
+                                {clip.reading_check.items.length > 0 && (
+                                  <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto pr-1">
+                                    {clip.reading_check.items.map((item, idx) => {
+                                      const badgeStyle =
+                                        item.status === "matched"
+                                          ? "bg-emerald-100 text-emerald-800"
+                                          : item.status === "partial"
+                                            ? "bg-amber-100 text-amber-800"
+                                            : item.status === "mismatch"
+                                              ? "bg-rose-100 text-rose-800"
+                                              : "bg-stone-100 text-stone-600";
+                                      const badgeLabel =
+                                        item.status === "matched"
+                                          ? "Matched"
+                                          : item.status === "partial"
+                                            ? "Partial"
+                                            : item.status === "mismatch"
+                                              ? "Mismatch"
+                                              : "Not heard";
+                                      return (
+                                        <div
+                                          key={`${item.expected}-${idx}`}
+                                          className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-lg border border-stone-100 bg-stone-50/80 px-2.5 py-1.5"
+                                        >
+                                          <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${badgeStyle}`}>
+                                            {badgeLabel}
+                                          </span>
+                                          {item.timestamp && (
+                                            <span className="font-mono text-[10px] text-stone-400">
+                                              {item.timestamp}
+                                            </span>
+                                          )}
+                                          <span className="font-bold text-stone-900">
+                                            “{item.expected}”
+                                          </span>
+                                          {item.child_actually_said &&
+                                            item.child_actually_said.toLowerCase() !==
+                                              item.expected.toLowerCase() && (
+                                              <span className="text-rose-700">
+                                                → said “{item.child_actually_said}”
+                                              </span>
+                                            )}
+                                          {item.adult_helped && (
+                                            <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                                              Adult helped
+                                            </span>
+                                          )}
+                                          {item.note && (
+                                            <span className="text-stone-500">· {item.note}</span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            ) : clip.auto_transcript ? (
                               <p className="max-h-40 overflow-y-auto whitespace-pre-line font-sans text-xs leading-relaxed text-stone-800">
                                 {clip.auto_transcript}
                               </p>
                             ) : isTranscribing ? (
                               <p className="italic text-stone-400">
-                                Generating speaker-diarized transcript...
+                                Comparing audio against known on-screen script...
                               </p>
                             ) : null}
                           </div>
