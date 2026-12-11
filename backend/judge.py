@@ -293,6 +293,7 @@ def _call_gemini_judge(
                 "expected_text": c["expected_text"],
                 "human_label_text": c["human_label_text"],
                 "adult_verdict": c["adult_verdict"],
+                "auto_transcript": c.get("auto_transcript") or "",
                 "duration_ms": c["duration_ms"],
             }
             for c in clips
@@ -307,6 +308,8 @@ def _call_gemini_judge(
         "`reading_session` / `showtime_session` recordings annotated with `[mm:ss]` timeline markers showing what "
         "words/sentences were on screen). Listen carefully across the audio for what the child read aloud well, "
         "where she hesitated, self-corrected, or substituted sounds (short vowels i/e/a/o/u, b/d, sh/ch/s, long a_e). "
+        "If an audio clip includes an auto_transcript from gemini-transcribe-1, use it as a helpful index, but always "
+        "trust the raw audio over the transcript whenever they disagree on a child's pronunciation or phonetic slips. "
         "Return strict JSON matching the schema with: "
         "1) concise parent-friendly summary_text (2-5 sentences summarizing both telemetry and what was heard in the audio), "
         "2) skill_adjustments ONLY for skills with total_trials > 0, with extra_rep_weight in [0.5, 2.0], "
@@ -324,10 +327,12 @@ def _call_gemini_judge(
                 audio_bytes = clip_path.read_bytes()
                 if audio_bytes and (attached_bytes + len(audio_bytes) <= 14 * 1024 * 1024):
                     attached_bytes += len(audio_bytes)
+                    auto_tr = (clip.get("auto_transcript") or "").strip()
+                    auto_tr_block = f"\nauto_transcript (gemini-transcribe-1):\n{auto_tr}" if auto_tr else ""
                     contents.append(
                         f"Audio clip {clip['id']} (type={clip['context_type']}, duration_ms={clip['duration_ms']}, "
                         f"timeline_or_expected:\n{clip['expected_text']}\n"
-                        f"adult_verdict='{clip['adult_verdict']}', human_label='{clip['human_label_text']}'):"
+                        f"adult_verdict='{clip['adult_verdict']}', human_label='{clip['human_label_text']}'{auto_tr_block}):"
                     )
                     contents.append(
                         types.Part.from_bytes(

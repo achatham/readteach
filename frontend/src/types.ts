@@ -299,6 +299,9 @@ export interface AudioClipRecord {
   duration_ms: number;
   human_label_text: string;
   adult_verdict: string | null;
+  auto_transcript?: string;
+  transcript_status?: string;
+  transcript_model?: string;
   created_at: string;
 }
 

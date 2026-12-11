@@ -15,7 +15,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend import engine, judge
+from backend import engine, judge, transcribe
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANION_IDS,
@@ -432,6 +432,7 @@ def log_showtime_page(child_id: str, book_id: str, body: ShowtimePageRequest) ->
 @app.post("/api/profiles/{child_id}/audio/clips")
 async def upload_audio_clip(
     child_id: str,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     session_id: str = Form(""),
     node_id: str = Form(""),
@@ -483,6 +484,9 @@ async def upload_audio_clip(
     rel_file_path = f"clips/{child_id}/{filename}"
     playback_url = f"/api/clips/{child_id}/{filename}"
     mime_type = MIME_BY_EXT.get(f".{ext}", content_type or "audio/webm")
+    clean_duration_ms = max(0, int(duration_ms))
+    will_transcribe = transcribe.should_auto_transcribe(clean_duration_ms, len(raw_bytes))
+    transcript_status = "pending" if will_transcribe else ""
     now = utc_now_iso()
 
     with db_session() as conn:
@@ -490,8 +494,8 @@ async def upload_audio_clip(
             """
             INSERT INTO audio_clips (
                 id, child_id, session_id, node_id, context_type, expected_text,
-                file_path, playback_url, mime_type, duration_ms, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                file_path, playback_url, mime_type, duration_ms, transcript_status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 clip_id,
@@ -503,15 +507,20 @@ async def upload_audio_clip(
                 rel_file_path,
                 playback_url,
                 mime_type,
-                max(0, int(duration_ms)),
+                clean_duration_ms,
+                transcript_status,
                 now,
             ),
         )
+
+    if will_transcribe:
+        background_tasks.add_task(transcribe.transcribe_clip_background, clip_id, child_id)
 
     return {
         "clip_id": clip_id,
         "file_path": rel_file_path,
         "playback_url": playback_url,
+        "transcript_queued": will_transcribe,
     }
 
 
@@ -658,7 +667,8 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
         clip_rows = conn.execute(
             """
             SELECT id, node_id, context_type, expected_text, playback_url,
-                   duration_ms, human_label_text, adult_verdict, created_at
+                   duration_ms, human_label_text, adult_verdict,
+                   auto_transcript, transcript_status, transcript_model, created_at
             FROM audio_clips
             WHERE child_id = ?
             ORDER BY created_at DESC
@@ -676,6 +686,9 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
                 "duration_ms": int(r["duration_ms"]),
                 "human_label_text": r["human_label_text"],
                 "adult_verdict": r["adult_verdict"],
+                "auto_transcript": r["auto_transcript"],
+                "transcript_status": r["transcript_status"],
+                "transcript_model": r["transcript_model"],
                 "created_at": r["created_at"],
             }
             for r in clip_rows
@@ -723,6 +736,14 @@ def patch_lab_clip(child_id: str, clip_id: str, body: ClipPatchRequest) -> dict[
             (human_label, verdict, clip_id, child_id),
         )
     return {"ok": True}
+
+
+@app.post("/api/profiles/{child_id}/lab/clips/{clip_id}/transcribe")
+def transcribe_lab_clip(child_id: str, clip_id: str) -> dict[str, Any]:
+    try:
+        return transcribe.transcribe_clip(clip_id, child_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/profiles/{child_id}/lab/skills/{skill_id}")
@@ -822,6 +843,8 @@ def export_lab_jsonl(child_id: str) -> StreamingResponse:
                 "expected_text": c["expected_text"],
                 "human_label_text": c["human_label_text"],
                 "adult_verdict": c["adult_verdict"],
+                "auto_transcript": c["auto_transcript"],
+                "transcript_model": c["transcript_model"],
                 "file_path": c["file_path"],
                 "playback_url": c["playback_url"],
                 "duration_ms": int(c["duration_ms"]),

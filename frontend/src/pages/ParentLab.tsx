@@ -15,6 +15,7 @@ import {
   getExportJsonlUrl,
   getLabOverview,
   runLabJudge,
+  transcribeLabClip,
   updateLabClip,
   updateLabSkill,
 } from "../api";
@@ -78,6 +79,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   const [overview, setOverview] = useState<LabOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [runningJudge, setRunningJudge] = useState(false);
+  const [transcribingIds, setTranscribingIds] = useState<Record<string, boolean>>({});
   const [unlockingAll, setUnlockingAll] = useState(false);
   const [busySkill, setBusySkill] = useState<string | null>(null);
   const [clipDrafts, setClipDrafts] = useState<Record<string, ClipDraft>>({});
@@ -189,6 +191,32 @@ export const ParentLab: React.FC<ParentLabProps> = ({
         ...prev,
         [clip.id]: { ...draft, saving: false, saved: false },
       }));
+    }
+  };
+
+  const handleTranscribeClip = async (clip: AudioClipRecord) => {
+    setTranscribingIds((prev) => ({ ...prev, [clip.id]: true }));
+    try {
+      const res = await transcribeLabClip(childId, clip.id);
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              clips: prev.clips.map((c) =>
+                c.id === clip.id
+                  ? {
+                      ...c,
+                      auto_transcript: res.auto_transcript,
+                      transcript_status: res.transcript_status,
+                      transcript_model: res.transcript_model,
+                    }
+                  : c
+              ),
+            }
+          : prev
+      );
+    } finally {
+      setTranscribingIds((prev) => ({ ...prev, [clip.id]: false }));
     }
   };
 
@@ -583,13 +611,16 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                       saved: false,
                     };
                     const speakerName = overview.profile?.name || "they";
+                    const isTranscribing =
+                      Boolean(transcribingIds[clip.id]) || clip.transcript_status === "pending";
 
                     return (
                       <div
                         key={clip.id}
                         data-clip-id={clip.id}
-                        className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-stone-50/70 p-4 lg:flex-row lg:items-center lg:justify-between"
+                        className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-stone-50/70 p-4"
                       >
+                        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                         <div className="flex flex-col gap-1.5 lg:max-w-sm">
                           <div className="flex items-center gap-2 text-xs">
                             <span className="rounded-md bg-sky-100 px-2 py-0.5 font-bold text-sky-800">
@@ -671,6 +702,23 @@ export const ParentLab: React.FC<ParentLabProps> = ({
 
                           <button
                             type="button"
+                            data-testid="transcribe-clip-btn"
+                            disabled={isTranscribing}
+                            onClick={() => void handleTranscribeClip(clip)}
+                            className="tactile-btn flex h-11 items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>
+                              {isTranscribing
+                                ? "Transcribing..."
+                                : clip.auto_transcript
+                                  ? "Re-transcribe"
+                                  : "Transcribe"}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
                             disabled={draft.saving}
                             onClick={() => void handleSaveClip(clip)}
                             className="tactile-btn flex h-11 items-center gap-1.5 rounded-xl bg-stone-900 px-4 text-sm font-bold text-white disabled:opacity-50"
@@ -688,6 +736,35 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                             )}
                           </button>
                         </div>
+                        </div>
+
+                        {(clip.auto_transcript || isTranscribing || clip.transcript_status === "failed") && (
+                          <div
+                            data-testid="clip-auto-transcript"
+                            className="rounded-xl border border-indigo-100 bg-white px-3.5 py-2.5 text-xs text-stone-700"
+                          >
+                            <div className="mb-1 flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-indigo-700">
+                              <span>
+                                Auto-Transcript ({clip.transcript_model || "gemini-transcribe-1"})
+                              </span>
+                              {isTranscribing && (
+                                <span className="text-amber-600">Transcribing...</span>
+                              )}
+                              {!isTranscribing && clip.transcript_status === "failed" && (
+                                <span className="text-rose-600">Failed — click Transcribe to retry</span>
+                              )}
+                            </div>
+                            {clip.auto_transcript ? (
+                              <p className="max-h-40 overflow-y-auto whitespace-pre-line font-sans text-xs leading-relaxed text-stone-800">
+                                {clip.auto_transcript}
+                              </p>
+                            ) : isTranscribing ? (
+                              <p className="italic text-stone-400">
+                                Generating speaker-diarized transcript...
+                              </p>
+                            ) : null}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
