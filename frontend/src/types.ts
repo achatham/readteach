@@ -290,6 +290,20 @@ export interface JudgmentRecord {
   recommended_words: string[];
 }
 
+export interface ReadingCheckItem {
+  expected: string;
+  status: "matched" | "partial" | "mismatch" | "not_heard";
+  child_actually_said: string;
+  adult_helped: boolean;
+  timestamp: string;
+  note: string;
+}
+
+export interface ReadingCheckResult {
+  overall_summary: string;
+  items: ReadingCheckItem[];
+}
+
 export interface AudioClipRecord {
   id: string;
   node_id: string;
@@ -300,6 +314,7 @@ export interface AudioClipRecord {
   human_label_text: string;
   adult_verdict: string | null;
   auto_transcript?: string;
+  reading_check?: ReadingCheckResult | null;
   transcript_status?: string;
   transcript_model?: string;
   created_at: string;
