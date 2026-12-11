@@ -38,7 +38,7 @@ export interface SessionRecordingMeta {
   childId: string;
   sessionId: string;
   nodeId: string;
-  contextType: "reading_session" | "showtime_session";
+  contextType: "reading_session" | "showtime_session" | "srs_session";
   initialLabel?: string;
 }
 

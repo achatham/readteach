@@ -15,7 +15,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend import engine, judge, transcribe
+from backend import engine, judge, srs, transcribe
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANION_IDS,
@@ -163,6 +163,32 @@ class SkillOverrideRequest(BaseModel):
     extra_rep_weight: float | None = None
     unlock_node_id: str | None = None
     unlock_all: bool | None = None
+
+
+class SrsReviewRequest(BaseModel):
+    card_id: str
+    rating: str
+    plan_id: int | None = None
+    session_id: str = ""
+    scaffold_level: int | None = Field(default=None, ge=0, le=3)
+    rt_ms: int | None = None
+    used_slider: bool = False
+    used_audio_hint: bool = False
+    source: str = "card_adult"
+    child_actually_said: str = ""
+    phonetic_note: str = ""
+    audio_clip_id: str | None = None
+
+
+class SrsCompleteRequest(BaseModel):
+    plan_id: int | None = None
+    session_id: str | None = None
+
+
+class SrsCardUpsertRequest(BaseModel):
+    word: str
+    card_type: str | None = None
+    active: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -442,7 +468,7 @@ async def upload_audio_clip(
 ) -> dict[str, Any]:
     if not SAFE_ID_RE.match(child_id):
         raise HTTPException(status_code=400, detail="Invalid child_id")
-    if context_type not in {"qa_trial", "showtime_page", "reading_session", "showtime_session"}:
+    if context_type not in {"qa_trial", "showtime_page", "reading_session", "showtime_session", "srs_session"}:
         raise HTTPException(status_code=400, detail="Invalid context_type")
 
     with db_session() as conn:
@@ -882,6 +908,79 @@ def export_lab_jsonl(child_id: str) -> StreamingResponse:
         media_type="application/x-ndjson",
         headers={"Content-Disposition": f'attachment; filename="{child_id}_export.jsonl"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# Smart Review / LLM-Driven Spaced Repetition (SRS) Endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/api/profiles/{child_id}/srs/deck")
+def get_srs_deck(child_id: str) -> dict[str, Any]:
+    try:
+        return srs.get_active_deck(child_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/profiles/{child_id}/srs/review")
+def post_srs_review(child_id: str, body: SrsReviewRequest) -> dict[str, Any]:
+    try:
+        return srs.record_srs_review(child_id, body.model_dump())
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/profiles/{child_id}/srs/complete")
+def post_srs_complete(
+    child_id: str,
+    background_tasks: BackgroundTasks,
+    body: SrsCompleteRequest | None = None,
+) -> dict[str, Any]:
+    try:
+        result = srs.complete_srs_round(
+            child_id,
+            plan_id=body.plan_id if body else None,
+            session_id=body.session_id if body else None,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    background_tasks.add_task(srs.generate_srs_plan, child_id, True)
+    return result
+
+
+@app.post("/api/profiles/{child_id}/srs/plan/refresh")
+def post_srs_plan_refresh(child_id: str) -> dict[str, Any]:
+    try:
+        srs.generate_srs_plan(child_id, use_llm=True)
+        return srs.get_active_deck(child_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/profiles/{child_id}/srs/lab")
+def get_srs_lab(child_id: str) -> dict[str, Any]:
+    try:
+        return srs.get_srs_lab_overview(child_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/profiles/{child_id}/srs/cards")
+def post_srs_card(child_id: str, body: SrsCardUpsertRequest) -> dict[str, Any]:
+    try:
+        return srs.upsert_srs_card(
+            child_id,
+            word=body.word,
+            card_type=body.card_type,
+            active=body.active,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,12 @@ import type {
   ReadingCheckResult,
   ShowtimePageRequest,
   SkillState,
+  SrsCompleteRequest,
+  SrsCompleteResponse,
+  SrsDeckResponse,
+  SrsLabResponse,
+  SrsReviewRequest,
+  SrsUpsertCardRequest,
   TrialRequest,
   TrialResponse,
 } from "./types";
@@ -333,4 +339,66 @@ export async function updateLabSkill(
 
 export function getExportJsonlUrl(childId: string): string {
   return `/api/profiles/${encodeURIComponent(childId)}/lab/export.jsonl`;
+}
+
+export async function getSrsDeck(childId: string): Promise<SrsDeckResponse> {
+  return apiFetch<SrsDeckResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/srs/deck`
+  );
+}
+
+export async function submitSrsReview(
+  childId: string,
+  payload: SrsReviewRequest
+): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>(
+    `/api/profiles/${encodeURIComponent(childId)}/srs/review`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    { reportOffline: false }
+  );
+}
+
+export async function completeSrsRound(
+  childId: string,
+  payload: SrsCompleteRequest
+): Promise<SrsCompleteResponse> {
+  return apiFetch<SrsCompleteResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/srs/complete`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function refreshSrsPlan(childId: string): Promise<SrsDeckResponse> {
+  return apiFetch<SrsDeckResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/srs/plan/refresh`,
+    { method: "POST" }
+  );
+}
+
+export async function getSrsLab(childId: string): Promise<SrsLabResponse> {
+  return apiFetch<SrsLabResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/srs/lab`
+  );
+}
+
+export async function upsertSrsCard(
+  childId: string,
+  payload: SrsUpsertCardRequest
+): Promise<{ ok: boolean; card_id?: string }> {
+  return apiFetch<{ ok: boolean; card_id?: string }>(
+    `/api/profiles/${encodeURIComponent(childId)}/srs/cards`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
 }

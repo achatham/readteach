@@ -5,7 +5,9 @@ import {
   Brain,
   Check,
   Download,
+  Layers,
   LockOpen,
+  Plus,
   RefreshCw,
   Save,
   Sparkles,
@@ -14,10 +16,13 @@ import {
 import {
   getExportJsonlUrl,
   getLabOverview,
+  getSrsLab,
+  refreshSrsPlan,
   runLabJudge,
   transcribeLabClip,
   updateLabClip,
   updateLabSkill,
+  upsertSrsCard,
 } from "../api";
 import type {
   AudioClipRecord,
@@ -25,6 +30,8 @@ import type {
   MapNode,
   Profile,
   SkillState,
+  SrsCardOverview,
+  SrsLabResponse,
 } from "../types";
 
 interface ParentLabProps {
@@ -49,6 +56,27 @@ const SCAFFOLD_LABELS: Record<number, string> = {
   1: "S1 Hint Ready",
   0: "S0 Plain Print",
 };
+
+const SRS_ROLE_LABELS: Record<string, { label: string; style: string }> = {
+  warmup: { label: "Warm-up", style: "bg-emerald-100 text-emerald-800" },
+  sight_drill: { label: "Sight Word", style: "bg-rose-100 text-rose-800" },
+  minimal_pair: { label: "Minimal Pair", style: "bg-purple-100 text-purple-800" },
+  cooldown: { label: "Easy Win", style: "bg-sky-100 text-sky-800" },
+  target: { label: "Practice", style: "bg-amber-100 text-amber-900" },
+};
+
+function getSrsClusterStyle(category: string): string {
+  const key = category.toLowerCase();
+  if (key.includes("sight")) return "border-rose-200 bg-rose-50 text-rose-800";
+  if (key.includes("vowel") || key.includes("magic")) {
+    return "border-amber-200 bg-amber-50 text-amber-900";
+  }
+  if (key.includes("digraph")) return "border-teal-200 bg-teal-50 text-teal-800";
+  if (key.includes("reversal") || key.includes("mirror") || key.includes("b/d")) {
+    return "border-purple-200 bg-purple-50 text-purple-800";
+  }
+  return "border-sky-200 bg-sky-50 text-sky-800";
+}
 
 type ClipVerdict = "got_it" | "helped" | "tricky" | "missed";
 
@@ -77,8 +105,14 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   onDataMutated,
 }) => {
   const [overview, setOverview] = useState<LabOverviewResponse | null>(null);
+  const [srsLab, setSrsLab] = useState<SrsLabResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [runningJudge, setRunningJudge] = useState(false);
+  const [refreshingSrs, setRefreshingSrs] = useState(false);
+  const [newCardWord, setNewCardWord] = useState("");
+  const [newCardType, setNewCardType] = useState<"phonics" | "sight">("phonics");
+  const [addingCard, setAddingCard] = useState(false);
+  const [srsMessage, setSrsMessage] = useState<string | null>(null);
   const [transcribingIds, setTranscribingIds] = useState<Record<string, boolean>>({});
   const [unlockingAll, setUnlockingAll] = useState(false);
   const [busySkill, setBusySkill] = useState<string | null>(null);
@@ -89,8 +123,12 @@ export const ParentLab: React.FC<ParentLabProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const data = await getLabOverview(childId);
+      const [data, srsData] = await Promise.all([
+        getLabOverview(childId),
+        getSrsLab(childId).catch(() => null),
+      ]);
       setOverview(data);
+      setSrsLab(srsData);
       const nextDrafts: Record<string, ClipDraft> = {};
       for (const clip of data.clips ?? []) {
         nextDrafts[clip.id] = {
@@ -170,6 +208,48 @@ export const ParentLab: React.FC<ParentLabProps> = ({
     }
   };
 
+  const handleRefreshSrsPlan = async () => {
+    setRefreshingSrs(true);
+    setSrsMessage(null);
+    try {
+      await refreshSrsPlan(childId);
+      const updated = await getSrsLab(childId);
+      setSrsLab(updated);
+      setSrsMessage("Plan refreshed with Gemini.");
+      onDataMutated();
+    } catch (err) {
+      setSrsMessage(
+        err instanceof Error ? err.message : "Could not refresh Smart Review plan"
+      );
+    } finally {
+      setRefreshingSrs(false);
+    }
+  };
+
+  const handleAddSrsCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newCardWord.trim();
+    if (!cleaned || addingCard) return;
+    setAddingCard(true);
+    setSrsMessage(null);
+    try {
+      await upsertSrsCard(childId, {
+        word: cleaned,
+        card_type: newCardType,
+        active: true,
+      });
+      setNewCardWord("");
+      const updated = await getSrsLab(childId);
+      setSrsLab(updated);
+      setSrsMessage(`Added “${cleaned}” (${newCardType}).`);
+      onDataMutated();
+    } catch (err) {
+      setSrsMessage(err instanceof Error ? err.message : "Could not add word");
+    } finally {
+      setAddingCard(false);
+    }
+  };
+
   const handleSaveClip = async (clip: AudioClipRecord) => {
     const draft = clipDrafts[clip.id];
     if (!draft) return;
@@ -222,6 +302,9 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   };
 
   const latestJudgment = overview?.judgments?.[0] ?? null;
+  const srsCardsById = new Map<string, SrsCardOverview>(
+    (srsLab?.cards ?? []).map((c) => [c.card_id, c])
+  );
 
   return (
     <div className="safe-area-shell min-h-full w-full overflow-y-auto scroll-contain bg-[#f6f4f0] text-[#1f2937]">
@@ -500,6 +583,251 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                   );
                 })}
               </div>
+            </section>
+
+            {/* Smart Review (LLM Spaced Repetition) */}
+            <section
+              data-testid="srs-lab-section"
+              className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm"
+            >
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+                    <Layers className="h-6 w-6" />
+                  </span>
+                  <div>
+                    <h2 className="text-lg font-bold text-stone-900">
+                      Smart Review (LLM Spaced Repetition)
+                    </h2>
+                    <p className="text-xs text-stone-500">
+                      Gemini-curated word deck, pattern clusters &amp; custom flashcard bank
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="srs-refresh-plan-btn"
+                  disabled={refreshingSrs}
+                  onClick={() => void handleRefreshSrsPlan()}
+                  className="tactile-btn flex h-11 items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 text-sm font-bold text-white shadow disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${refreshingSrs ? "animate-spin" : ""}`}
+                  />
+                  <span>
+                    {refreshingSrs ? "Refreshing..." : "Refresh Plan with Gemini"}
+                  </span>
+                </button>
+              </div>
+
+              {srsMessage && (
+                <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800">
+                  {srsMessage}
+                </div>
+              )}
+
+              {srsLab ? (
+                <div className="flex flex-col gap-4">
+                  {/* Stats Pills */}
+                  <div className="flex flex-wrap gap-2">
+                    <span className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-bold text-stone-700">
+                      Active: <span className="text-stone-950">{srsLab.stats.active_cards}</span>
+                    </span>
+                    <span className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800">
+                      Due: <span className="text-amber-950">{srsLab.stats.due_count}</span>
+                    </span>
+                    <span className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700">
+                      Leeches: <span className="text-rose-950">{srsLab.stats.leech_count}</span>
+                    </span>
+                    <span className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800">
+                      Total Reviews:{" "}
+                      <span className="text-sky-950">{srsLab.stats.total_reviews}</span>
+                    </span>
+                  </div>
+
+                  {/* Latest Diagnosis + Parent Tip */}
+                  {srsLab.latest_plan ? (
+                    <div className="flex flex-col gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/40 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-800">
+                        <span className="font-bold">
+                          Plan #{srsLab.latest_plan.id} · {srsLab.latest_plan.model_id}
+                        </span>
+                        <span>
+                          {new Date(srsLab.latest_plan.created_at).toLocaleString()}
+                        </span>
+                      </div>
+
+                      {srsLab.latest_plan.diagnosis_summary && (
+                        <p className="text-sm leading-relaxed text-stone-800">
+                          {srsLab.latest_plan.diagnosis_summary}
+                        </p>
+                      )}
+
+                      {srsLab.latest_plan.parent_tip && (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                          <span className="font-bold uppercase tracking-wide text-amber-800">
+                            Parent Tip:{" "}
+                          </span>
+                          <span>{srsLab.latest_plan.parent_tip}</span>
+                        </div>
+                      )}
+
+                      {/* Pattern Clusters */}
+                      {srsLab.latest_plan.pattern_clusters.length > 0 && (
+                        <div>
+                          <p className="mb-2 text-xs font-bold uppercase tracking-wider text-stone-500">
+                            Pattern Clusters
+                          </p>
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            {srsLab.latest_plan.pattern_clusters.map((cluster) => (
+                              <div
+                                key={cluster.cluster_id}
+                                className="rounded-xl border border-stone-200 bg-white p-3 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${getSrsClusterStyle(
+                                      cluster.category
+                                    )}`}
+                                  >
+                                    {cluster.category}
+                                  </span>
+                                  <span className="font-bold text-stone-900">
+                                    {cluster.label}
+                                  </span>
+                                </div>
+                                {cluster.evidence_words.length > 0 && (
+                                  <div className="mt-1.5 flex flex-wrap gap-1">
+                                    {cluster.evidence_words.map((w) => (
+                                      <span
+                                        key={w}
+                                        className="rounded-md bg-stone-100 px-2 py-0.5 font-mono text-[11px] font-bold text-stone-700"
+                                      >
+                                        {w}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                {cluster.remediation_strategy && (
+                                  <p className="mt-1.5 text-stone-600">
+                                    {cluster.remediation_strategy}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Planned Deck List */}
+                      {srsLab.latest_plan.deck.length > 0 && (
+                        <div>
+                          <p className="mb-2 text-xs font-bold uppercase tracking-wider text-stone-500">
+                            Planned Deck ({srsLab.latest_plan.deck.length} cards)
+                          </p>
+                          <div className="flex flex-col gap-1.5">
+                            {srsLab.latest_plan.deck.map((item, idx) => {
+                              const cardMeta = srsCardsById.get(item.card_id);
+                              const displayWord =
+                                item.word || cardMeta?.word || item.card_id;
+                              const roleInfo =
+                                SRS_ROLE_LABELS[item.role] ?? SRS_ROLE_LABELS.target;
+                              return (
+                                <div
+                                  key={`${item.card_id}-${idx}`}
+                                  className="flex flex-col gap-1 rounded-xl border border-stone-200 bg-white px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+                                >
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-sm font-bold text-stone-900">
+                                      {displayWord}
+                                    </span>
+                                    <span
+                                      className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${roleInfo.style}`}
+                                    >
+                                      {roleInfo.label}
+                                    </span>
+                                    <span className="rounded-md bg-stone-100 px-2 py-0.5 font-mono text-[10px] font-bold text-stone-700">
+                                      S{item.target_scaffold}
+                                    </span>
+                                    {cardMeta?.days_ago && (
+                                      <span className="text-stone-400">
+                                        last: {cardMeta.days_ago}
+                                      </span>
+                                    )}
+                                    {cardMeta?.due_str && (
+                                      <span className="text-stone-500">
+                                        due: {cardMeta.due_str}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {item.rationale && (
+                                    <p className="text-stone-600 sm:max-w-md sm:text-right">
+                                      {item.rationale}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="rounded-xl bg-stone-50 p-4 text-sm text-stone-500">
+                      No Smart Review plan yet. Click &ldquo;Refresh Plan with Gemini&rdquo; to generate one.
+                    </p>
+                  )}
+
+                  {/* Compact Add Word Form */}
+                  <form
+                    onSubmit={(e) => void handleAddSrsCard(e)}
+                    className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 bg-stone-50/80 p-3"
+                  >
+                    <span className="text-xs font-bold uppercase tracking-wider text-stone-500">
+                      Add Word
+                    </span>
+                    <input
+                      type="text"
+                      value={newCardWord}
+                      onChange={(e) => setNewCardWord(e.target.value)}
+                      placeholder="e.g. ship, cake, said"
+                      aria-label="New flashcard word"
+                      className="min-w-[160px] flex-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-sm font-medium text-stone-900 sm:max-w-xs"
+                    />
+                    <div className="flex rounded-xl border border-stone-300 bg-white p-0.5">
+                      {(["phonics", "sight"] as const).map((ctype) => (
+                        <button
+                          key={ctype}
+                          type="button"
+                          onClick={() => setNewCardType(ctype)}
+                          className={`rounded-lg px-3 py-1 text-xs font-bold capitalize ${
+                            newCardType === ctype
+                              ? ctype === "sight"
+                                ? "bg-rose-500 text-white"
+                                : "bg-stone-900 text-white"
+                              : "text-stone-600"
+                          }`}
+                        >
+                          {ctype}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={addingCard || !newCardWord.trim()}
+                      className="tactile-btn flex h-9 items-center gap-1.5 rounded-xl bg-stone-900 px-4 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>{addingCard ? "Adding..." : "Add Word"}</span>
+                    </button>
+                  </form>
+                </div>
+              ) : (
+                <p className="rounded-xl bg-stone-50 p-4 text-sm text-stone-500">
+                  Smart Review telemetry unavailable.
+                </p>
+              )}
             </section>
 
             {/* LLM Pedagogical Judge Panel */}
