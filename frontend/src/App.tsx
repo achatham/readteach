@@ -13,6 +13,7 @@ import { BookshelfModal } from "./components/BookshelfModal";
 import { LessonRunner } from "./components/LessonRunner";
 import { PresentUnwrap } from "./components/PresentUnwrap";
 import { ShowtimeReader } from "./components/ShowtimeReader";
+import { SmartReviewRunner } from "./components/SmartReviewRunner";
 import { SoundVideoModal } from "./components/SoundVideoModal";
 import { StickerCastle } from "./components/StickerCastle";
 import { WorldMap } from "./components/WorldMap";
@@ -34,6 +35,7 @@ type ActiveView =
   | { kind: "showtime"; lesson: LessonStartResponse }
   | { kind: "present"; completion: LessonCompleteResponse }
   | { kind: "castle" }
+  | { kind: "srs" }
   | { kind: "lab" };
 
 const PROFILE_STORAGE_KEY = "readquest_active_child";
@@ -163,6 +165,10 @@ export const App: React.FC = () => {
           onOpenVideo={(vid) => setTheaterVideo(vid)}
           onOpenStickerCastle={() => setView({ kind: "castle" })}
           onOpenBookshelf={() => setBookshelfOpen(true)}
+          onOpenSmartReview={() => {
+            player.stop();
+            setView({ kind: "srs" });
+          }}
           onOpenParentLab={() => setView({ kind: "lab" })}
           onRefreshMap={() => void refreshAll(activeChildId)}
         />
@@ -213,6 +219,15 @@ export const App: React.FC = () => {
           stickers={mapData.stickers}
           onClose={handleExitToMap}
           onUpdated={() => void refreshAll(activeChildId)}
+        />
+      )}
+
+      {view.kind === "srs" && (
+        <SmartReviewRunner
+          childId={activeChildId}
+          profile={mapData.profile}
+          onExitMap={handleExitToMap}
+          onRoundCompleted={() => void refreshAll(activeChildId)}
         />
       )}
 

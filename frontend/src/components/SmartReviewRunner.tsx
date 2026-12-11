@@ -1,0 +1,717 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  Brain,
+  CheckCircle2,
+  Heart,
+  HelpCircle,
+  Mic,
+  Play,
+  RefreshCw,
+  Sparkles,
+  Star,
+  Volume2,
+  XCircle,
+} from "lucide-react";
+import {
+  completeSrsRound,
+  getSrsDeck,
+  refreshSrsPlan,
+  submitSrsReview,
+} from "../api";
+import { player } from "../audio/player";
+import { recorder } from "../audio/recorder";
+import { soundFx } from "../audio/soundFx";
+import type {
+  Profile,
+  SrsCompleteResponse,
+  SrsDeckCard,
+  SrsDeckResponse,
+  SrsRating,
+} from "../types";
+import { CompanionAvatar } from "./CompanionAvatar";
+import { PhonicsWord } from "./PhonicsWord";
+import { SoundSlider } from "./SoundSlider";
+
+interface SmartReviewRunnerProps {
+  childId: string;
+  profile: Profile;
+  onExitMap: () => void;
+  onRoundCompleted?: () => void;
+}
+
+const ROLE_META: Record<string, { label: string; badgeClass: string }> = {
+  warmup: {
+    label: "Warm-up",
+    badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  },
+  sight_drill: {
+    label: "Sight Word",
+    badgeClass: "border-rose-200 bg-rose-50 text-rose-700",
+  },
+  minimal_pair: {
+    label: "Minimal Pair",
+    badgeClass: "border-purple-200 bg-purple-50 text-purple-700",
+  },
+  cooldown: {
+    label: "Easy Win",
+    badgeClass: "border-sky-200 bg-sky-50 text-sky-700",
+  },
+  target: {
+    label: "Practice",
+    badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
+  },
+};
+
+function getRoleMeta(role: string): { label: string; badgeClass: string } {
+  return ROLE_META[role] ?? ROLE_META.target;
+}
+
+function getClusterBadgeClass(category: string): string {
+  const key = category.toLowerCase();
+  if (key.includes("sight")) return "bg-rose-100 text-rose-800 border-rose-200";
+  if (key.includes("vowel") || key.includes("magic")) {
+    return "bg-amber-100 text-amber-900 border-amber-200";
+  }
+  if (key.includes("digraph")) return "bg-teal-100 text-teal-800 border-teal-200";
+  if (key.includes("reversal") || key.includes("mirror") || key.includes("b/d")) {
+    return "bg-purple-100 text-purple-800 border-purple-200";
+  }
+  return "bg-sky-100 text-sky-800 border-sky-200";
+}
+
+function countPhonicsSteps(card: SrsDeckCard): number {
+  const segs = card.word_token?.segments ?? [];
+  const count = segs.filter(
+    (s) => s.kind !== "punctuation" && s.kind !== "silent_e"
+  ).length;
+  return Math.max(1, count || card.word.length);
+}
+
+export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
+  childId,
+  profile,
+  onExitMap,
+  onRoundCompleted,
+}) => {
+  const [deck, setDeck] = useState<SrsDeckResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [cardIdx, setCardIdx] = useState(0);
+  const [usedSlider, setUsedSlider] = useState(false);
+  const [usedAudioHint, setUsedAudioHint] = useState(false);
+  const [advancing, setAdvancing] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [roundRatings, setRoundRatings] = useState<SrsRating[]>([]);
+
+  const [completion, setCompletion] = useState<SrsCompleteResponse | null>(null);
+  const [finishingRound, setFinishingRound] = useState(false);
+  const [refreshedPlan, setRefreshedPlan] = useState<SrsDeckResponse | null>(null);
+  const [assessingGemini, setAssessingGemini] = useState(false);
+  const [assessError, setAssessError] = useState<string | null>(null);
+
+  const cardShownAtRef = useRef<number>(performance.now());
+  const pendingReviewsRef = useRef<Promise<unknown>[]>([]);
+  const srsRecStartedRef = useRef(false);
+
+  const loadDeck = useCallback(
+    async (preloadedDeck?: SrsDeckResponse | null) => {
+      setLoading(true);
+      setErrorMsg(null);
+      setCompletion(null);
+      setRefreshedPlan(null);
+      setAssessError(null);
+      setCardIdx(0);
+      setUsedSlider(false);
+      setUsedAudioHint(false);
+      setRoundRatings([]);
+      pendingReviewsRef.current = [];
+      try {
+        const data = preloadedDeck ?? (await getSrsDeck(childId));
+        setDeck(data);
+        cardShownAtRef.current = performance.now();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Could not load Word Cards");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [childId]
+  );
+
+  useEffect(() => {
+    void loadDeck();
+  }, [loadDeck]);
+
+  useEffect(() => {
+    const unsub = recorder.subscribeRecording(setIsRecording);
+    return () => {
+      unsub();
+      player.stop();
+      if (srsRecStartedRef.current) {
+        srsRecStartedRef.current = false;
+        void recorder.finishSessionRecording();
+      }
+    };
+  }, []);
+
+  const cards = deck?.cards ?? [];
+  const currentCard = !completion && cards.length > 0 ? cards[cardIdx] ?? null : null;
+
+  useEffect(() => {
+    if (!deck || !currentCard || completion) return;
+    setUsedSlider(false);
+    setUsedAudioHint(false);
+    cardShownAtRef.current = performance.now();
+
+    const label = `Card ${cardIdx + 1}: ${currentCard.word}`;
+    if (!srsRecStartedRef.current) {
+      srsRecStartedRef.current = true;
+      void recorder.startSessionRecording({
+        childId,
+        sessionId: deck.session_id || `srs-${deck.plan_id}`,
+        nodeId: `srs_plan_${deck.plan_id}`,
+        contextType: "srs_session",
+        initialLabel: label,
+      });
+    } else {
+      recorder.markEvent(label);
+    }
+  }, [deck, currentCard, cardIdx, completion, childId]);
+
+  const sliderSteps = useMemo(
+    () => (currentCard ? countPhonicsSteps(currentCard) : 1),
+    [currentCard]
+  );
+
+  const handleExit = () => {
+    player.stop();
+    if (srsRecStartedRef.current) {
+      srsRecStartedRef.current = false;
+      void recorder.finishSessionRecording();
+    }
+    onExitMap();
+  };
+
+  const handleHearWord = () => {
+    if (!currentCard?.word_token?.audio_url) return;
+    setUsedAudioHint(true);
+    void player.playUrl(currentCard.word_token.audio_url);
+  };
+
+  const handleRate = async (rating: SrsRating) => {
+    if (!deck || !currentCard || advancing || finishingRound) return;
+    setAdvancing(true);
+    player.stop();
+
+    if (rating === "got_it") {
+      soundFx.playStarShine();
+    } else {
+      soundFx.playTileTap();
+    }
+
+    const rtMs = Math.max(0, Math.round(performance.now() - cardShownAtRef.current));
+    recorder.markEvent(`Rated Card ${cardIdx + 1} (${currentCard.word}): ${rating}`);
+
+    const savePromise = submitSrsReview(childId, {
+      card_id: currentCard.card_id,
+      rating,
+      plan_id: deck.plan_id,
+      session_id: deck.session_id,
+      rt_ms: rtMs,
+      used_slider: usedSlider,
+      used_audio_hint: usedAudioHint,
+      source: "card_adult",
+    }).catch(() => undefined);
+
+    pendingReviewsRef.current.push(savePromise);
+    setRoundRatings((prev) => [...prev, rating]);
+
+    const isLast = cardIdx >= cards.length - 1;
+    if (!isLast) {
+      setCardIdx((i) => i + 1);
+      setAdvancing(false);
+      return;
+    }
+
+    // Finish round
+    setFinishingRound(true);
+    try {
+      if (srsRecStartedRef.current) {
+        srsRecStartedRef.current = false;
+        await recorder.finishSessionRecording();
+      }
+      await Promise.allSettled(pendingReviewsRef.current);
+      const res = await completeSrsRound(childId, {
+        plan_id: deck.plan_id,
+        session_id: deck.session_id,
+      });
+      soundFx.playSuccessChime();
+      setCompletion(res);
+      onRoundCompleted?.();
+    } catch {
+      // Still show celebration even if completion network call had a hiccup
+      soundFx.playSuccessChime();
+      setCompletion({
+        ok: true,
+        stars_earned: 1,
+        total_stars: (profile.stars ?? 0) + 1,
+        next_plan_queued: true,
+      });
+    } finally {
+      setFinishingRound(false);
+      setAdvancing(false);
+    }
+  };
+
+  const handleSeeGeminiConclusion = async () => {
+    if (assessingGemini) return;
+    setAssessingGemini(true);
+    setAssessError(null);
+    try {
+      const updated = await refreshSrsPlan(childId);
+      setRefreshedPlan(updated);
+      soundFx.playSparkle();
+    } catch (err) {
+      setAssessError(
+        err instanceof Error ? err.message : "Could not refresh Gemini plan"
+      );
+    } finally {
+      setAssessingGemini(false);
+    }
+  };
+
+  const handlePlayNextRound = () => {
+    soundFx.playTileTap();
+    const preloaded = refreshedPlan;
+    void loadDeck(preloaded);
+  };
+
+  if (loading) {
+    return (
+      <div className="safe-area-shell flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-6 text-center">
+        <div className="mb-4 h-16 w-16 animate-bounce rounded-full border-4 border-white bg-gradient-to-br from-pink-400 to-amber-400 shadow-lg" />
+        <p className="text-2xl font-bold text-[#2a2138]">Shuffling Word Cards...</p>
+      </div>
+    );
+  }
+
+  if (errorMsg || !deck || cards.length === 0) {
+    return (
+      <div className="safe-area-shell flex h-full w-full flex-col items-center justify-center gap-4 bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-6 text-center">
+        <div className="max-w-md rounded-[2rem] border-4 border-white bg-white/95 p-6 shadow-xl">
+          <h2 className="text-2xl font-bold text-[#2a2138]">
+            {errorMsg ? "Oops!" : "All Caught Up!"}
+          </h2>
+          <p className="mt-2 text-sm font-medium text-slate-600">
+            {errorMsg || "No word cards are ready right now."}
+          </p>
+          <div className="mt-5 flex justify-center gap-3">
+            <button
+              type="button"
+              onClick={handleExit}
+              className="tactile-btn kid-target flex h-14 items-center gap-2 rounded-2xl bg-slate-100 px-5 font-bold text-[#2a2138]"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              <span>Back to Map</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadDeck()}
+              className="tactile-btn kid-target flex h-14 items-center gap-2 rounded-2xl bg-gradient-to-r from-pink-500 to-amber-500 px-5 font-bold text-white shadow"
+            >
+              <RefreshCw className="h-5 w-5" />
+              <span>Try Again</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Celebration + Gemini Assessment Screen
+  if (completion) {
+    const gotItCount = roundRatings.filter((r) => r === "got_it").length;
+    const helpedCount = roundRatings.filter((r) => r === "helped").length;
+    const trickyCount = roundRatings.filter((r) => r === "tricky").length;
+
+    return (
+      <div className="safe-area-shell flex h-full w-full flex-col overflow-y-auto scroll-contain bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-4 sm:p-6">
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+          {/* Top bar */}
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={handleExit}
+              aria-label="Back to Map"
+              className="tactile-btn kid-target flex h-12 items-center gap-2 rounded-2xl border-2 border-white bg-white/90 px-4 text-base font-bold text-[#2a2138] shadow"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              <span>Back to Map</span>
+            </button>
+
+            <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-amber-400 px-4 py-1.5 text-base font-bold text-[#2a2138] shadow">
+              <Star className="h-5 w-5 fill-white text-white" />
+              <span>+{completion.stars_earned} Star Earned!</span>
+            </span>
+          </div>
+
+          {/* Main Celebration Card */}
+          <div className="rounded-[2rem] border-4 border-white bg-white/95 p-5 shadow-xl sm:p-6">
+            <div className="flex flex-col items-center gap-4 text-center md:flex-row md:text-left">
+              <CompanionAvatar
+                avatarId={profile.avatar_id}
+                equippedProps={profile.equipped_props}
+                danceStyle="rainbow_twirl"
+                size="lg"
+              />
+              <div className="flex-1">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-pink-100 px-3 py-1 text-xs font-bold uppercase tracking-wide text-pink-700">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Word Cards Complete!</span>
+                </div>
+                <h1 className="mt-1.5 text-2xl font-bold text-[#2a2138] sm:text-3xl">
+                  Way to go, {profile.name}!
+                </h1>
+                <div className="mt-3 flex flex-wrap justify-center gap-2 md:justify-start">
+                  <span className="rounded-xl bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">
+                    Got it: {gotItCount}
+                  </span>
+                  <span className="rounded-xl bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800">
+                    Helped: {helpedCount}
+                  </span>
+                  <span className="rounded-xl bg-rose-50 px-3 py-1 text-xs font-bold text-rose-700">
+                    Tricky: {trickyCount}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  data-testid="srs-assess-btn"
+                  disabled={assessingGemini}
+                  onClick={() => void handleSeeGeminiConclusion()}
+                  className="tactile-btn flex h-13 items-center gap-2 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 px-5 text-sm font-bold text-white shadow-md disabled:opacity-60"
+                >
+                  {assessingGemini ? (
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Brain className="h-4 w-4" />
+                  )}
+                  <span>
+                    {assessingGemini
+                      ? "Asking Gemini..."
+                      : "See What Gemini Concluded"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePlayNextRound}
+                  className="tactile-btn kid-target flex h-13 items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 px-5 text-sm font-bold text-white shadow-md"
+                >
+                  <Play className="h-4 w-4 fill-white" />
+                  <span>Play Next Round</span>
+                </button>
+              </div>
+            </div>
+
+            {assessError && (
+              <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-700">
+                {assessError}
+              </div>
+            )}
+
+            {/* Fresh Gemini Assessment Panel */}
+            {refreshedPlan && (
+              <div
+                data-testid="srs-gemini-conclusion"
+                className="mt-5 flex flex-col gap-4 rounded-2xl border-2 border-purple-200 bg-purple-50/60 p-4 sm:p-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-purple-900">
+                    <Brain className="h-5 w-5 text-purple-600" />
+                    <h2 className="text-base font-bold">Gemini’s Next-Round Plan</h2>
+                  </div>
+                  <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-purple-700">
+                    {refreshedPlan.model_id}
+                  </span>
+                </div>
+
+                {refreshedPlan.diagnosis_summary && (
+                  <p className="text-sm leading-relaxed text-[#2a2138]">
+                    {refreshedPlan.diagnosis_summary}
+                  </p>
+                )}
+
+                {refreshedPlan.parent_tip && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-950">
+                    <span className="font-bold uppercase tracking-wide text-amber-800">
+                      Grown-Up Tip:{" "}
+                    </span>
+                    <span>{refreshedPlan.parent_tip}</span>
+                  </div>
+                )}
+
+                {refreshedPlan.pattern_clusters.length > 0 && (
+                  <div>
+                    <p className="mb-2 text-xs font-bold uppercase tracking-wider text-purple-800">
+                      Pattern Clusters
+                    </p>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {refreshedPlan.pattern_clusters.map((cluster) => (
+                        <div
+                          key={cluster.cluster_id}
+                          className="rounded-xl border border-purple-100 bg-white p-3 text-xs shadow-sm"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${getClusterBadgeClass(
+                                cluster.category
+                              )}`}
+                            >
+                              {cluster.category}
+                            </span>
+                            <span className="font-bold text-[#2a2138]">
+                              {cluster.label}
+                            </span>
+                          </div>
+                          {cluster.evidence_words.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {cluster.evidence_words.map((w) => (
+                                <span
+                                  key={w}
+                                  className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-700"
+                                >
+                                  {w}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {cluster.remediation_strategy && (
+                            <p className="mt-1.5 text-slate-600">
+                              {cluster.remediation_strategy}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {refreshedPlan.cards.length > 0 && (
+                  <div>
+                    <p className="mb-2 text-xs font-bold uppercase tracking-wider text-purple-800">
+                      Next-Round Prioritized Cards ({refreshedPlan.cards.length})
+                    </p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {refreshedPlan.cards.map((c, idx) => {
+                        const rMeta = getRoleMeta(c.role);
+                        return (
+                          <div
+                            key={`${c.card_id}-${idx}`}
+                            className="flex flex-col gap-1 rounded-xl border border-purple-100 bg-white px-3 py-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-bold text-[#2a2138]">
+                                  {c.word}
+                                </span>
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${rMeta.badgeClass}`}
+                                >
+                                  {rMeta.label}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[11px] font-bold text-slate-500">
+                                S{c.target_scaffold}
+                              </span>
+                            </div>
+                            {c.rationale && (
+                              <p className="text-slate-600">{c.rationale}</p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentCard) return null;
+
+  const roleMeta = getRoleMeta(currentCard.role);
+  const isSight =
+    currentCard.card_type === "sight" || Boolean(currentCard.word_token?.is_sight_word);
+
+  return (
+    <div className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-2 overflow-hidden bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-3 lg:gap-4 lg:p-6">
+      {/* Top Bar */}
+      <header className="flex shrink-0 items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={handleExit}
+          aria-label="Back to Map"
+          className="tactile-btn kid-target flex h-13 items-center gap-2 rounded-2xl border-2 border-white bg-white/90 px-4 text-base font-bold text-[#2a2138] shadow"
+        >
+          <ArrowLeft className="h-5 w-5" />
+          <span>Map</span>
+        </button>
+
+        {/* Star Progress Dots */}
+        <div
+          aria-label={`Card ${cardIdx + 1} of ${cards.length}`}
+          className="flex items-center gap-2 rounded-full border-2 border-white bg-white/90 px-4 py-2 shadow"
+        >
+          <div className="flex items-center gap-1.5">
+            {cards.map((c, idx) => {
+              const done = idx < cardIdx;
+              const current = idx === cardIdx;
+              return (
+                <span
+                  key={`${c.card_id}-${idx}`}
+                  className={`inline-flex items-center justify-center transition-transform ${
+                    current
+                      ? "scale-125 text-amber-400"
+                      : done
+                        ? "text-emerald-500"
+                        : "text-slate-300"
+                  }`}
+                >
+                  <Star
+                    className={`h-4 w-4 sm:h-5 sm:w-5 ${
+                      done || current ? "fill-current" : ""
+                    }`}
+                  />
+                </span>
+              );
+            })}
+          </div>
+          <span className="ml-1 text-xs font-bold text-slate-500 sm:text-sm">
+            {cardIdx + 1} / {cards.length}
+          </span>
+        </div>
+
+        {/* Right: REC badge + Role pill */}
+        <div className="flex items-center justify-end gap-2">
+          {isRecording && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-1 text-xs font-bold text-rose-700 shadow-sm">
+              <Mic className="h-3.5 w-3.5 animate-pulse" />
+              REC
+            </span>
+          )}
+          <span
+            className={`rounded-full border px-3 py-1 text-xs font-bold shadow-sm ${roleMeta.badgeClass}`}
+          >
+            {roleMeta.label}
+          </span>
+        </div>
+      </header>
+
+      {/* Center Giant Flashcard */}
+      <main className="flex min-h-0 flex-1 items-center justify-center">
+        <div
+          data-testid="srs-card"
+          data-card-id={currentCard.card_id}
+          className="flex h-full max-h-[460px] w-full max-w-3xl flex-col items-center justify-center gap-4 rounded-[2.25rem] border-4 border-white bg-white/95 px-6 py-5 shadow-2xl sm:gap-6 sm:px-10 sm:py-8"
+        >
+          <div className="flex items-center justify-center">
+            <PhonicsWord
+              key={`${currentCard.card_id}-${cardIdx}`}
+              wordData={currentCard.word_token}
+              scaffoldOverride={currentCard.target_scaffold}
+              size="xl"
+              disableWordTap={true}
+              className="text-6xl sm:text-7xl lg:text-8xl"
+            />
+          </div>
+
+          {isSight ? (
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-4 py-1.5 text-sm font-bold text-rose-600">
+              <Heart className="h-4 w-4 fill-rose-500 text-rose-500" />
+              <span>Sight Word</span>
+            </div>
+          ) : (
+            <div className="w-full max-w-md pt-1">
+              <SoundSlider
+                mode="word"
+                steps={sliderSteps}
+                resetKey={`${currentCard.card_id}-${cardIdx}`}
+                onProgress={(idx) => {
+                  if (idx !== null) setUsedSlider(true);
+                }}
+                onComplete={() => setUsedSlider(true)}
+              />
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* Bottom Grown-Up Rating Dock */}
+      <footer className="shrink-0">
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-slate-200/80 bg-white/95 px-4 py-2.5 shadow-md">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Grown-Up Check
+            </span>
+            {currentCard.word_token?.audio_url && (
+              <button
+                type="button"
+                data-testid="srs-hear-word-btn"
+                onClick={handleHearWord}
+                aria-label="Hear Word"
+                className="tactile-btn flex h-11 items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 text-xs font-bold text-sky-700 shadow-sm hover:bg-sky-100"
+              >
+                <Volume2 className="h-4 w-4" />
+                <span>Hear Word</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="srs-rate-got_it"
+              disabled={advancing || finishingRound}
+              onClick={() => void handleRate("got_it")}
+              className="tactile-btn flex h-12 items-center gap-1.5 rounded-xl bg-emerald-500 px-5 text-sm font-bold text-white shadow-sm disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              <span>Got it!</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="srs-rate-helped"
+              disabled={advancing || finishingRound}
+              onClick={() => void handleRate("helped")}
+              className="tactile-btn flex h-12 items-center gap-1.5 rounded-xl bg-amber-500 px-5 text-sm font-bold text-white shadow-sm disabled:opacity-50"
+            >
+              <HelpCircle className="h-4 w-4" />
+              <span>Helped</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="srs-rate-tricky"
+              disabled={advancing || finishingRound}
+              onClick={() => void handleRate("tricky")}
+              className="tactile-btn flex h-12 items-center gap-1.5 rounded-xl bg-rose-500 px-5 text-sm font-bold text-white shadow-sm disabled:opacity-50"
+            >
+              <XCircle className="h-4 w-4" />
+              <span>Tricky</span>
+            </button>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+};

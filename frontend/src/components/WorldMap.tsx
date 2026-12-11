@@ -4,6 +4,7 @@ import {
   Castle,
   Check,
   Film,
+  Layers,
   Lock,
   Mic,
   MicOff,
@@ -28,6 +29,7 @@ interface WorldMapProps {
   onOpenVideo: (video: VideoItem) => void;
   onOpenStickerCastle: () => void;
   onOpenBookshelf: () => void;
+  onOpenSmartReview: () => void;
   onOpenParentLab: () => void;
   onRefreshMap: () => void;
 }
@@ -60,6 +62,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
   onOpenVideo,
   onOpenStickerCastle,
   onOpenBookshelf,
+  onOpenSmartReview,
   onOpenParentLab,
   onRefreshMap,
 }) => {
@@ -528,6 +531,20 @@ export const WorldMap: React.FC<WorldMapProps> = ({
               {unseenStickerCount}
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          data-testid="word-cards-btn"
+          onClick={() => {
+            soundFx.playTileTap();
+            onOpenSmartReview();
+          }}
+          aria-label="Word Cards"
+          title="Word Cards"
+          className="tactile-btn kid-target flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-emerald-400 to-green-600 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
+        >
+          <Layers className="h-9 w-9" />
         </button>
 
         <button

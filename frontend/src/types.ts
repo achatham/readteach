@@ -329,3 +329,125 @@ export interface LabOverviewResponse {
   judgments: JudgmentRecord[];
   clips: AudioClipRecord[];
 }
+
+export type SrsRating = "got_it" | "helped" | "tricky";
+
+export interface SrsPatternCluster {
+  cluster_id: string;
+  category: string;
+  label: string;
+  evidence_words: string[];
+  remediation_strategy: string;
+}
+
+export interface SrsDeckCard {
+  card_id: string;
+  word: string;
+  card_type: "phonics" | "sight" | string;
+  skill_id: string;
+  role: "warmup" | "target" | "minimal_pair" | "sight_drill" | "cooldown" | string;
+  target_scaffold: number;
+  cluster_id: string;
+  rationale: string;
+  days_ago: string;
+  due_str: string;
+  streak: number;
+  lapse_count: number;
+  total_reviews: number;
+  last_rating: string;
+  retrievability: number;
+  word_token: PhonicsWordData;
+}
+
+export interface SrsDeckResponse {
+  plan_id: number;
+  session_id: string;
+  model_id: string;
+  created_at: string;
+  diagnosis_summary: string;
+  parent_tip: string;
+  pattern_clusters: SrsPatternCluster[];
+  due_count: number;
+  total_active_cards: number;
+  cards: SrsDeckCard[];
+}
+
+export interface SrsReviewRequest {
+  card_id: string;
+  rating: SrsRating;
+  plan_id?: number;
+  session_id?: string;
+  rt_ms?: number;
+  used_slider?: boolean;
+  used_audio_hint?: boolean;
+  source?: "card_adult";
+}
+
+export interface SrsCompleteRequest {
+  plan_id?: number;
+  session_id?: string;
+}
+
+export interface SrsCompleteResponse {
+  ok: boolean;
+  stars_earned: number;
+  total_stars: number;
+  next_plan_queued: boolean;
+}
+
+export interface SrsPlanDeckItem {
+  card_id: string;
+  word?: string;
+  role: string;
+  target_scaffold: number;
+  cluster_id?: string;
+  rationale: string;
+}
+
+export interface SrsPlanSummary {
+  id: number;
+  created_at: string;
+  model_id: string;
+  status: string;
+  diagnosis_summary: string;
+  parent_tip: string;
+  pattern_clusters: SrsPatternCluster[];
+  deck: SrsPlanDeckItem[];
+}
+
+export interface SrsCardOverview {
+  card_id: string;
+  word: string;
+  card_type: string;
+  skill_id: string;
+  stability_days: number;
+  streak: number;
+  lapse_count: number;
+  total_reviews: number;
+  last_rating: string;
+  days_ago: string;
+  due_str: string;
+  retrievability: number;
+  active: boolean;
+}
+
+export interface SrsLabStats {
+  total_cards: number;
+  active_cards: number;
+  due_count: number;
+  leech_count: number;
+  total_reviews: number;
+}
+
+export interface SrsLabResponse {
+  latest_plan: SrsPlanSummary | null;
+  recent_plans: SrsPlanSummary[];
+  cards: SrsCardOverview[];
+  stats: SrsLabStats;
+}
+
+export interface SrsUpsertCardRequest {
+  word: string;
+  card_type?: "phonics" | "sight";
+  active?: boolean;
+}
