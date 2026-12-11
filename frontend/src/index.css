@@ -43,6 +43,18 @@ body,
   margin: 0;
   padding: 0;
   overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+img,
+svg,
+canvas {
+  -webkit-user-drag: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 body {
@@ -51,11 +63,14 @@ body {
   font-family: "Andika", ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
-/* Prevent iOS/Android auto-zoom on small inputs */
+/* Prevent iOS/Android auto-zoom on small inputs and keep text editable in Parent Lab */
 input,
 textarea,
 select {
   font-size: 16px;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
 }
 
 /* Native-feeling touch controls */

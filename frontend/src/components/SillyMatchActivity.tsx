@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Sparkles, Volume2, Wand2 } from "lucide-react";
 import { recordTrial } from "../api";
 import { player } from "../audio/player";
@@ -40,6 +40,9 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
   const [hintRevealed, setHintRevealed] = useState(false);
   const [speechBubble, setSpeechBubble] = useState<string | null>(null);
   const [trackedWordIdx, setTrackedWordIdx] = useState<number | null>(null);
+  const [wordStepPositions, setWordStepPositions] = useState<number[] | undefined>(undefined);
+  const sentenceWrapRef = useRef<HTMLDivElement | null>(null);
+  const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
   const mountedAtRef = useRef<number>(performance.now());
   const attemptsRef = useRef<number>(0);
@@ -210,6 +213,48 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           word_token: buildFallbackPhonicsWord(w, item.scaffold_level),
         }));
 
+  useLayoutEffect(() => {
+    const measure = () => {
+      const wrap = sentenceWrapRef.current;
+      if (!wrap || tokens.length === 0) return;
+      const wrapRect = wrap.getBoundingClientRect();
+      const railInset = 28; // matches SoundSlider RAIL_INSET_PX (px-7)
+      const usableWidth = wrapRect.width - railInset * 2;
+      if (usableWidth <= 40) return;
+
+      const rects: DOMRect[] = [];
+      for (let i = 0; i < tokens.length; i++) {
+        const el = wordRefs.current[i];
+        if (!el) return;
+        rects.push(el.getBoundingClientRect());
+      }
+
+      // Only apply exact word-aligned positions when sentence sits on a single line
+      const firstTop = rects[0].top;
+      const isSingleLine = rects.every((r) => Math.abs(r.top - firstTop) < 16);
+      if (!isSingleLine) {
+        setWordStepPositions(undefined);
+        return;
+      }
+
+      const positions = rects.map((r) => {
+        const centerX = (r.left + r.right) / 2;
+        return Math.max(0, Math.min(1, (centerX - (wrapRect.left + railInset)) / usableWidth));
+      });
+      setWordStepPositions(positions);
+    };
+
+    measure();
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      document.fonts.ready.then(measure).catch(() => undefined);
+    }
+    const wrap = sentenceWrapRef.current;
+    if (!wrap || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [item.item_id, tokens.length]);
+
   return (
     <div className="relative flex h-full w-full flex-col items-center justify-between gap-3 px-4 py-3 sm:px-8 sm:py-4">
       <div className="flex w-full max-w-5xl items-center gap-4">
@@ -221,38 +266,49 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           size="sm"
         />
 
-        <div className="flex flex-1 flex-col items-center gap-2 rounded-[2rem] border-4 border-amber-200 bg-white/95 px-6 py-3 sm:px-8 sm:py-4 shadow-lg">
-          <div className="flex flex-wrap items-baseline justify-center gap-x-3 gap-y-1">
-            {tokens.map((tok, idx) => (
-              <PhonicsWord
-                key={`${idx}-${tok.word}`}
-                wordData={tok.word_token}
-                hintRevealed={hintRevealed}
-                autoHintOnS1={true}
-                onWordTap={() => {
-                  assistedRef.current = true;
-                }}
-                onPhonemeTap={() => {
-                  assistedRef.current = true;
-                }}
-                size="xl"
-                className={
-                  trackedWordIdx === idx
-                    ? "rounded-2xl bg-amber-100 ring-2 ring-amber-300 transition-colors"
-                    : "transition-colors"
-                }
-              />
-            ))}
-          </div>
+        <div className="flex flex-1 flex-col items-center rounded-[2rem] border-4 border-amber-200 bg-white/95 px-5 py-3 sm:px-8 sm:py-4 shadow-lg">
+          <div
+            ref={sentenceWrapRef}
+            className="inline-flex max-w-full flex-col items-stretch gap-1.5"
+          >
+            <div className="flex flex-wrap items-baseline justify-center gap-x-3 gap-y-1 px-2">
+              {tokens.map((tok, idx) => (
+                <span
+                  key={`${idx}-${tok.word}`}
+                  ref={(el) => {
+                    wordRefs.current[idx] = el;
+                  }}
+                  className="inline-flex"
+                >
+                  <PhonicsWord
+                    wordData={tok.word_token}
+                    hintRevealed={hintRevealed}
+                    autoHintOnS1={true}
+                    disableWordTap={true}
+                    onPhonemeTap={() => {
+                      assistedRef.current = true;
+                    }}
+                    size="xl"
+                    className={
+                      trackedWordIdx === idx
+                        ? "rounded-2xl bg-amber-100 ring-2 ring-amber-300 transition-colors"
+                        : "transition-colors"
+                    }
+                  />
+                </span>
+              ))}
+            </div>
 
-          <SoundSlider
-            key={item.item_id}
-            mode="sentence"
-            steps={tokens.length}
-            onProgress={(stepIdx) => setTrackedWordIdx(stepIdx)}
-            onComplete={() => setTrackedWordIdx(null)}
-            className="w-full max-w-2xl"
-          />
+            <SoundSlider
+              key={item.item_id}
+              mode="sentence"
+              steps={tokens.length}
+              stepPositions={wordStepPositions}
+              onProgress={(stepIdx) => setTrackedWordIdx(stepIdx)}
+              onComplete={() => setTrackedWordIdx(null)}
+              className="w-full"
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
