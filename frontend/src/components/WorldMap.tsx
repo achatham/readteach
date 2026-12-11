@@ -72,12 +72,14 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
   // Parent hold-2s + simple arithmetic gate
   const [holdProgress, setHoldProgress] = useState(0);
+  const [holdHint, setHoldHint] = useState(false);
   const [gateOpen, setGateOpen] = useState(false);
   const [gateA, setGateA] = useState(3);
   const [gateB, setGateB] = useState(4);
   const [gateAnswer, setGateAnswer] = useState("");
   const [gateError, setGateError] = useState(false);
   const holdTimerRef = useRef<number | null>(null);
+  const holdHintTimerRef = useRef<number | null>(null);
   const holdStartRef = useRef<number>(0);
 
   useEffect(() => {
@@ -88,6 +90,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     return () => {
       if (holdTimerRef.current !== null) {
         window.clearInterval(holdTimerRef.current);
+      }
+      if (holdHintTimerRef.current !== null) {
+        window.clearTimeout(holdHintTimerRef.current);
       }
     };
   }, []);
@@ -112,10 +117,16 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       .join(" ");
   }, [nodes]);
 
-  const startHoldParent = () => {
+  const startHoldParent = (e: React.PointerEvent<HTMLButtonElement>) => {
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/mouse pointer capture errors
+    }
     if (holdTimerRef.current !== null) window.clearInterval(holdTimerRef.current);
+    setHoldHint(false);
     holdStartRef.current = performance.now();
-    setHoldProgress(4);
+    setHoldProgress(8);
     holdTimerRef.current = window.setInterval(() => {
       const elapsed = performance.now() - holdStartRef.current;
       const pct = Math.min(100, (elapsed / 2000) * 100);
@@ -138,11 +149,23 @@ export const WorldMap: React.FC<WorldMapProps> = ({
   };
 
   const cancelHoldParent = () => {
+    const wasHolding = holdTimerRef.current !== null;
+    const elapsed = performance.now() - holdStartRef.current;
     if (holdTimerRef.current !== null) {
       window.clearInterval(holdTimerRef.current);
       holdTimerRef.current = null;
     }
     setHoldProgress(0);
+    if (wasHolding && elapsed < 1900) {
+      setHoldHint(true);
+      if (holdHintTimerRef.current !== null) {
+        window.clearTimeout(holdHintTimerRef.current);
+      }
+      holdHintTimerRef.current = window.setTimeout(() => {
+        setHoldHint(false);
+        holdHintTimerRef.current = null;
+      }, 2200);
+    }
   };
 
   const submitGate = (e?: React.FormEvent) => {
@@ -324,27 +347,37 @@ export const WorldMap: React.FC<WorldMapProps> = ({
           </button>
 
           {/* Subtle Parent View Hold-2s Button */}
-          <button
-            type="button"
-            aria-label="Parent Lab (Hold 2 seconds)"
-            title="Hold 2 seconds for Parent Lab"
-            style={{ touchAction: "none" }}
-            onContextMenu={(e) => e.preventDefault()}
-            onPointerDown={startHoldParent}
-            onPointerUp={cancelHoldParent}
-            onPointerLeave={cancelHoldParent}
-            onPointerCancel={cancelHoldParent}
-            className="tactile-btn relative flex h-12 items-center gap-1.5 overflow-hidden rounded-full border-2 border-white/80 bg-[#2a2138]/80 px-4 text-xs font-bold text-white shadow-md backdrop-blur-sm"
-          >
-            {holdProgress > 0 && (
-              <span
-                style={{ width: `${holdProgress}%` }}
-                className="pointer-events-none absolute inset-y-0 left-0 bg-amber-400/55 transition-none"
-              />
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="Parent Lab (Hold 2 seconds)"
+              title="Hold 2 seconds for Parent Lab"
+              style={{
+                touchAction: "none",
+                WebkitTouchCallout: "none",
+                WebkitUserSelect: "none",
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={startHoldParent}
+              onPointerUp={cancelHoldParent}
+              onPointerCancel={cancelHoldParent}
+              className="tactile-btn relative flex h-12 select-none items-center gap-1.5 overflow-hidden rounded-full border-2 border-white/80 bg-[#2a2138]/80 px-4 text-xs font-bold text-white shadow-md backdrop-blur-sm"
+            >
+              {holdProgress > 0 && (
+                <span
+                  style={{ width: `${holdProgress}%` }}
+                  className="pointer-events-none absolute inset-y-0 left-0 bg-amber-400/65 transition-none"
+                />
+              )}
+              <SlidersHorizontal className="relative z-10 h-4 w-4" />
+              <span className="relative z-10 hidden sm:inline">Parent</span>
+            </button>
+            {holdHint && (
+              <div className="pointer-events-none absolute right-0 top-14 z-30 whitespace-nowrap rounded-full bg-[#2a2138] px-3 py-1 text-xs font-bold text-amber-200 shadow-lg">
+                Hold 2 seconds to open
+              </div>
             )}
-            <SlidersHorizontal className="relative z-10 h-4 w-4" />
-            <span className="relative z-10 hidden sm:inline">Parent</span>
-          </button>
+          </div>
         </div>
       </header>
 
