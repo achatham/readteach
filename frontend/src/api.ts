@@ -293,6 +293,22 @@ export async function updateLabClip(
   );
 }
 
+export async function transcribeLabClip(
+  childId: string,
+  clipId: string
+): Promise<{
+  ok: boolean;
+  clip_id: string;
+  auto_transcript: string;
+  transcript_status: string;
+  transcript_model: string;
+}> {
+  return apiFetch(
+    `/api/profiles/${encodeURIComponent(childId)}/lab/clips/${encodeURIComponent(clipId)}/transcribe`,
+    { method: "POST" }
+  );
+}
+
 export async function updateLabSkill(
   childId: string,
   skillId: string,

@@ -193,6 +193,9 @@ CREATE TABLE IF NOT EXISTS audio_clips (
     duration_ms INTEGER NOT NULL DEFAULT 0,
     human_label_text TEXT NOT NULL DEFAULT '',
     adult_verdict TEXT NOT NULL DEFAULT '',
+    auto_transcript TEXT NOT NULL DEFAULT '',
+    transcript_status TEXT NOT NULL DEFAULT '',
+    transcript_model TEXT NOT NULL DEFAULT '',
     judged INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
@@ -251,6 +254,18 @@ def init_db(db_path: Path | None = None) -> Path:
 
     with db_session(resolved) as conn:
         conn.executescript(SCHEMA_SQL)
+
+        # Idempotent schema migrations for existing DBs
+        clip_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(audio_clips)").fetchall()
+        }
+        for col_name, col_def in (
+            ("auto_transcript", "TEXT NOT NULL DEFAULT ''"),
+            ("transcript_status", "TEXT NOT NULL DEFAULT ''"),
+            ("transcript_model", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col_name not in clip_cols:
+                conn.execute(f"ALTER TABLE audio_clips ADD COLUMN {col_name} {col_def}")
 
         for profile_id, name, avatar_id in SEED_PROFILES:
             conn.execute(

@@ -785,3 +785,82 @@ def test_pwa_update_manifest_and_cache_headers(api_env, monkeypatch: pytest.Monk
         assert build_id in sw_text
         assert "SKIP_WAITING" in sw_text
         assert 'MEDIA_CACHE = "readquest-media-v2"' in sw_text
+
+
+def test_auto_transcribe_on_upload_and_manual_retranscribe(
+    api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend import transcribe
+
+    # 1) Verify speaker diarization formatting
+    sample_resp = {
+        "steps": [
+            {
+                "content": [
+                    {
+                        "text": "Hey Reader. Ship!",
+                        "annotations": [
+                            {"speaker": "spk:0", "text": "Hey"},
+                            {"speaker": "spk:0", "text": "Reader."},
+                            {"speaker": "spk:1", "text": "Ship!"},
+                        ],
+                    }
+                ]
+            }
+        ]
+    }
+    assert transcribe.format_diarized_transcript(sample_resp) == "Speaker 1: Hey Reader.\nSpeaker 2: Ship!"
+
+    # 2) Mock transcribe_audio_file + API key check so background task runs deterministically
+    calls: list[str] = []
+
+    def fake_transcribe(file_path: Path, mime_type: str = "audio/webm", api_key: str | None = None) -> str:
+        calls.append(file_path.name)
+        return "Speaker 1: Read this word.\nSpeaker 2: Ship!"
+
+    monkeypatch.setattr(transcribe, "transcribe_audio_file", fake_transcribe)
+    monkeypatch.setattr(transcribe, "load_gemini_api_key", lambda: "fake-key")
+    monkeypatch.delenv("READTEACH_DISABLE_AUTO_TRANSCRIBE", raising=False)
+
+    client: TestClient = api_env["client"]
+    wav_bytes = _make_minimal_wav_bytes()  # ~3.2 KB
+
+    up = client.post(
+        "/api/profiles/sandbox/audio/clips",
+        data={
+            "session_id": "sess-tr-1",
+            "node_id": "u1_l1",
+            "context_type": "reading_session",
+            "expected_text": "[0:01] ship",
+            "duration_ms": "1500",
+        },
+        files={"file": ("session.wav", wav_bytes, "audio/wav")},
+    )
+    assert up.status_code == 200
+    body = up.json()
+    assert body["transcript_queued"] is True
+    clip_id = body["clip_id"]
+    assert len(calls) == 1
+
+    overview = client.get("/api/profiles/sandbox/lab/overview").json()
+    clip = next(c for c in overview["clips"] if c["id"] == clip_id)
+    assert clip["auto_transcript"] == "Speaker 1: Read this word.\nSpeaker 2: Ship!"
+    assert clip["transcript_status"] == "done"
+    assert clip["transcript_model"] == "gemini-transcribe-1"
+
+    # 3) Verify manual re-transcribe endpoint updates transcript cleanly
+    monkeypatch.setattr(
+        transcribe,
+        "transcribe_audio_file",
+        lambda *_a, **_kw: "Speaker 1: Nice!\nSpeaker 2: Fish!",
+    )
+    re_tr = client.post(f"/api/profiles/sandbox/lab/clips/{clip_id}/transcribe")
+    assert re_tr.status_code == 200
+    assert re_tr.json()["auto_transcript"] == "Speaker 1: Nice!\nSpeaker 2: Fish!"
+
+    # 4) Verify JSONL export carries auto_transcript and transcript_model
+    exported = client.get("/api/profiles/sandbox/lab/export.jsonl").text.strip().splitlines()
+    records = [json.loads(line) for line in exported]
+    rec = next(r for r in records if r["id"] == clip_id)
+    assert rec["auto_transcript"] == "Speaker 1: Nice!\nSpeaker 2: Fish!"
+    assert rec["transcript_model"] == "gemini-transcribe-1"
