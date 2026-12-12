@@ -1003,10 +1003,32 @@ def post_srs_reward_start(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    background_tasks.add_task(
-        srs.generate_srs_reward_image_background, reward["reward_id"], child_id
-    )
+    needs_gen = bool(reward.pop("_needs_generation", False))
+    needs_refill = bool(reward.pop("_needs_refill", False))
+    if needs_gen:
+        background_tasks.add_task(
+            srs.generate_srs_reward_image_background, reward["reward_id"], child_id
+        )
+    if needs_refill:
+        background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id)
     return reward
+
+
+@app.post("/api/profiles/{child_id}/srs/rewards/refill")
+def post_srs_rewards_refill(
+    child_id: str,
+    background_tasks: BackgroundTasks,
+    target: int = srs.REWARD_BUFFER_TARGET,
+) -> dict[str, Any]:
+    with db_session() as conn:
+        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+        if not prof:
+            raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
+        current = srs._count_buffered_rewards(conn, child_id)
+    clamped = max(1, min(10, int(target)))
+    if current < clamped:
+        background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id, clamped)
+    return {"ok": True, "buffered_current": current, "target": clamped, "queued": current < clamped}
 
 
 @app.get("/api/profiles/{child_id}/srs/rewards/{reward_id}")

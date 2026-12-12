@@ -515,3 +515,17 @@ def test_sight_word_tokens_silent_hesitation_and_srs_rewards(
     r_gal = client.get("/api/profiles/sandbox/srs/rewards")
     assert r_gal.status_code == 200
     assert any(item["reward_id"] == reward_id for item in r_gal.json()["rewards"])
+    # Unclaimed buffered rewards (5-image pool) must NOT leak into gallery before earned
+    assert len(r_gal.json()["rewards"]) == 1
+
+    # 5) Second round claims an instant pre-buffered 'ready' reward in 0ms and refills buffer back to 5
+    r_second = client.post(
+        "/api/profiles/sandbox/srs/reward/start",
+        json={"session_id": "second-fast-round", "words": ["pot", "cat"]},
+    )
+    assert r_second.status_code == 200
+    sec_data = r_second.json()
+    assert sec_data["status"] == "ready"
+    assert sec_data["image_url"].startswith("/api/media/art/srs_rewards/sandbox_")
+    assert sec_data["reward_id"] != reward_id
+    assert len(client.get("/api/profiles/sandbox/srs/rewards").json()["rewards"]) == 2
