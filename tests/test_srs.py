@@ -443,3 +443,75 @@ def test_srs_api_endpoints_and_audio_clip_upload(srs_env) -> None:
     # Unknown profile -> 404
     assert client.get("/api/profiles/unknown_child/srs/deck").status_code == 404
     assert client.get("/api/profiles/unknown_child/srs/lab").status_code == 404
+
+
+def test_sight_word_tokens_silent_hesitation_and_srs_rewards(
+    srs_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client: TestClient = srs_env["client"]
+    media_dir: Path = srs_env["tmp_path"] / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("READTEACH_MEDIA_DIR", str(media_dir))
+
+    # 1) Sight words in deck (including repread sight words like 'blue'/'one') must have single sight segment
+    deck = client.get("/api/profiles/sandbox/srs/deck").json()
+    sight_cards = [c for c in deck["cards"] if c["card_type"] == "sight"]
+    assert len(sight_cards) >= 1
+    for sc in sight_cards:
+        wt = sc["word_token"]
+        assert wt["is_sight_word"] is True
+        assert len(wt["segments"]) == 1
+        assert wt["segments"][0]["kind"] == "sight"
+
+    # 2) Learner regime & leech circuit breaker present in LLM payload
+    with db_session() as conn:
+        payload = srs.build_llm_prompt_payload(conn, "sandbox")
+    assert payload["learner_regime"] in {"early_grind", "building", "vertical_takeoff"}
+    assert "leech_circuit_breaker_words" in payload
+
+    # 3) Silent hesitation guard: establish fast median RT (~2000ms), then submit slow 'got_it' (12000ms)
+    fast_card = deck["cards"][0]["card_id"]
+    for _ in range(5):
+        client.post(
+            "/api/profiles/sandbox/srs/review",
+            json={"card_id": fast_card, "rating": "got_it", "rt_ms": 2000},
+        )
+    before_slow = next(
+        c for c in client.get("/api/profiles/sandbox/srs/lab").json()["cards"] if c["card_id"] == fast_card
+    )
+    client.post(
+        "/api/profiles/sandbox/srs/review",
+        json={"card_id": fast_card, "rating": "got_it", "rt_ms": 12000},
+    )
+    after_slow = next(
+        c for c in client.get("/api/profiles/sandbox/srs/lab").json()["cards"] if c["card_id"] == fast_card
+    )
+    assert after_slow["stability_days"] <= before_slow["stability_days"], (
+        "Expected slow 'got_it' (>2.5x median RT) to be capped instead of growing stability!"
+    )
+
+    # 4) Custom AI reward start -> background generation (mocked PNG) -> poll -> gallery
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    monkeypatch.setattr(srs, "load_gemini_api_key", lambda: "fake-key")
+    monkeypatch.setattr(srs, "create_client", lambda: object())
+    monkeypatch.setattr(srs, "generate_image_bytes", lambda *_a, **_kw: (fake_png, "image/png"))
+    monkeypatch.delenv("READTEACH_DISABLE_REWARD_ART", raising=False)
+
+    r_start = client.post(
+        "/api/profiles/sandbox/srs/reward/start",
+        json={"session_id": deck["session_id"], "words": ["blue", "fish", "shop"]},
+    )
+    assert r_start.status_code == 200
+    reward_id = r_start.json()["reward_id"]
+
+    r_get = client.get(f"/api/profiles/sandbox/srs/rewards/{reward_id}")
+    assert r_get.status_code == 200
+    rew = r_get.json()
+    assert rew["status"] == "ready"
+    assert rew["image_url"].startswith("/api/media/art/srs_rewards/sandbox_")
+    saved_file = media_dir / "art" / "srs_rewards" / Path(rew["image_url"]).name
+    assert saved_file.is_file() and saved_file.read_bytes() == fake_png
+
+    r_gal = client.get("/api/profiles/sandbox/srs/rewards")
+    assert r_gal.status_code == 200
+    assert any(item["reward_id"] == reward_id for item in r_gal.json()["rewards"])

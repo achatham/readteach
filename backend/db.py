@@ -626,6 +626,18 @@ CREATE TABLE IF NOT EXISTS srs_plans (
     raw_response TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS srs_rewards (
+    id TEXT PRIMARY KEY,
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL DEFAULT '',
+    prompt TEXT NOT NULL DEFAULT '',
+    caption TEXT NOT NULL DEFAULT '',
+    words_json TEXT NOT NULL DEFAULT '[]',
+    image_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_trials_child_created ON trials(child_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_trials_session ON trials(child_id, session_id, skill_id);
 CREATE INDEX IF NOT EXISTS idx_clips_child_created ON audio_clips(child_id, created_at DESC);
@@ -634,6 +646,7 @@ CREATE INDEX IF NOT EXISTS idx_srs_cards_child_active_due ON srs_cards(child_id,
 CREATE INDEX IF NOT EXISTS idx_srs_reviews_child_created ON srs_reviews(child_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_srs_reviews_child_card ON srs_reviews(child_id, card_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_srs_plans_child_status ON srs_plans(child_id, status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_srs_rewards_child_created ON srs_rewards(child_id, created_at DESC);
 """
 
 

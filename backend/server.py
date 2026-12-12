@@ -191,6 +191,11 @@ class SrsCardUpsertRequest(BaseModel):
     active: bool = True
 
 
+class SrsRewardStartRequest(BaseModel):
+    session_id: str = ""
+    words: list[str] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # Range File Streaming Helper
 # ---------------------------------------------------------------------------
@@ -981,6 +986,43 @@ def post_srs_card(child_id: str, body: SrsCardUpsertRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/profiles/{child_id}/srs/reward/start")
+def post_srs_reward_start(
+    child_id: str,
+    background_tasks: BackgroundTasks,
+    body: SrsRewardStartRequest | None = None,
+) -> dict[str, Any]:
+    try:
+        reward = srs.start_srs_reward(
+            child_id,
+            session_id=body.session_id if body else "",
+            words=body.words if body else [],
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    background_tasks.add_task(
+        srs.generate_srs_reward_image_background, reward["reward_id"], child_id
+    )
+    return reward
+
+
+@app.get("/api/profiles/{child_id}/srs/rewards/{reward_id}")
+def get_srs_reward_status(child_id: str, reward_id: str) -> dict[str, Any]:
+    try:
+        return srs.get_srs_reward(child_id, reward_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/profiles/{child_id}/srs/rewards")
+def get_srs_rewards_gallery(child_id: str) -> dict[str, Any]:
+    try:
+        return {"rewards": srs.list_srs_rewards(child_id)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------

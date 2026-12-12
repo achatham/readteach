@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
+import random
 import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from google import genai
@@ -16,8 +19,9 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from backend.curriculum import build_phonics_word
-from backend.db import classify_srs_word, db_session, utc_now_iso
+from backend.db import classify_srs_word, db_session, get_media_dir, utc_now_iso
 from backend.judge import load_gemini_api_key
+from backend.media.gemini_client import MODEL_ART, create_client, generate_image_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -383,9 +387,42 @@ def build_llm_prompt_payload(
             "history": reviews_by_card.get(cid, []),
         })
 
+    # Compute rolling learner metrics (Arden-derived phase regime + median RT + leech circuit-breaker)
+    recent_window = review_rows[:60]
+    valid_rts = sorted(
+        int(rr["rt_ms"])
+        for rr in recent_window
+        if rr["rt_ms"] is not None and 200 <= int(rr["rt_ms"]) <= 120_000
+    )
+    rolling_median_rt_ms = valid_rts[len(valid_rts) // 2] if valid_rts else None
+    rolling_pass_rate = (
+        round(
+            sum(1 for rr in recent_window if str(rr["rating"]) == "got_it") / len(recent_window),
+            2,
+        )
+        if recent_window
+        else 0.0
+    )
+    if rolling_pass_rate >= 0.85 and rolling_median_rt_ms is not None and rolling_median_rt_ms <= 3000:
+        learner_regime = "vertical_takeoff"
+    elif rolling_pass_rate >= 0.65:
+        learner_regime = "building"
+    else:
+        learner_regime = "early_grind"
+
+    leech_circuit_breaker = [
+        str(r["word"])
+        for r in card_rows
+        if int(r["lapse_count"]) >= 6
+    ][:12]
+
     return {
         "child_name": str(prof["name"]),
         "total_active_cards": len(card_rows),
+        "learner_regime": learner_regime,
+        "rolling_pass_rate": rolling_pass_rate,
+        "rolling_median_rt_s": round(rolling_median_rt_ms / 1000.0, 1) if rolling_median_rt_ms is not None else None,
+        "leech_circuit_breaker_words": leech_circuit_breaker,
         "skills": skills,
         "recent_cross_app_misses": cross_app_misses[:15],
         "candidate_cards": candidate_cards,
@@ -896,7 +933,16 @@ def get_active_deck(child_id: str) -> dict[str, Any]:
             target_scaffold = 0
         word_token = build_phonics_word(card["word"], target_scaffold)
         if card["card_type"] == "sight":
+            # Force Reading.com / Heart-Word sight-word representation (single sight segment, no phoneme dots)
             word_token["is_sight_word"] = True
+            word_token["segments"] = [
+                {
+                    "text": card["word"],
+                    "grapheme_id": card["word"].lower(),
+                    "kind": "sight",
+                    "audio_url": word_token.get("audio_url") or f"/api/media/audio/words/{card['word'].lower()}.mp3",
+                }
+            ]
         enriched_cards.append({
             "card_id": cid,
             "word": card["word"],
@@ -964,10 +1010,37 @@ def record_srs_review(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         scaffold_level = int(payload.get("scaffold_level") if payload.get("scaffold_level") is not None else card_row["scaffold_level"])
         scaffold_level = max(0, min(3, scaffold_level))
 
-        if rating == "got_it":
+        # Arden-derived "Silent Hesitation" guard: if a got_it took >2.5x rolling median RT (and >6s),
+        # keep streak/pass credit for encouragement but cap interval growth like 'helped'.
+        rt_ms_val = int(payload["rt_ms"]) if payload.get("rt_ms") is not None else None
+        recent_rts = sorted(
+            int(r["rt_ms"])
+            for r in conn.execute(
+                """
+                SELECT rt_ms FROM srs_reviews
+                WHERE child_id = ? AND rt_ms IS NOT NULL AND rt_ms BETWEEN 200 AND 120000
+                ORDER BY id DESC LIMIT 40
+                """,
+                (child_id,),
+            ).fetchall()
+        )
+        rolling_med_rt = recent_rts[len(recent_rts) // 2] if len(recent_rts) >= 5 else None
+        hesitation_downgraded = False
+        if (
+            rating == "got_it"
+            and rt_ms_val is not None
+            and rolling_med_rt is not None
+            and rt_ms_val > max(6000, int(rolling_med_rt * 2.5))
+        ):
+            hesitation_downgraded = True
+
+        if rating == "got_it" and not hesitation_downgraded:
             stability = min(60.0, max(1.5, stability * ease))
             ease = min(2.6, ease + 0.05)
             difficulty = max(1.5, difficulty - 0.35)
+            streak += 1
+        elif rating == "got_it" and hesitation_downgraded:
+            stability = max(1.0, stability * 0.9)
             streak += 1
         elif rating == "helped":
             stability = max(1.0, stability * 0.85)
@@ -1276,3 +1349,194 @@ def upsert_srs_card(
         summary = _card_row_to_summary(row, now_dt)
 
     return {"ok": True, "card": summary}
+
+
+# ---------------------------------------------------------------------------
+# Repread-Style Custom AI Reward Images for Word Cards Rounds
+# ---------------------------------------------------------------------------
+
+_REWARD_THEMES = (
+    ("rainbow princess castle", "a joyful young rainbow princess in a sparkling fairy garden"),
+    ("magical flying pony", "a cheerful pastel winged pony soaring over fluffy rainbow clouds"),
+    ("friendly muppet theater", "cute fuzzy felt muppet friends celebrating with golden stars and balloons"),
+    ("happy zoo adventure", "adorable smiling baby zoo animals (a penguin, a red panda, and a little giraffe) having a sunny picnic"),
+    ("sparkly fairy cottage", "a glowing fairy with butterfly wings painting a rainbow across a cozy meadow"),
+)
+
+_VISUAL_NOUN_HINTS = frozenset({
+    "fish", "shop", "ship", "cat", "dog", "hen", "pot", "red", "blue", "yellow",
+    "cake", "cape", "chip", "wish", "dish", "bed", "big", "jump", "play", "run",
+    "funny", "little", "look", "three", "two", "one", "up", "down",
+})
+
+
+def _build_srs_reward_prompt(child_name: str, words: list[str]) -> tuple[str, str]:
+    """Build a warm, zero-text storybook image prompt blending Iris's interests and round words."""
+    theme_label, theme_scene = random.choice(_REWARD_THEMES)
+    clean_words = [w.strip().lower() for w in words if w and w.strip()]
+    visual_picks = [w for w in clean_words if w in _VISUAL_NOUN_HINTS][:2]
+    if visual_picks:
+        words_clause = f" Subtly weave in playful visual elements inspired by: {', '.join(visual_picks)}."
+        caption = f"Surprise {theme_label} celebrating {', '.join(visual_picks)}!"
+    else:
+        words_clause = ""
+        caption = f"Surprise {theme_label} reward for {child_name}!"
+
+    prompt = (
+        f"Whimsical warm children's picture-book watercolor and gouache illustration of {theme_scene}."
+        f"{words_clause} "
+        "Bright cheerful storybook palette, soft golden sunlight, cozy magical details, expressive cute faces, "
+        "painterly paper texture, full-bleed composition. "
+        "STRICTLY NO TEXT, NO LETTERS, NO WORDS, NO NUMBERS, NO WATERMARKS anywhere in the image."
+    )
+    return prompt, caption
+
+
+def start_srs_reward(child_id: str, session_id: str, words: list[str]) -> dict[str, Any]:
+    """Create a pending SRS reward record so background generation can start mid-round."""
+    now_iso = utc_now_iso()
+    reward_id = uuid.uuid4().hex[:12]
+    clean_words = [str(w).strip() for w in (words or []) if str(w).strip()][:12]
+
+    with db_session() as conn:
+        prof = conn.execute("SELECT name FROM profiles WHERE id = ?", (child_id,)).fetchone()
+        if not prof:
+            raise KeyError(f"Unknown child_id: {child_id}")
+        child_name = str(prof["name"])
+        prompt, caption = _build_srs_reward_prompt(child_name, clean_words)
+        conn.execute(
+            """
+            INSERT INTO srs_rewards (
+                id, child_id, session_id, prompt, caption, words_json, image_url, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, '', 'pending', ?)
+            """,
+            (reward_id, child_id, session_id or "", prompt, caption, json.dumps(clean_words), now_iso),
+        )
+
+    return {
+        "reward_id": reward_id,
+        "status": "pending",
+        "caption": caption,
+        "image_url": "",
+        "words": clean_words,
+        "created_at": now_iso,
+    }
+
+
+def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
+    """Generate and persist the custom AI reward PNG via `gemini-nano-banana-3`."""
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT * FROM srs_rewards WHERE id = ? AND child_id = ?",
+            (reward_id, child_id),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"SRS reward '{reward_id}' not found for '{child_id}'")
+        prompt = str(row["prompt"])
+        caption = str(row["caption"])
+        words = json.loads(row["words_json"] or "[]")
+        created_at = str(row["created_at"])
+
+    fallback_url = "/api/media/art/books/b1_p5.png"
+    if os.environ.get("READTEACH_DISABLE_REWARD_ART") == "1" or not load_gemini_api_key():
+        with db_session() as conn:
+            conn.execute(
+                "UPDATE srs_rewards SET image_url = ?, status = 'ready' WHERE id = ? AND child_id = ?",
+                (fallback_url, reward_id, child_id),
+            )
+        return {
+            "reward_id": reward_id,
+            "status": "ready",
+            "caption": caption,
+            "image_url": fallback_url,
+            "words": words,
+            "created_at": created_at,
+        }
+
+    try:
+        client = create_client()
+        img_bytes, mime_type = generate_image_bytes(
+            client,
+            prompt,
+            aspect_ratio="4:3",
+            model=MODEL_ART,
+        )
+        ext = "jpg" if "jpeg" in mime_type.lower() or "jpg" in mime_type.lower() else "png"
+        out_dir = get_media_dir() / "art" / "srs_rewards"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"{child_id}_{reward_id}.{ext}"
+        (out_dir / filename).write_bytes(img_bytes)
+        image_url = f"/api/media/art/srs_rewards/{filename}"
+        status = "ready"
+    except Exception as exc:
+        logger.warning("SRS reward art generation failed for %s: %s", reward_id, exc)
+        image_url = fallback_url
+        status = "ready"
+
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE srs_rewards SET image_url = ?, status = ? WHERE id = ? AND child_id = ?",
+            (image_url, status, reward_id, child_id),
+        )
+
+    return {
+        "reward_id": reward_id,
+        "status": status,
+        "caption": caption,
+        "image_url": image_url,
+        "words": words,
+        "created_at": created_at,
+    }
+
+
+def generate_srs_reward_image_background(reward_id: str, child_id: str) -> None:
+    """Safe BackgroundTasks wrapper for AI reward image generation."""
+    try:
+        generate_srs_reward_image(reward_id, child_id)
+    except Exception as exc:
+        logger.warning("Background SRS reward generation error for %s: %s", reward_id, exc)
+
+
+def get_srs_reward(child_id: str, reward_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT * FROM srs_rewards WHERE id = ? AND child_id = ?",
+            (reward_id, child_id),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"SRS reward '{reward_id}' not found for '{child_id}'")
+        return {
+            "reward_id": str(row["id"]),
+            "status": str(row["status"]),
+            "caption": str(row["caption"]),
+            "image_url": str(row["image_url"]),
+            "words": json.loads(row["words_json"] or "[]"),
+            "created_at": str(row["created_at"]),
+        }
+
+
+def list_srs_rewards(child_id: str, limit: int = 24) -> list[dict[str, Any]]:
+    with db_session() as conn:
+        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+        if not prof:
+            raise KeyError(f"Unknown child_id: {child_id}")
+        rows = conn.execute(
+            """
+            SELECT * FROM srs_rewards
+            WHERE child_id = ? AND status = 'ready' AND image_url != ''
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (child_id, limit),
+        ).fetchall()
+        return [
+            {
+                "reward_id": str(r["id"]),
+                "status": str(r["status"]),
+                "caption": str(r["caption"]),
+                "image_url": str(r["image_url"]),
+                "words": json.loads(r["words_json"] or "[]"),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        ]
