@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Heart,
   HelpCircle,
+  Image as ImageIcon,
   Mic,
   Play,
   RefreshCw,
@@ -16,7 +17,10 @@ import {
 import {
   completeSrsRound,
   getSrsDeck,
+  getSrsReward,
+  listSrsRewards,
   refreshSrsPlan,
+  startSrsReward,
   submitSrsReview,
 } from "../api";
 import { player } from "../audio/player";
@@ -28,9 +32,11 @@ import type {
   SrsDeckCard,
   SrsDeckResponse,
   SrsRating,
+  SrsRewardRecord,
 } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
 import { PhonicsWord } from "./PhonicsWord";
+import { ScratchRevealCanvas } from "./ScratchRevealCanvas";
 import { SoundSlider } from "./SoundSlider";
 
 interface SmartReviewRunnerProps {
@@ -110,6 +116,9 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
   const [refreshedPlan, setRefreshedPlan] = useState<SrsDeckResponse | null>(null);
   const [assessingGemini, setAssessingGemini] = useState(false);
   const [assessError, setAssessError] = useState<string | null>(null);
+  const [roundReward, setRoundReward] = useState<SrsRewardRecord | null>(null);
+  const [rewardRevealed, setRewardRevealed] = useState(false);
+  const [rewardGallery, setRewardGallery] = useState<SrsRewardRecord[]>([]);
 
   const cardShownAtRef = useRef<number>(performance.now());
   const pendingReviewsRef = useRef<Promise<unknown>[]>([]);
@@ -122,6 +131,8 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
       setCompletion(null);
       setRefreshedPlan(null);
       setAssessError(null);
+      setRoundReward(null);
+      setRewardRevealed(false);
       setCardIdx(0);
       setUsedSlider(false);
       setUsedAudioHint(false);
@@ -131,6 +142,16 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
         const data = preloadedDeck ?? (await getSrsDeck(childId));
         setDeck(data);
         cardShownAtRef.current = performance.now();
+        // Kick off background AI reward image painting while Reader reads the round
+        if (data.cards.length > 0) {
+          void startSrsReward(
+            childId,
+            data.session_id,
+            data.cards.map((c) => c.word)
+          )
+            .then((rec) => setRoundReward(rec))
+            .catch(() => undefined);
+        }
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Could not load Word Cards");
       } finally {
@@ -143,6 +164,49 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
   useEffect(() => {
     void loadDeck();
   }, [loadDeck]);
+
+  // Poll pending AI reward image until ready once round finishes
+  useEffect(() => {
+    if (!completion || !roundReward) return;
+    let cancelled = false;
+    if (roundReward.status === "ready") {
+      void listSrsRewards(childId)
+        .then((res) => {
+          if (!cancelled) setRewardGallery(res.rewards ?? []);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (roundReward.status !== "pending") return;
+
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      void getSrsReward(childId, roundReward.reward_id)
+        .then((fresh) => {
+          if (cancelled) return;
+          setRoundReward(fresh);
+          if (fresh.status !== "pending" || attempts >= 20) {
+            window.clearInterval(timer);
+            if (fresh.status === "ready") {
+              void listSrsRewards(childId)
+                .then((res) => {
+                  if (!cancelled) setRewardGallery(res.rewards ?? []);
+                })
+                .catch(() => undefined);
+            }
+          }
+        })
+        .catch(() => {
+          if (attempts >= 20) window.clearInterval(timer);
+        });
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [childId, completion, roundReward]);
 
   useEffect(() => {
     const unsub = recorder.subscribeRecording(setIsRecording);
@@ -421,6 +485,71 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
             {assessError && (
               <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-700">
                 {assessError}
+              </div>
+            )}
+
+            {/* Repread-style Custom AI Surprise Picture with Finger-Rub Scratch Reveal */}
+            {roundReward && (
+              <div
+                data-testid="srs-reward-card"
+                className="mt-5 flex flex-col items-center gap-3 rounded-[1.75rem] border-2 border-amber-200 bg-gradient-to-br from-amber-50/80 via-pink-50/70 to-sky-50/80 p-4"
+              >
+                <div className="flex items-center gap-2 text-sm font-bold text-purple-800">
+                  <ImageIcon className="h-4 w-4 text-pink-500" />
+                  <span>
+                    {roundReward.status === "ready"
+                      ? rewardRevealed
+                        ? roundReward.caption
+                        : "Rub the magic rainbow to reveal your surprise picture!"
+                      : "Painting your custom surprise picture..."}
+                  </span>
+                </div>
+
+                {roundReward.status === "ready" && roundReward.image_url ? (
+                  <ScratchRevealCanvas
+                    key={roundReward.reward_id}
+                    imageUrl={roundReward.image_url}
+                    alt={roundReward.caption || "Surprise reading reward"}
+                    locked={false}
+                    onRevealed={() => setRewardRevealed(true)}
+                    className="aspect-[4/3] w-full max-w-md shadow-xl"
+                  />
+                ) : (
+                  <div className="flex aspect-[4/3] w-full max-w-md flex-col items-center justify-center gap-3 rounded-3xl border-4 border-white bg-gradient-to-br from-pink-100 via-amber-100 to-sky-100 shadow-inner">
+                    <Sparkles className="h-10 w-10 animate-spin text-pink-500" />
+                    <p className="text-sm font-bold text-purple-700">
+                      Mixing rainbow paints...
+                    </p>
+                  </div>
+                )}
+
+                {rewardGallery.length > 1 && (
+                  <div className="mt-1 flex w-full flex-col gap-1.5">
+                    <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                      Your Surprise Picture Gallery ({rewardGallery.length})
+                    </span>
+                    <div className="flex gap-2 overflow-x-auto pb-1">
+                      {rewardGallery.slice(0, 8).map((item) => (
+                        <button
+                          key={item.reward_id}
+                          type="button"
+                          onClick={() => {
+                            setRoundReward(item);
+                            setRewardRevealed(true);
+                          }}
+                          className="h-16 w-20 shrink-0 overflow-hidden rounded-xl border-2 border-white shadow transition-transform active:scale-95"
+                          title={item.caption}
+                        >
+                          <img
+                            src={item.image_url}
+                            alt={item.caption}
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

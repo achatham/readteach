@@ -425,7 +425,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
           let letterClasses = "text-[#2a2138]";
           if (seg.kind === "sight") {
             letterClasses =
-              "rounded-xl bg-sky-50/95 px-[0.22em] text-sky-700 ring-1 ring-sky-200/90";
+              "rounded-xl border-b-2 border-dashed border-rose-300 bg-sky-50/95 px-[0.24em] text-sky-700 ring-1 ring-sky-200/90";
           } else if (effectiveScaffold === 3) {
             if (seg.kind === "long_vowel_target") {
               letterClasses = "text-[#e11d48]";

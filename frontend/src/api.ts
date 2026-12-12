@@ -16,6 +16,7 @@ import type {
   SrsDeckResponse,
   SrsLabResponse,
   SrsReviewRequest,
+  SrsRewardRecord,
   SrsUpsertCardRequest,
   TrialRequest,
   TrialResponse,
@@ -400,5 +401,42 @@ export async function upsertSrsCard(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }
+  );
+}
+
+export async function startSrsReward(
+  childId: string,
+  sessionId: string,
+  words: string[]
+): Promise<SrsRewardRecord> {
+  return apiFetch<SrsRewardRecord>(
+    `/api/profiles/${encodeURIComponent(childId)}/srs/reward/start`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, words }),
+    },
+    { reportOffline: false }
+  );
+}
+
+export async function getSrsReward(
+  childId: string,
+  rewardId: string
+): Promise<SrsRewardRecord> {
+  return apiFetch<SrsRewardRecord>(
+    `/api/profiles/${encodeURIComponent(childId)}/srs/rewards/${encodeURIComponent(rewardId)}`,
+    {},
+    { reportOffline: false }
+  );
+}
+
+export async function listSrsRewards(
+  childId: string
+): Promise<{ rewards: SrsRewardRecord[] }> {
+  return apiFetch<{ rewards: SrsRewardRecord[] }>(
+    `/api/profiles/${encodeURIComponent(childId)}/srs/rewards`,
+    {},
+    { reportOffline: false }
   );
 }

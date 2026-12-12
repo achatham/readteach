@@ -451,3 +451,12 @@ export interface SrsUpsertCardRequest {
   card_type?: "phonics" | "sight";
   active?: boolean;
 }
+
+export interface SrsRewardRecord {
+  reward_id: string;
+  status: "pending" | "ready" | "failed" | string;
+  caption: string;
+  image_url: string;
+  words: string[];
+  created_at: string;
+}
