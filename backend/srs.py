@@ -9,6 +9,7 @@ import os
 import random
 import re
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1352,8 +1353,22 @@ def upsert_srs_card(
 
 
 # ---------------------------------------------------------------------------
-# Repread-Style Custom AI Reward Images for Word Cards Rounds
+# Repread-Style Custom AI Reward Images (5-Image Pre-Generated Buffer)
 # ---------------------------------------------------------------------------
+
+REWARD_BUFFER_TARGET = 5
+_REFILL_LOCKS: dict[str, threading.Lock] = {}
+_REFILL_LOCKS_GUARD = threading.Lock()
+
+
+def _get_refill_lock(child_id: str) -> threading.Lock:
+    with _REFILL_LOCKS_GUARD:
+        lock = _REFILL_LOCKS.get(child_id)
+        if lock is None:
+            lock = threading.Lock()
+            _REFILL_LOCKS[child_id] = lock
+        return lock
+
 
 _REWARD_THEMES = (
     ("rainbow princess castle", "a joyful young rainbow princess in a sparkling fairy garden"),
@@ -1361,6 +1376,9 @@ _REWARD_THEMES = (
     ("friendly muppet theater", "cute fuzzy felt muppet friends celebrating with golden stars and balloons"),
     ("happy zoo adventure", "adorable smiling baby zoo animals (a penguin, a red panda, and a little giraffe) having a sunny picnic"),
     ("sparkly fairy cottage", "a glowing fairy with butterfly wings painting a rainbow across a cozy meadow"),
+    ("starlight unicorn picnic", "a gentle pastel unicorn and a little princess sharing rainbow cupcakes under twinkling stars"),
+    ("fairy mermaid lagoon", "a cheerful fairy mermaid swimming with a smiling pink fish and glowing sea stars"),
+    ("rainbow hot-air balloon", "a whimsical rainbow hot-air balloon carrying a cute fuzzy puppet and a tiny fairy over candy hills"),
 )
 
 _VISUAL_NOUN_HINTS = frozenset({
@@ -1370,9 +1388,16 @@ _VISUAL_NOUN_HINTS = frozenset({
 })
 
 
-def _build_srs_reward_prompt(child_name: str, words: list[str]) -> tuple[str, str]:
+def _build_srs_reward_prompt(
+    child_name: str,
+    words: list[str],
+    exclude_labels: set[str] | None = None,
+) -> tuple[str, str]:
     """Build a warm, zero-text storybook image prompt blending Iris's interests and round words."""
-    theme_label, theme_scene = random.choice(_REWARD_THEMES)
+    pool = [t for t in _REWARD_THEMES if not exclude_labels or t[0] not in exclude_labels]
+    if not pool:
+        pool = list(_REWARD_THEMES)
+    theme_label, theme_scene = random.choice(pool)
     clean_words = [w.strip().lower() for w in words if w and w.strip()]
     visual_picks = [w for w in clean_words if w in _VISUAL_NOUN_HINTS][:2]
     if visual_picks:
@@ -1392,17 +1417,78 @@ def _build_srs_reward_prompt(child_name: str, words: list[str]) -> tuple[str, st
     return prompt, caption
 
 
+def _count_buffered_rewards(conn: sqlite3.Connection, child_id: str) -> int:
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS cnt FROM srs_rewards
+        WHERE child_id = ? AND session_id = '' AND status IN ('pending', 'ready')
+        """,
+        (child_id,),
+    ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
 def start_srs_reward(child_id: str, session_id: str, words: list[str]) -> dict[str, Any]:
-    """Create a pending SRS reward record so background generation can start mid-round."""
+    """Claim an instant pre-generated buffered reward if available, else create one and flag buffer refill."""
     now_iso = utc_now_iso()
-    reward_id = uuid.uuid4().hex[:12]
     clean_words = [str(w).strip() for w in (words or []) if str(w).strip()][:12]
+    clean_session = (session_id or "").strip() or f"srs_{uuid.uuid4().hex[:8]}"
 
     with db_session() as conn:
         prof = conn.execute("SELECT name FROM profiles WHERE id = ?", (child_id,)).fetchone()
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
         child_name = str(prof["name"])
+
+        # 1) Idempotent return if this session already claimed a reward
+        existing = conn.execute(
+            "SELECT * FROM srs_rewards WHERE child_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1",
+            (child_id, clean_session),
+        ).fetchone()
+        if existing:
+            buf_cnt = _count_buffered_rewards(conn, child_id)
+            return {
+                "reward_id": str(existing["id"]),
+                "status": str(existing["status"]),
+                "caption": str(existing["caption"]),
+                "image_url": str(existing["image_url"]),
+                "words": json.loads(existing["words_json"] or "[]"),
+                "created_at": str(existing["created_at"]),
+                "buffered_remaining": buf_cnt,
+                "_needs_generation": False,
+                "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
+            }
+
+        # 2) Claim oldest READY buffered image for instant 0.0s reveal
+        ready_buf = conn.execute(
+            """
+            SELECT * FROM srs_rewards
+            WHERE child_id = ? AND session_id = '' AND status = 'ready' AND image_url != ''
+            ORDER BY created_at ASC
+            LIMIT 1
+            """,
+            (child_id,),
+        ).fetchone()
+        if ready_buf:
+            conn.execute(
+                "UPDATE srs_rewards SET session_id = ?, words_json = ? WHERE id = ? AND child_id = ?",
+                (clean_session, json.dumps(clean_words), ready_buf["id"], child_id),
+            )
+            buf_cnt = _count_buffered_rewards(conn, child_id)
+            return {
+                "reward_id": str(ready_buf["id"]),
+                "status": "ready",
+                "caption": str(ready_buf["caption"]),
+                "image_url": str(ready_buf["image_url"]),
+                "words": clean_words,
+                "created_at": str(ready_buf["created_at"]),
+                "buffered_remaining": buf_cnt,
+                "_needs_generation": False,
+                "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
+            }
+
+        # 3) Cold buffer fallback: create a new pending reward for this session
+        reward_id = uuid.uuid4().hex[:12]
         prompt, caption = _build_srs_reward_prompt(child_name, clean_words)
         conn.execute(
             """
@@ -1410,8 +1496,9 @@ def start_srs_reward(child_id: str, session_id: str, words: list[str]) -> dict[s
                 id, child_id, session_id, prompt, caption, words_json, image_url, status, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, '', 'pending', ?)
             """,
-            (reward_id, child_id, session_id or "", prompt, caption, json.dumps(clean_words), now_iso),
+            (reward_id, child_id, clean_session, prompt, caption, json.dumps(clean_words), now_iso),
         )
+        buf_cnt = _count_buffered_rewards(conn, child_id)
 
     return {
         "reward_id": reward_id,
@@ -1420,7 +1507,74 @@ def start_srs_reward(child_id: str, session_id: str, words: list[str]) -> dict[s
         "image_url": "",
         "words": clean_words,
         "created_at": now_iso,
+        "buffered_remaining": buf_cnt,
+        "_needs_generation": True,
+        "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
     }
+
+
+def refill_srs_reward_buffer(child_id: str, target: int = REWARD_BUFFER_TARGET) -> dict[str, Any]:
+    """Top up the unclaimed reward image buffer to `target` (default 5) ready images."""
+    lock = _get_refill_lock(child_id)
+    created_ids: list[str] = []
+    with lock:
+        while True:
+            with db_session() as conn:
+                prof = conn.execute("SELECT name FROM profiles WHERE id = ?", (child_id,)).fetchone()
+                if not prof:
+                    raise KeyError(f"Unknown child_id: {child_id}")
+                child_name = str(prof["name"])
+                current = _count_buffered_rewards(conn, child_id)
+                if current >= target:
+                    ready_cnt = int(
+                        conn.execute(
+                            """
+                            SELECT COUNT(*) AS cnt FROM srs_rewards
+                            WHERE child_id = ? AND session_id = '' AND status = 'ready' AND image_url != ''
+                            """,
+                            (child_id,),
+                        ).fetchone()["cnt"]
+                    )
+                    return {
+                        "ok": True,
+                        "child_id": child_id,
+                        "buffered_ready": ready_cnt,
+                        "buffered_total": current,
+                        "created_count": len(created_ids),
+                    }
+
+                recent_caps = [
+                    str(r["caption"]).lower()
+                    for r in conn.execute(
+                        "SELECT caption FROM srs_rewards WHERE child_id = ? ORDER BY created_at DESC LIMIT 6",
+                        (child_id,),
+                    ).fetchall()
+                ]
+                exclude = {
+                    lbl for lbl, _ in _REWARD_THEMES if any(lbl in cap for cap in recent_caps)
+                }
+                prompt, caption = _build_srs_reward_prompt(child_name, [], exclude_labels=exclude)
+                reward_id = uuid.uuid4().hex[:12]
+                now_iso = utc_now_iso()
+                conn.execute(
+                    """
+                    INSERT INTO srs_rewards (
+                        id, child_id, session_id, prompt, caption, words_json, image_url, status, created_at
+                    ) VALUES (?, ?, '', ?, ?, '[]', '', 'pending', ?)
+                    """,
+                    (reward_id, child_id, prompt, caption, now_iso),
+                )
+
+            generate_srs_reward_image(reward_id, child_id)
+            created_ids.append(reward_id)
+
+
+def refill_srs_reward_buffer_background(child_id: str, target: int = REWARD_BUFFER_TARGET) -> None:
+    """Safe BackgroundTasks wrapper that refills the pre-generated reward buffer."""
+    try:
+        refill_srs_reward_buffer(child_id, target=target)
+    except Exception as exc:
+        logger.warning("Background SRS reward buffer refill error for %s: %s", child_id, exc)
 
 
 def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
@@ -1523,7 +1677,7 @@ def list_srs_rewards(child_id: str, limit: int = 24) -> list[dict[str, Any]]:
         rows = conn.execute(
             """
             SELECT * FROM srs_rewards
-            WHERE child_id = ? AND status = 'ready' AND image_url != ''
+            WHERE child_id = ? AND session_id != '' AND status = 'ready' AND image_url != ''
             ORDER BY created_at DESC
             LIMIT ?
             """,
