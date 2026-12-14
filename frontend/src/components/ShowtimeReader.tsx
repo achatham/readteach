@@ -3,12 +3,10 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  HelpCircle,
   Mic,
   Sparkles,
   Theater,
   Volume2,
-  XCircle,
 } from "lucide-react";
 import { completeLesson, recordShowtimePage } from "../api";
 import { player } from "../audio/player";
@@ -46,6 +44,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   const [pageGraded, setPageGraded] = useState(false);
   const [pageRevealed, setPageRevealed] = useState(false);
   const [missedWords, setMissedWords] = useState<string[]>([]);
+  const [hasTappedWord, setHasTappedWord] = useState(false);
   const [showMissedPicker, setShowMissedPicker] = useState(false);
   const [submittingFinish, setSubmittingFinish] = useState(false);
   const [trackedWordIdx, setTrackedWordIdx] = useState<number | null>(null);
@@ -82,6 +81,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     setPageGraded(false);
     setPageRevealed(false);
     setMissedWords([]);
+    setHasTappedWord(false);
     setShowMissedPicker(false);
     setTrackedWordIdx(null);
 
@@ -138,12 +138,8 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     pendingPageSavesRef.current.push(savePromise);
   };
 
-  const handleNextOrFinish = async () => {
+  const finishStory = async () => {
     player.stop();
-    if (!isLastPage) {
-      setPageIdx((i) => i + 1);
-      return;
-    }
     if (submittingFinish) return;
     setSubmittingFinish(true);
     try {
@@ -157,6 +153,15 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     } finally {
       setSubmittingFinish(false);
     }
+  };
+
+  const handleNextOrFinish = async () => {
+    player.stop();
+    if (!isLastPage) {
+      setPageIdx((i) => i + 1);
+      return;
+    }
+    await finishStory();
   };
 
   if (!curtainOpen) {
@@ -275,6 +280,15 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
         </div>
 
         <div className="flex min-w-[5rem] items-center justify-end gap-2 text-sm font-bold text-slate-500">
+          <button
+            type="button"
+            onClick={() => void finishStory()}
+            disabled={submittingFinish}
+            title="Parent: Declare victory and award reward now"
+            className="tactile-btn kid-target flex h-11 items-center gap-1.5 rounded-2xl border-2 border-amber-200 bg-amber-50/95 px-3 text-xs font-bold text-amber-900 shadow disabled:opacity-60"
+          >
+            <span>{submittingFinish ? "Saving..." : "Finish & Celebrate"}</span>
+          </button>
           {isRecording && (
             <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-bold text-rose-700">
               <Mic className="h-3.5 w-3.5 animate-pulse" />
@@ -284,35 +298,48 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
           <span>
             {pageIdx + 1} / {book.pages.length}
           </span>
+          {!isLastPage && (
+            <button
+              type="button"
+              disabled={submittingFinish}
+              onClick={() => void finishStory()}
+              className="tactile-btn rounded-xl border border-slate-200 bg-white/90 px-3 py-1.5 text-xs font-bold text-slate-600 shadow-sm disabled:opacity-50"
+            >
+              {submittingFinish ? "Saving..." : "End Story"}
+            </button>
+          )}
         </div>
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-4 overflow-hidden md:grid-cols-12 lg:gap-5">
         <div className="flex min-h-0 flex-col justify-between overflow-hidden rounded-[2rem] border-4 border-white bg-white/95 p-4 shadow-xl md:col-span-6 lg:p-6">
-          <div className="scroll-contain flex min-h-0 flex-1 flex-wrap content-center items-baseline gap-x-2 gap-y-1 overflow-y-auto py-1">
-            {tokens.map((tok, idx) => (
-              <PhonicsWord
-                key={`${page.page_num}-${idx}-${tok.word}`}
-                wordData={tok.word_token}
-                autoHintOnS1={true}
-                size="lg"
-                className={
-                  trackedWordIdx === idx
-                    ? "scale-[1.06] rounded-2xl bg-amber-100/95 ring-4 ring-amber-300/90 transition-all duration-150"
-                    : "transition-all duration-150"
-                }
-              />
-            ))}
-          </div>
+          <div className="scroll-contain flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-1">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              {tokens.map((tok, idx) => (
+                <PhonicsWord
+                  key={`${page.page_num}-${idx}-${tok.word}`}
+                  wordData={tok.word_token}
+                  autoHintOnS1={true}
+                  onWordTap={() => setHasTappedWord(true)}
+                  size="lg"
+                  className={
+                    trackedWordIdx === idx
+                      ? "scale-[1.06] rounded-2xl bg-amber-100/95 ring-4 ring-amber-300/90 transition-all duration-150"
+                      : "transition-all duration-150"
+                  }
+                />
+              ))}
+            </div>
 
-          <div className="shrink-0 pb-1.5">
-            <SoundSlider
-              steps={tokens.length}
-              mode="sentence"
-              resetKey={`${book.book_id}-${page.page_num}`}
-              onProgress={(idx) => setTrackedWordIdx(idx)}
-              onComplete={() => setTrackedWordIdx(null)}
-            />
+            <div className="mt-3 shrink-0 pb-1.5">
+              <SoundSlider
+                steps={tokens.length}
+                mode="sentence"
+                resetKey={`${book.book_id}-${page.page_num}`}
+                onProgress={(idx) => setTrackedWordIdx(idx)}
+                onComplete={() => setTrackedWordIdx(null)}
+              />
+            </div>
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t-2 border-amber-100 pt-2.5">
@@ -372,57 +399,31 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
               </span>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={pageGraded}
-                  onClick={() => setShowMissedPicker((v) => !v)}
-                  className="tactile-btn h-12 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-600 disabled:opacity-50"
-                >
-                  {missedWords.length > 0
-                    ? `Missed (${missedWords.length})`
-                    : "Tag words"}
-                </button>
+                {(hasTappedWord || missedWords.length > 0) && (
+                  <button
+                    type="button"
+                    disabled={pageGraded}
+                    onClick={() => setShowMissedPicker((v) => !v)}
+                    className="tactile-btn h-12 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-600 disabled:opacity-50"
+                  >
+                    {missedWords.length > 0
+                      ? `Missed (${missedWords.length})`
+                      : "Tag words"}
+                  </button>
+                )}
 
                 <button
                   type="button"
                   disabled={pageGraded}
                   onClick={() => handleAdultGrade("got_it")}
-                  className={`tactile-btn flex h-12 items-center gap-1.5 rounded-xl px-4 text-sm font-bold shadow-sm ${
+                  className={`tactile-btn flex h-12 items-center gap-1.5 rounded-xl px-5 text-sm font-bold shadow-sm ${
                     pageGraded
                       ? "bg-emerald-100 text-emerald-700"
                       : "bg-emerald-500 text-white"
                   }`}
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>Got it</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={pageGraded}
-                  onClick={() => handleAdultGrade("helped")}
-                  className={`tactile-btn flex h-12 items-center gap-1.5 rounded-xl px-4 text-sm font-bold shadow-sm ${
-                    pageGraded
-                      ? "bg-amber-100 text-amber-700"
-                      : "bg-amber-500 text-white"
-                  }`}
-                >
-                  <HelpCircle className="h-4 w-4" />
-                  <span>Helped</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={pageGraded}
-                  onClick={() => handleAdultGrade("tricky")}
-                  className={`tactile-btn flex h-12 items-center gap-1.5 rounded-xl px-4 text-sm font-bold shadow-sm ${
-                    pageGraded
-                      ? "bg-rose-100 text-rose-700"
-                      : "bg-rose-500 text-white"
-                  }`}
-                >
-                  <XCircle className="h-4 w-4" />
-                  <span>Tricky</span>
+                  <span>{pageGraded ? "Unlocked!" : "Done!"}</span>
                 </button>
               </div>
             </div>

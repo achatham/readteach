@@ -23,7 +23,7 @@ from backend.judge import load_gemini_api_key
 
 logger = logging.getLogger(__name__)
 
-VERIFY_MODEL = "gemini-4-hydrogen"
+VERIFY_MODEL = "gemini-4-neon"
 TRANSCRIBE_MODEL = VERIFY_MODEL  # backward-compatible alias
 MAX_INLINE_AUDIO_BYTES = 14 * 1024 * 1024
 MIN_AUTO_TRANSCRIBE_DURATION_MS = 400
@@ -162,7 +162,7 @@ def verify_reading_clip_file(
         response_mime_type="application/json",
         response_schema=ReadingCheckOutputSchema,
         temperature=0.0,
-        thinking_config=types.ThinkingConfig(thinking_level="low"),
+        thinking_config=types.ThinkingConfig(thinking_level="high"),
     )
 
     response = client.models.generate_content(
