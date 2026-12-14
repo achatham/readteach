@@ -171,6 +171,7 @@ export const App: React.FC = () => {
           }}
           onOpenParentLab={() => setView({ kind: "lab" })}
           onRefreshMap={() => void refreshAll(activeChildId)}
+          musicActive={!bookshelfOpen && !theaterVideo}
         />
       )}
 
