@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
+  Bookmark,
   Castle,
   Check,
   Film,
+  Gem,
   Layers,
   Lock,
+  LockOpen,
   Mic,
   MicOff,
   Music,
@@ -16,21 +19,27 @@ import {
   Star,
   Theater,
   UserCheck,
+  Users,
   VolumeX,
   X,
 } from "lucide-react";
 import { updateCompanion } from "../api";
+import { player } from "../audio/player";
 import { recorder, type MicPermissionState } from "../audio/recorder";
 import { mapMusic } from "../audio/mapMusic";
 import { soundFx } from "../audio/soundFx";
+import { telemetry } from "../telemetry/events";
 import type { DanceStyle, MapNode, MapResponse, VideoItem } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
 
 interface WorldMapProps {
   mapData: MapResponse;
   activeChildId: string;
+  soloLocked?: boolean;
+  onToggleSoloLock?: (locked: boolean) => void;
   onStartNode: (node: MapNode) => void;
   onOpenVideo: (video: VideoItem) => void;
+  onOpenSoloHub: () => void;
   onOpenStickerCastle: () => void;
   onOpenBookshelf: () => void;
   onOpenSmartReview: () => void;
@@ -63,8 +72,11 @@ const DANCE_OPTIONS: DanceStyle[] = ["rainbow_twirl", "muppet_wiggle", "fairy_sp
 export const WorldMap: React.FC<WorldMapProps> = ({
   mapData,
   activeChildId,
+  soloLocked = false,
+  onToggleSoloLock,
   onStartNode,
   onOpenVideo,
+  onOpenSoloHub,
   onOpenStickerCastle,
   onOpenBookshelf,
   onOpenSmartReview,
@@ -80,6 +92,15 @@ export const WorldMap: React.FC<WorldMapProps> = ({
   const [savingCloset, setSavingCloset] = useState(false);
   const [previewDance, setPreviewDance] = useState<DanceStyle | null>(null);
   const [lockedShakeId, setLockedShakeId] = useState<string | null>(null);
+  const [companionBubble, setCompanionBubble] = useState<string | null>(null);
+  const [shelfPulse, setShelfPulse] = useState(false);
+
+  // Solo Lock 1s hold-to-unlock
+  const [soloUnlockProgress, setSoloUnlockProgress] = useState(0);
+  const [soloLockHint, setSoloLockHint] = useState(false);
+  const soloHoldTimerRef = useRef<number | null>(null);
+  const soloHoldStartRef = useRef<number>(0);
+  const soloBubbleTimerRef = useRef<number | null>(null);
 
   // Parent hold-2s + simple arithmetic gate
   const [holdProgress, setHoldProgress] = useState(0);
@@ -120,6 +141,12 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       }
       if (holdHintTimerRef.current !== null) {
         window.clearTimeout(holdHintTimerRef.current);
+      }
+      if (soloHoldTimerRef.current !== null) {
+        window.clearInterval(soloHoldTimerRef.current);
+      }
+      if (soloBubbleTimerRef.current !== null) {
+        window.clearTimeout(soloBubbleTimerRef.current);
       }
     };
   }, []);
@@ -206,7 +233,92 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     }
   };
 
+  const triggerSoloLockFeedback = (targetId: string) => {
+    soundFx.playTileTap();
+    void player.playUrl("/api/media/audio/prompts/solo_save_together.mp3");
+    setCompanionBubble("Save for Together Time! Tap Solo Play below!");
+    setShelfPulse(true);
+    if (soloBubbleTimerRef.current !== null) {
+      window.clearTimeout(soloBubbleTimerRef.current);
+    }
+    soloBubbleTimerRef.current = window.setTimeout(() => {
+      setCompanionBubble(null);
+      setShelfPulse(false);
+    }, 3400);
+    telemetry.track(activeChildId, {
+      session_id: "map",
+      mode: "map",
+      screen: "world_map",
+      event_type: "solo_lock_nudge",
+      target_id: targetId,
+    });
+  };
+
+  const handleSoloLockPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!soloLocked) {
+      soundFx.playTileTap();
+      onToggleSoloLock?.(true);
+      telemetry.track(activeChildId, {
+        session_id: "map",
+        mode: "map",
+        screen: "world_map",
+        event_type: "solo_lock_enabled",
+      });
+      return;
+    }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic event capture errors
+    }
+    if (soloHoldTimerRef.current !== null) window.clearInterval(soloHoldTimerRef.current);
+    setSoloLockHint(false);
+    soloHoldStartRef.current = performance.now();
+    setSoloUnlockProgress(10);
+    soloHoldTimerRef.current = window.setInterval(() => {
+      const elapsed = performance.now() - soloHoldStartRef.current;
+      const pct = Math.min(100, (elapsed / 1000) * 100);
+      setSoloUnlockProgress(pct);
+      if (pct >= 100) {
+        if (soloHoldTimerRef.current !== null) {
+          window.clearInterval(soloHoldTimerRef.current);
+          soloHoldTimerRef.current = null;
+        }
+        setSoloUnlockProgress(0);
+        soundFx.playStarShine();
+        onToggleSoloLock?.(false);
+        telemetry.track(activeChildId, {
+          session_id: "map",
+          mode: "map",
+          screen: "world_map",
+          event_type: "solo_lock_disabled",
+        });
+      }
+    }, 50);
+  };
+
+  const cancelSoloLockHold = () => {
+    if (!soloLocked) return;
+    const wasHolding = soloHoldTimerRef.current !== null;
+    const elapsed = performance.now() - soloHoldStartRef.current;
+    if (soloHoldTimerRef.current !== null) {
+      window.clearInterval(soloHoldTimerRef.current);
+      soloHoldTimerRef.current = null;
+    }
+    setSoloUnlockProgress(0);
+    if (wasHolding && elapsed < 950) {
+      setSoloLockHint(true);
+      window.setTimeout(() => setSoloLockHint(false), 1800);
+    }
+  };
+
   const handleNodeClick = (node: MapNode) => {
+    if (soloLocked) {
+      setLockedShakeId(node.node_id);
+      window.setTimeout(() => setLockedShakeId(null), 500);
+      triggerSoloLockFeedback(node.node_id);
+      return;
+    }
     if (node.status === "locked") {
       soundFx.playOopsTone();
       setLockedShakeId(node.node_id);
@@ -407,6 +519,59 @@ export const WorldMap: React.FC<WorldMapProps> = ({
             </span>
           </button>
 
+          {/* 1-Tap Solo Lock Toggle (1-tap locks Trail & Word Cards; 1s hold unlocks) */}
+          <div className="relative">
+            <button
+              type="button"
+              data-testid="solo-lock-btn"
+              aria-pressed={soloLocked}
+              aria-label={
+                soloLocked
+                  ? "Solo Lock Active (Hold 1 second to unlock)"
+                  : "Lock Trail for Solo Play"
+              }
+              title={
+                soloLocked
+                  ? "Solo Lock On — Hold 1s to unlock Trail & Word Cards"
+                  : "Tap to lock Trail & Word Cards for Solo Play"
+              }
+              style={{
+                touchAction: "none",
+                WebkitTouchCallout: "none",
+                WebkitUserSelect: "none",
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={handleSoloLockPointerDown}
+              onPointerUp={cancelSoloLockHold}
+              onPointerCancel={cancelSoloLockHold}
+              className={`tactile-btn relative flex h-12 select-none items-center gap-1.5 overflow-hidden rounded-full border-2 border-white/80 px-3.5 text-xs font-bold shadow-md backdrop-blur-sm ${
+                soloLocked
+                  ? "bg-amber-500 text-white"
+                  : "bg-white/85 text-[#4b3f5e]"
+              }`}
+            >
+              {soloUnlockProgress > 0 && (
+                <span
+                  style={{ width: `${soloUnlockProgress}%` }}
+                  className="pointer-events-none absolute inset-y-0 left-0 bg-emerald-400/75 transition-none"
+                />
+              )}
+              {soloLocked ? (
+                <Lock className="relative z-10 h-4 w-4" />
+              ) : (
+                <LockOpen className="relative z-10 h-4 w-4" />
+              )}
+              <span className="relative z-10 hidden sm:inline">
+                {soloLocked ? "Solo Lock" : "Solo Lock"}
+              </span>
+            </button>
+            {soloLockHint && (
+              <div className="pointer-events-none absolute right-0 top-14 z-30 whitespace-nowrap rounded-full bg-[#2a2138] px-3 py-1 text-xs font-bold text-amber-200 shadow-lg">
+                Hold 1 second to unlock
+              </div>
+            )}
+          </div>
+
           {/* Subtle Parent View Hold-2s Button */}
           <div className="relative">
             <button
@@ -444,6 +609,40 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
       {/* Main Winding Stepping-Stone Trail */}
       <main className="relative z-10 flex-1 overflow-x-auto md:overflow-hidden">
+        {/* "Together" Duo Pill near the Trail (Trail + Word Cards) */}
+        <div
+          className={`absolute left-3 top-2 z-30 flex items-center gap-2 rounded-full border-2 border-white/90 bg-white/92 py-1.5 pl-3.5 pr-2 shadow-lg backdrop-blur-sm transition-opacity sm:left-5 ${
+            soloLocked ? "opacity-70" : ""
+          }`}
+        >
+          <span className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wide text-indigo-700">
+            <Users className="h-3.5 w-3.5" />
+            <span>Together</span>
+          </span>
+          <button
+            type="button"
+            data-testid="word-cards-btn"
+            onClick={() => {
+              if (soloLocked) {
+                triggerSoloLockFeedback("word_cards");
+                return;
+              }
+              soundFx.playTileTap();
+              onOpenSmartReview();
+            }}
+            aria-label="Word Cards"
+            title="Word Cards (Together)"
+            className={`tactile-btn kid-target flex h-12 items-center gap-2 rounded-full border-2 border-white px-4 text-sm font-bold text-white shadow ${
+              soloLocked
+                ? "bg-slate-400"
+                : "bg-gradient-to-r from-emerald-400 to-green-600"
+            }`}
+          >
+            {soloLocked ? <Lock className="h-4 w-4" /> : <Layers className="h-5 w-5" />}
+            <span>Word Cards</span>
+          </button>
+        </div>
+
         <div className="relative h-full min-w-[820px] md:min-w-0">
         {/* SVG Dashed Rainbow Trail Path */}
         <svg
@@ -481,6 +680,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
           <CompanionAvatar
             avatarId={mapData.profile.avatar_id}
             equippedProps={mapData.profile.equipped_props}
+            speechText={companionBubble}
             size="md"
             onClick={() => {
               soundFx.playStarShine();
@@ -535,6 +735,17 @@ export const WorldMap: React.FC<WorldMapProps> = ({
                 </span>
               )}
 
+              {/* Saved Bookmark Spot Pip */}
+              {!isLocked && (node.resume_index ?? 0) > 0 && (
+                <span
+                  aria-label="Saved spot"
+                  title="Spot saved — tap to resume!"
+                  className="absolute -top-2 -left-2 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-sky-500 text-white shadow"
+                >
+                  <Bookmark className="h-3.5 w-3.5 fill-white" />
+                </span>
+              )}
+
               {/* Unit-1/2/3 Intro Video Film Icon Indicator */}
               {!isLocked && node.intro_video_url && (
                 <span className="absolute -bottom-2 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-purple-600 text-white shadow">
@@ -552,85 +763,102 @@ export const WorldMap: React.FC<WorldMapProps> = ({
         </div>
       </main>
 
-      {/* Bottom Zero-Text Child Icon Dock */}
-      <nav
-        aria-label="Play corners"
-        className="relative z-20 flex items-center justify-center gap-4 px-4 pb-4 sm:gap-6"
+      {/* Bottom Iris's Play Shelf */}
+      <section
+        aria-label="Iris's Play Shelf"
+        className="relative z-20 flex items-center justify-center px-4 pb-3 sm:pb-4"
       >
-        <button
-          type="button"
-          onClick={() => {
-            soundFx.playTileTap();
-            setTheaterOpen(true);
-          }}
-          aria-label="Sound Theater"
-          title="Sound Theater"
-          className="tactile-btn kid-target flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
+        <nav
+          aria-label="Play corners"
+          className={`flex flex-wrap items-center justify-center gap-3 rounded-[2rem] border-4 border-white/85 bg-white/75 px-4 py-2.5 shadow-2xl backdrop-blur-md transition-all sm:gap-4 sm:px-6 ${
+            shelfPulse ? "ring-4 ring-amber-300 animate-pulse" : ""
+          }`}
         >
-          <Film className="h-9 w-9" />
-        </button>
+          {/* Hero Glowing Solo Play Card + Rainbow Gems Pill */}
+          <button
+            type="button"
+            data-testid="solo-play-btn"
+            aria-label="Solo Play"
+            title="Solo Play Corner"
+            onClick={() => {
+              soundFx.playSuccessChime();
+              onOpenSoloHub();
+            }}
+            className={`tactile-btn kid-target relative flex h-[68px] items-center gap-3 rounded-3xl border-4 border-white bg-gradient-to-r from-fuchsia-500 via-pink-500 to-amber-400 px-5 text-white shadow-xl ring-4 ring-amber-200/80 sm:h-[74px] sm:px-6 ${
+              shelfPulse ? "scale-105 ring-amber-300" : ""
+            }`}
+          >
+            <Sparkles className="h-8 w-8 drop-shadow" />
+            <div className="flex flex-col items-start leading-tight">
+              <span className="text-base font-bold sm:text-lg">Solo Play</span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-white/25 px-2 py-0.5 text-xs font-bold">
+                <Gem className="h-3.5 w-3.5" />
+                <span>{mapData.solo_stars ?? mapData.profile.solo_stars ?? 0}</span>
+              </span>
+            </div>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            soundFx.playTileTap();
-            onOpenStickerCastle();
-          }}
-          aria-label="Sticker Castle"
-          title="Sticker Castle"
-          className="tactile-btn kid-target relative flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
-        >
-          <Castle className="h-9 w-9" />
-          {unseenStickerCount > 0 && (
-            <span
-              data-testid="sticker-badge"
-              className="absolute -top-2 -right-2 flex h-7 min-w-[28px] items-center justify-center rounded-full border-2 border-white bg-amber-400 px-1.5 text-xs font-bold text-[#2a2138]"
-            >
-              {unseenStickerCount}
-            </span>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.playTileTap();
+              onOpenBookshelf();
+            }}
+            aria-label="Bookshelf"
+            title="Bookshelf"
+            className="tactile-btn kid-target relative flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-amber-400 to-orange-500 text-white shadow-xl sm:h-[74px] sm:w-[74px]"
+          >
+            <BookOpen className="h-8 w-8" />
+          </button>
 
-        <button
-          type="button"
-          data-testid="word-cards-btn"
-          onClick={() => {
-            soundFx.playTileTap();
-            onOpenSmartReview();
-          }}
-          aria-label="Word Cards"
-          title="Word Cards"
-          className="tactile-btn kid-target flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-emerald-400 to-green-600 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
-        >
-          <Layers className="h-9 w-9" />
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.playTileTap();
+              setTheaterOpen(true);
+            }}
+            aria-label="Sound Theater"
+            title="Sound Theater"
+            className="tactile-btn kid-target flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-xl sm:h-[74px] sm:w-[74px]"
+          >
+            <Film className="h-8 w-8" />
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            soundFx.playTileTap();
-            onOpenBookshelf();
-          }}
-          aria-label="Bookshelf"
-          title="Bookshelf"
-          className="tactile-btn kid-target relative flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-amber-400 to-orange-500 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
-        >
-          <BookOpen className="h-9 w-9" />
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.playTileTap();
+              onOpenStickerCastle();
+            }}
+            aria-label="Sticker Castle"
+            title="Sticker Castle"
+            className="tactile-btn kid-target relative flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-pink-500 to-rose-500 text-white shadow-xl sm:h-[74px] sm:w-[74px]"
+          >
+            <Castle className="h-8 w-8" />
+            {unseenStickerCount > 0 && (
+              <span
+                data-testid="sticker-badge"
+                className="absolute -top-2 -right-2 flex h-7 min-w-[28px] items-center justify-center rounded-full border-2 border-white bg-amber-400 px-1.5 text-xs font-bold text-[#2a2138]"
+              >
+                {unseenStickerCount}
+              </span>
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            soundFx.playTileTap();
-            setClosetOpen(true);
-          }}
-          aria-label="Companion & Props Closet"
-          title="Companion & Props Closet"
-          className="tactile-btn kid-target flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-teal-400 to-cyan-500 text-white shadow-xl sm:h-[76px] sm:w-[76px]"
-        >
-          <Sparkles className="h-9 w-9" />
-        </button>
-      </nav>
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.playTileTap();
+              setClosetOpen(true);
+            }}
+            aria-label="Companion & Props Closet"
+            title="Companion & Props Closet"
+            className="tactile-btn kid-target flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-teal-400 to-cyan-500 text-white shadow-xl sm:h-[74px] sm:w-[74px]"
+          >
+            <Sparkles className="h-8 w-8" />
+          </button>
+        </nav>
+      </section>
 
       {/* Sound Theater Picker Modal */}
       {theaterOpen && (

@@ -1,4 +1,4 @@
-"""Multimodal LLM Pedagogical Judge powered by gemini-4-hydrogen."""
+"""Multimodal LLM Pedagogical Judge powered by gemini-4-neon (thinking_level='high')."""
 
 from __future__ import annotations
 
@@ -6,13 +6,14 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from backend.curriculum import SIGHT_WORDS, SILLY_BY_ID, get_all_curriculum_words
+from backend import signals
+from backend.curriculum import SIGHT_WORDS, SILLY_BY_ID, get_all_curriculum_words, infer_word_skill_id
 from backend.db import INITIAL_SKILLS, db_session, get_clips_dir, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -36,10 +37,37 @@ class SkillAdjustmentsMapSchema(BaseModel):
     ch: SkillAdjustmentSchema | None = None
 
 
+class PhoneticSignalSchema(BaseModel):
+    signal_key: str = Field(
+        description=(
+            "Canonical signal key: short_vowel:a|e|i|o|u, short_vowel:i_a_swap, "
+            "letter_discrim:b_d_g, coda_attention, short_vs_long:a_e, digraph:sh|ch, "
+            "sight_leech:<word>, or hasty_tap_tendency."
+        )
+    )
+    category: str = ""
+    severity: float = Field(default=0.5, ge=0.0, le=1.0)
+    error_pattern: str = ""
+    evidence_words: list[str] = Field(default_factory=list)
+    contrast_pairs: list[list[str]] = Field(default_factory=list)
+
+
+class WordObservationSchema(BaseModel):
+    word: str
+    skill_id: str = ""
+    outcome: Literal["independent", "self_corrected", "adult_helped", "substituted", "missed"] = "independent"
+    child_said: str = ""
+    note: str = ""
+
+
 class JudgeOutputSchema(BaseModel):
     summary_text: str
     skill_adjustments: SkillAdjustmentsMapSchema
     recommended_words: list[str]
+    phonetic_signals: list[PhoneticSignalSchema] = Field(default_factory=list)
+    word_observations: list[WordObservationSchema] = Field(default_factory=list)
+    ready_to_advance: bool | None = None
+    mastery_rationale: str = ""
 
 
 def _clamp_weight(val: Any, default: float = 1.0) -> float:
@@ -134,6 +162,41 @@ def _extract_focus_words(text: str) -> list[str]:
     return words
 
 
+def _observed_skills_from_output(
+    phonetic_signals: list[dict[str, Any]],
+    word_observations: list[dict[str, Any]],
+    *,
+    has_audio_clips: bool = True,
+) -> set[str]:
+    """Identify skills directly evidenced in audio/miss word_observations or phonetic_signals (breaking cvc_bd deadlock)."""
+    observed: set[str] = set()
+    for obs in word_observations:
+        outcome = str(obs.get("outcome") or "independent").strip().lower()
+        if not has_audio_clips and outcome == "independent":
+            continue
+        sid = str(obs.get("skill_id") or "").strip()
+        if sid in VALID_SKILL_IDS:
+            observed.add(sid)
+        inferred = infer_word_skill_id(str(obs.get("word") or ""))
+        if inferred in VALID_SKILL_IDS:
+            observed.add(inferred)
+
+    if has_audio_clips or any(
+        str(obs.get("outcome") or "independent").strip().lower() != "independent"
+        for obs in word_observations
+    ):
+        for sig in phonetic_signals:
+            sk = str(sig.get("signal_key") or "").strip()
+            mapped = signals.signal_to_skill_id(sk)
+            if mapped in VALID_SKILL_IDS:
+                observed.add(mapped)
+            for ew in sig.get("evidence_words") or []:
+                inferred = infer_word_skill_id(str(ew))
+                if inferred in VALID_SKILL_IDS:
+                    observed.add(inferred)
+    return observed
+
+
 def _build_heuristic_fallback(
     skills: list[dict[str, Any]],
     trials: list[dict[str, Any]],
@@ -144,6 +207,32 @@ def _build_heuristic_fallback(
     """Deterministic pedagogical fallback when Gemini API key is absent or call fails."""
     adjustments: dict[str, dict[str, Any]] = {}
     rec_words: list[str] = []
+    phonetic_signals: list[dict[str, Any]] = []
+    word_observations: list[dict[str, Any]] = []
+    seen_signals: dict[str, dict[str, Any]] = {}
+
+    def _add_signal(sig_key: str, sev: float, ev_words: list[str], pairs: list[list[str]], pattern: str) -> None:
+        norm_key = signals.normalize_signal_key(sig_key)
+        if norm_key in seen_signals:
+            entry = seen_signals[norm_key]
+            entry["severity"] = round(max(entry["severity"], sev), 3)
+            for w in ev_words:
+                if w not in entry["evidence_words"]:
+                    entry["evidence_words"].append(w)
+            for p in pairs:
+                if p not in entry["contrast_pairs"]:
+                    entry["contrast_pairs"].append(p)
+            return
+        item = {
+            "signal_key": norm_key,
+            "category": signals.infer_signal_category(norm_key),
+            "severity": round(max(0.1, min(1.0, sev)), 3),
+            "error_pattern": pattern,
+            "evidence_words": list(dict.fromkeys(ev_words)),
+            "contrast_pairs": list(pairs),
+        }
+        seen_signals[norm_key] = item
+        phonetic_signals.append(item)
 
     missed_by_skill: dict[str, list[str]] = {sid: [] for sid in VALID_SKILL_IDS}
     hasty_count = 0
@@ -159,31 +248,85 @@ def _build_heuristic_fallback(
                 missed_by_skill[sid].append(display_target)
             if tr["hasty_tap"]:
                 hasty_count += 1
+            if not str(tr.get("target_word") or "").startswith("s_u"):
+                tw = str(tr.get("target_word") or "").strip().lower()
+                dist = str(tr.get("distractor_chosen") or "").strip().lower()
+                if tw:
+                    word_observations.append({
+                        "word": tw,
+                        "skill_id": sid if sid in VALID_SKILL_IDS else (infer_word_skill_id(tw) or ""),
+                        "outcome": "substituted" if dist else "missed",
+                        "child_said": dist,
+                        "note": str(tr.get("confusion_tag") or "Trial miss"),
+                    })
+                    for sig_k, sev, pairs in signals.infer_signals_from_word_error(
+                        tw, dist, tr.get("confusion_tag")
+                    ):
+                        _add_signal(sig_k, sev, [tw], pairs, f"Trial miss on {tw}")
 
     for page in showtime_pages:
         for mw in page.get("missed_words", []):
-            rec_words.append(str(mw).lower())
+            clean_mw = str(mw).strip().lower()
+            if clean_mw:
+                rec_words.append(clean_mw)
+                word_observations.append({
+                    "word": clean_mw,
+                    "skill_id": infer_word_skill_id(clean_mw) or "",
+                    "outcome": "missed",
+                    "child_said": "",
+                    "note": f"Showtime {page.get('book_id', '')} p{page.get('page_num', '')}",
+                })
+                for sig_k, sev, pairs in signals.infer_signals_from_word_error(clean_mw):
+                    _add_signal(sig_k, sev, [clean_mw], pairs, f"Showtime missed word: {clean_mw}")
 
     for cl in clips:
         verdict = (cl.get("adult_verdict") or "").lower()
         if verdict in ("missed", "tricky") and cl.get("expected_text"):
             for w in _extract_focus_words(str(cl["expected_text"])):
                 rec_words.append(w)
+        auto_tr = str(cl.get("auto_transcript") or "").strip()
+        if auto_tr.startswith("{"):
+            try:
+                rc = json.loads(auto_tr)
+                for item in rc.get("items") or []:
+                    st = str(item.get("status") or "").lower()
+                    exp = str(item.get("expected") or "").strip().lower()
+                    said = str(item.get("child_actually_said") or "").strip().lower()
+                    if st in ("mismatch", "partial") and exp and " " not in exp:
+                        word_observations.append({
+                            "word": exp,
+                            "skill_id": infer_word_skill_id(exp) or "",
+                            "outcome": "substituted" if said else "missed",
+                            "child_said": said,
+                            "note": str(item.get("note") or ""),
+                        })
+                        for sig_k, sev, pairs in signals.infer_signals_from_word_error(exp, said):
+                            _add_signal(sig_k, sev, [exp], pairs, str(item.get("note") or f"Clip read {said or st}"))
+            except (ValueError, TypeError):
+                pass
+
+    observed_skills = _observed_skills_from_output(phonetic_signals, word_observations)
 
     for sk in skills:
         sid = sk["skill_id"]
-        # Only adjust skills that have recorded trials
-        if int(sk["total_trials"]) <= 0:
+        if int(sk["total_trials"]) <= 0 and sid not in observed_skills:
             continue
 
         misses = missed_by_skill.get(sid, [])
+        obs_misses = [
+            o for o in word_observations
+            if (o["skill_id"] == sid or infer_word_skill_id(o["word"]) == sid)
+            and o["outcome"] in ("adult_helped", "substituted", "missed")
+        ]
         cur_scaffold = int(sk["scaffold_level"])
         cur_weight = float(sk["extra_rep_weight"])
 
-        if misses:
-            new_weight = _clamp_weight(max(cur_weight, 1.25 + 0.1 * min(4, len(misses))))
-            new_scaffold = _clamp_scaffold_step(cur_scaffold + (1 if len(misses) >= 2 else 0), cur_scaffold)
-            note = f"Observed {len(misses)} miss(es) on {', '.join(misses[:3])}; adding gentle review."
+        if misses or obs_misses:
+            miss_cnt = len(misses) + len(obs_misses)
+            new_weight = _clamp_weight(max(cur_weight, 1.25 + 0.1 * min(4, miss_cnt)))
+            new_scaffold = _clamp_scaffold_step(cur_scaffold + (1 if miss_cnt >= 2 else 0), cur_scaffold)
+            sample_words = misses[:3] or [o["word"] for o in obs_misses[:3]]
+            note = f"Observed {miss_cnt} miss(es) on {', '.join(sample_words)}; adding gentle review."
             for missed_item in misses:
                 extracted = _extract_focus_words(missed_item)
                 if not extracted and " " not in missed_item:
@@ -191,6 +334,9 @@ def _build_heuristic_fallback(
                 for w in extracted:
                     if w not in rec_words:
                         rec_words.append(w)
+            for om in obs_misses:
+                if om["word"] not in rec_words:
+                    rec_words.append(om["word"])
         elif int(sk["correct_trials"]) >= 3 and float(sk["mastery_score"]) >= 0.75:
             new_weight = _clamp_weight(min(cur_weight, 0.9))
             new_scaffold = _clamp_scaffold_step(cur_scaffold - 1, cur_scaffold)
@@ -211,6 +357,17 @@ def _build_heuristic_fallback(
 
     unique_words = list(dict.fromkeys(rec_words))[:6]
 
+    tricky_pages = sum(1 for p in showtime_pages if p.get("adult_rating") == "tricky")
+    total_misses = sum(len(v) for v in missed_by_skill.values())
+    ready_to_advance = bool(total_misses <= 1 and tricky_pages == 0 and len(trials) > 0)
+    if showtime_pages and len({p["page_num"] for p in showtime_pages}) < 5:
+        ready_to_advance = False
+        mastery_rationale = "Waiting for all 5 Showtime pages before advancing."
+    elif total_misses > 1 or tricky_pages > 0:
+        mastery_rationale = "Extra playful practice on missed contrast words will build confidence first."
+    else:
+        mastery_rationale = "Consistent accuracy across recent decoding items."
+
     summary_parts = [
         f"Reviewed {len(trials)} recent trial(s), {len(showtime_pages)} Showtime page(s), and {len(clips)} audio clip(s)."
     ]
@@ -228,12 +385,78 @@ def _build_heuristic_fallback(
         "summary_text": " ".join(summary_parts),
         "skill_adjustments": adjustments,
         "recommended_words": unique_words,
+        "phonetic_signals": phonetic_signals,
+        "word_observations": word_observations,
+        "ready_to_advance": ready_to_advance,
+        "mastery_rationale": mastery_rationale,
     }
 
 
-def _normalize_judge_output(raw: dict[str, Any], current_skills: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Sanitize and clamp parsed JSON output; enforce total_trials > 0 and +-1 scaffold bound."""
+def _normalize_judge_output(
+    raw: dict[str, Any],
+    current_skills: dict[str, dict[str, Any]],
+    *,
+    has_audio_clips: bool = True,
+) -> dict[str, Any]:
+    """Sanitize and clamp parsed JSON output; break cvc_bd deadlock when evidence exists; enforce +-1 scaffold bound."""
     summary_text = str(raw.get("summary_text") or "Steady phonics progress.").strip()
+
+    raw_signals = raw.get("phonetic_signals") or []
+    norm_signals: list[dict[str, Any]] = []
+    if isinstance(raw_signals, list):
+        for item in raw_signals[:12]:
+            if not isinstance(item, dict):
+                continue
+            sk = str(item.get("signal_key") or "").strip()
+            if not sk:
+                continue
+            norm_key = signals.normalize_signal_key(sk)
+            try:
+                sev = round(max(0.0, min(1.0, float(item.get("severity", 0.5)))), 3)
+            except (TypeError, ValueError):
+                sev = 0.5
+            ev_words = [str(w).strip().lower() for w in (item.get("evidence_words") or []) if str(w).strip()][:8]
+            c_pairs = [
+                [str(p[0]).strip().lower(), str(p[1]).strip().lower()]
+                for p in (item.get("contrast_pairs") or [])
+                if isinstance(p, (list, tuple)) and len(p) >= 2 and str(p[0]).strip() and str(p[1]).strip()
+            ][:6]
+            norm_signals.append({
+                "signal_key": norm_key,
+                "category": str(item.get("category") or signals.infer_signal_category(norm_key)).strip(),
+                "severity": sev,
+                "error_pattern": str(item.get("error_pattern") or "").strip(),
+                "evidence_words": ev_words,
+                "contrast_pairs": c_pairs,
+            })
+
+    raw_obs = raw.get("word_observations") or []
+    norm_obs: list[dict[str, Any]] = []
+    valid_outcomes = {"independent", "self_corrected", "adult_helped", "substituted", "missed"}
+    if isinstance(raw_obs, list):
+        for item in raw_obs[:24]:
+            if not isinstance(item, dict):
+                continue
+            word = str(item.get("word") or "").strip().lower()
+            if not word:
+                continue
+            outcome = str(item.get("outcome") or "independent").strip().lower()
+            if outcome not in valid_outcomes:
+                outcome = "independent"
+            sid = str(item.get("skill_id") or "").strip()
+            if sid not in VALID_SKILL_IDS:
+                sid = infer_word_skill_id(word) or ""
+            norm_obs.append({
+                "word": word,
+                "skill_id": sid,
+                "outcome": outcome,
+                "child_said": str(item.get("child_said") or "").strip(),
+                "note": str(item.get("note") or "").strip(),
+            })
+
+    observed_skills = _observed_skills_from_output(
+        norm_signals, norm_obs, has_audio_clips=has_audio_clips
+    )
 
     raw_adj = raw.get("skill_adjustments") or {}
     normalized_adj: dict[str, dict[str, Any]] = {}
@@ -242,7 +465,7 @@ def _normalize_judge_output(raw: dict[str, Any], current_skills: dict[str, dict[
             if sid not in VALID_SKILL_IDS or not isinstance(val, dict):
                 continue
             cur = current_skills.get(sid)
-            if not cur or int(cur.get("total_trials", 0)) <= 0:
+            if not cur or (int(cur.get("total_trials", 0)) <= 0 and sid not in observed_skills):
                 continue
             cur_scaffold = int(cur.get("scaffold_level", 3))
             normalized_adj[sid] = {
@@ -260,10 +483,18 @@ def _normalize_judge_output(raw: dict[str, Any], current_skills: dict[str, dict[
                 rec_words.append(clean)
     rec_words = rec_words[:8]
 
+    ready_raw = raw.get("ready_to_advance")
+    ready_to_advance = bool(ready_raw) if ready_raw is not None else None
+    mastery_rationale = str(raw.get("mastery_rationale") or "").strip()
+
     return {
         "summary_text": summary_text,
         "skill_adjustments": normalized_adj,
         "recommended_words": rec_words,
+        "phonetic_signals": norm_signals,
+        "word_observations": norm_obs,
+        "ready_to_advance": ready_to_advance,
+        "mastery_rationale": mastery_rationale,
     }
 
 
@@ -275,7 +506,7 @@ def _call_gemini_judge(
     showtime_pages: list[dict[str, Any]],
     clips: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], str]:
-    """Invoke gemini-4-hydrogen with telemetry and inline audio bytes."""
+    """Invoke gemini-4-neon (thinking_level='high') with telemetry and ordered multi-chunk audio clips."""
     if JUDGE_MODEL.startswith("gemini-3.1"):
         raise RuntimeError(f"Forbidden model ID: {JUDGE_MODEL}")
 
@@ -289,6 +520,12 @@ def _call_gemini_judge(
         "audio_clips_metadata": [
             {
                 "id": c["id"],
+                "session_id": c.get("session_id") or "",
+                "chunk_index": int(c.get("chunk_index") or 0),
+                "is_final": bool(c.get("is_final", 1)),
+                "segment_start_ms": int(c.get("segment_start_ms") or 0),
+                "segment_end_ms": int(c.get("segment_end_ms") or 0),
+                "mode": c.get("mode") or "together",
                 "context_type": c["context_type"],
                 "expected_text": c["expected_text"],
                 "human_label_text": c["human_label_text"],
@@ -304,17 +541,21 @@ def _call_gemini_judge(
         "You are an encouraging early-literacy pedagogical coach reviewing a 4.5-year-old child's "
         "Chapter 1 phonics session (skills: cvc_bd, sh, a_e, ch; scaffolds 0..3 where 3=full guides, 0=plain print). "
         "Analyze the attached JSON session telemetry (reaction times, hasty taps <1200ms, minimal-pair confusions, "
-        "Showtime parent ratings) AND any attached child voice audio clips (including continuous up-to-5-minute "
-        "`reading_session` / `showtime_session` recordings annotated with `[mm:ss]` timeline markers showing what "
-        "words/sentences were on screen). Listen carefully across the audio for what the child read aloud well, "
-        "where she hesitated, self-corrected, or substituted sounds (short vowels i/e/a/o/u, b/d, sh/ch/s, long a_e). "
-        "If an audio clip includes an auto_transcript / reading_check from gemini-4-hydrogen, use it as a helpful index, "
-        "and cross-check against the raw audio for subtle pronunciation or phonetic slips. "
-        "Return strict JSON matching the schema with: "
-        "1) concise parent-friendly summary_text (2-5 sentences summarizing both telemetry and what was heard in the audio), "
-        "2) skill_adjustments ONLY for skills with total_trials > 0, with extra_rep_weight in [0.5, 2.0], "
-        "recommended_scaffold within +-1 of current scaffold_level in [0, 3], and brief note, "
-        "3) 2-6 recommended_words from Chapter 1 phonics (e.g. ship, fish, cake, chip, cape, chop).\n\n"
+        "Showtime parent ratings) AND any attached child voice audio clips (including multi-chunk rolling "
+        "`reading_session` / `showtime_session` recordings ordered by chunk_index and annotated with `[mm:ss]` timeline markers). "
+        "Listen carefully across the audio for what the child read aloud well, where she hesitated, self-corrected, "
+        "or substituted sounds (short vowels i/e/a/o/u, b/d/g onset confusion, final consonant coda dropping, sh/ch/s, long a_e, sight words). "
+        "If an audio clip includes an auto_transcript / reading_check from gemini-4-neon, use it as an index and cross-check raw audio.\n"
+        "Return strict JSON matching the schema with:\n"
+        "1) concise parent-friendly summary_text (2-5 sentences),\n"
+        "2) skill_adjustments for skills with total_trials > 0 OR observed in audio/word_observations (including cvc_bd!), "
+        "with extra_rep_weight in [0.5, 2.0], recommended_scaffold within +-1 of current scaffold_level in [0, 3], and brief note,\n"
+        "3) 2-6 recommended_words from Chapter 1 phonics,\n"
+        "4) phonetic_signals using canonical keys (short_vowel:a|e|i|o|u, short_vowel:i_a_swap, letter_discrim:b_d_g, "
+        "coda_attention, short_vs_long:a_e, digraph:sh|ch, sight_leech:<word>) ONLY when evidenced in telemetry/audio,\n"
+        "5) word_observations listing words actually heard in attached audio clips or missed in Showtime/trials "
+        "(if zero audio clips are attached and missed_words is empty, return word_observations: []),\n"
+        "6) ready_to_advance (bool) and brief mastery_rationale.\n\n"
         f"TELEMETRY:\n{json.dumps(context_payload, indent=2)}"
     )
 
@@ -328,9 +569,13 @@ def _call_gemini_judge(
                 if audio_bytes and (attached_bytes + len(audio_bytes) <= 14 * 1024 * 1024):
                     attached_bytes += len(audio_bytes)
                     auto_tr = (clip.get("auto_transcript") or "").strip()
-                    auto_tr_block = f"\nreading_check (gemini-4-hydrogen):\n{auto_tr}" if auto_tr else ""
+                    auto_tr_block = f"\nreading_check:\n{auto_tr}" if auto_tr else ""
+                    chunk_idx = int(clip.get("chunk_index") or 0)
+                    seg_start = int(clip.get("segment_start_ms") or 0)
+                    seg_end = int(clip.get("segment_end_ms") or 0)
                     contents.append(
-                        f"Audio clip {clip['id']} (type={clip['context_type']}, duration_ms={clip['duration_ms']}, "
+                        f"Audio clip {clip['id']} (session={clip.get('session_id') or ''}, chunk_index={chunk_idx}, "
+                        f"segment_ms={seg_start}..{seg_end}, type={clip['context_type']}, duration_ms={clip['duration_ms']}, "
                         f"timeline_or_expected:\n{clip['expected_text']}\n"
                         f"adult_verdict='{clip['adult_verdict']}', human_label='{clip['human_label_text']}'{auto_tr_block}):"
                     )
@@ -361,8 +606,69 @@ def _call_gemini_judge(
     return parsed, raw_text
 
 
+def _select_ordered_clips(conn, child_id: str, limit: int = 8) -> list[dict[str, Any]]:
+    """Select recent/unjudged clips and keep multi-chunk session segments ordered by chunk_index ASC."""
+    primary_rows = conn.execute(
+        """
+        SELECT * FROM audio_clips
+        WHERE child_id = ?
+        ORDER BY
+            judged ASC,
+            CASE WHEN context_type IN ('reading_session', 'showtime_session') THEN 0 ELSE 1 END,
+            created_at DESC,
+            chunk_index ASC
+        LIMIT ?
+        """,
+        (child_id, limit),
+    ).fetchall()
+    by_id: dict[str, dict[str, Any]] = {str(r["id"]): dict(r) for r in primary_rows}
+
+    # Expand full multi-chunk sequence for any session_id present in primary_rows
+    sess_ids = list(
+        dict.fromkeys(
+            str(r["session_id"])
+            for r in primary_rows
+            if str(r["session_id"] or "").strip()
+        )
+    )
+    for sid in sess_ids[:2]:
+        if len(by_id) >= limit:
+            break
+        chunk_rows = conn.execute(
+            """
+            SELECT * FROM audio_clips
+            WHERE child_id = ? AND session_id = ?
+            ORDER BY chunk_index ASC, created_at ASC
+            """,
+            (child_id, sid),
+        ).fetchall()
+        for cr in chunk_rows:
+            if len(by_id) >= limit:
+                break
+            by_id.setdefault(str(cr["id"]), dict(cr))
+
+    clips = list(by_id.values())
+    # Keep session chunks ordered chronologically by chunk_index ASC
+    sess_first_ts: dict[str, str] = {}
+    for c in clips:
+        key = str(c.get("session_id") or c["id"])
+        ts = str(c.get("created_at") or "")
+        if key not in sess_first_ts or ts < sess_first_ts[key]:
+            sess_first_ts[key] = ts
+
+    clips.sort(
+        key=lambda c: (
+            int(c.get("judged") or 0),
+            sess_first_ts.get(str(c.get("session_id") or c["id"]), ""),
+            int(c.get("chunk_index") or 0),
+            str(c.get("created_at") or ""),
+        )
+    )
+    return clips[:limit]
+
+
 def run_judgment(child_id: str) -> dict[str, Any]:
-    """Run multimodal pedagogical evaluation for child_id, safely persist judgment, and guard against stale writes."""
+    """Run multimodal pedagogical evaluation for child_id, persist judgment & sync signals/SRS/playlists."""
     with db_session() as conn:
         prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (child_id,)).fetchone()
         if not prof:
@@ -389,7 +695,8 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         trial_rows = conn.execute(
             """
             SELECT id, node_id, skill_id, activity_type, target_word, prompt_text, scaffold_level,
-                   correct, rt_ms, first_tap_ms, hasty_tap, distractor_chosen, confusion_tag, created_at
+                   correct, rt_ms, first_tap_ms, hasty_tap, distractor_chosen, confusion_tag,
+                   COALESCE(mode, 'together') AS mode, created_at
             FROM trials
             WHERE child_id = ?
             ORDER BY id DESC
@@ -416,6 +723,7 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 "hasty_tap": bool(r["hasty_tap"]),
                 "distractor_chosen": r["distractor_chosen"],
                 "confusion_tag": _clean_confusion_tag(r["confusion_tag"]),
+                "mode": r["mode"],
                 "created_at": r["created_at"],
             }
             for r in trial_rows
@@ -423,7 +731,8 @@ def run_judgment(child_id: str) -> dict[str, Any]:
 
         page_rows = conn.execute(
             """
-            SELECT book_id, page_num, page_text, adult_rating, missed_words_json, human_transcript, created_at
+            SELECT book_id, page_num, page_text, adult_rating, missed_words_json, human_transcript,
+                   COALESCE(turn_role, 'child') AS turn_role, COALESCE(skipped, 0) AS skipped, created_at
             FROM showtime_pages
             WHERE child_id = ?
             ORDER BY id DESC
@@ -439,28 +748,19 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 "adult_rating": r["adult_rating"],
                 "missed_words": json.loads(r["missed_words_json"] or "[]"),
                 "human_transcript": r["human_transcript"],
+                "turn_role": r["turn_role"],
+                "skipped": bool(r["skipped"]),
                 "created_at": r["created_at"],
             }
             for r in page_rows
         ]
 
-        clip_rows = conn.execute(
-            """
-            SELECT * FROM audio_clips
-            WHERE child_id = ?
-            ORDER BY
-                judged ASC,
-                CASE WHEN context_type IN ('reading_session', 'showtime_session') THEN 0 ELSE 1 END,
-                created_at DESC
-            LIMIT 5
-            """,
-            (child_id,),
-        ).fetchall()
-        clips_list = [dict(r) for r in clip_rows]
+        clips_list = _select_ordered_clips(conn, child_id, limit=8)
 
     api_key = load_gemini_api_key()
     raw_response = ""
     used_gemini = False
+    has_clips = bool(clips_list)
     if api_key:
         try:
             raw_parsed, raw_response = _call_gemini_judge(
@@ -471,27 +771,31 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 showtime_pages=pages_list,
                 clips=clips_list,
             )
-            normalized = _normalize_judge_output(raw_parsed, skills_by_id)
+            normalized = _normalize_judge_output(raw_parsed, skills_by_id, has_audio_clips=has_clips)
             used_gemini = True
         except Exception as exc:
             logger.warning("Gemini judge call failed; using structured fallback: %s", exc)
             fallback = _build_heuristic_fallback(
                 skills_list, trials_list, pages_list, clips_list, reason="Offline heuristic fallback"
             )
-            normalized = _normalize_judge_output(fallback, skills_by_id)
+            normalized = _normalize_judge_output(fallback, skills_by_id, has_audio_clips=has_clips)
             raw_response = json.dumps({"fallback_error": str(exc)})
     else:
         fallback = _build_heuristic_fallback(
             skills_list, trials_list, pages_list, clips_list, reason="Offline heuristic fallback: no API key"
         )
-        normalized = _normalize_judge_output(fallback, skills_by_id)
+        normalized = _normalize_judge_output(fallback, skills_by_id, has_audio_clips=has_clips)
         raw_response = json.dumps({"fallback_reason": "missing_api_key"})
 
+    observed_skills = _observed_skills_from_output(
+        normalized["phonetic_signals"], normalized["word_observations"], has_audio_clips=has_clips
+    )
     now = utc_now_iso()
+
     with db_session() as conn:
         for sid, adj in normalized["skill_adjustments"].items():
             snap = skills_by_id.get(sid)
-            if not snap or int(snap["total_trials"]) <= 0:
+            if not snap or (int(snap["total_trials"]) <= 0 and sid not in observed_skills):
                 continue
             # Optimistic concurrency guard: do not overwrite if skill was updated since judgment started
             conn.execute(
@@ -519,12 +823,31 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                     (clip["id"], child_id),
                 )
 
+        signals.sync_from_judgment(
+            conn,
+            child_id,
+            normalized["phonetic_signals"],
+            normalized["word_observations"],
+            now_iso=now,
+        )
+
+        # Deterministically compile fresh Solo Play playlists from updated signals ($0 LLM)
+        from backend import solo
+
+        solo.refresh_playlists_for_child(
+            conn,
+            child_id,
+            source_summary=normalized["summary_text"],
+        )
+
+        ready_db_val = None if normalized["ready_to_advance"] is None else (1 if normalized["ready_to_advance"] else 0)
         cur = conn.execute(
             """
             INSERT INTO llm_judgments (
                 child_id, created_at, model_id, summary_text,
-                skill_adjustments_json, recommended_words_json, raw_response
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                skill_adjustments_json, recommended_words_json, raw_response,
+                phonetic_signals_json, word_observations_json, ready_to_advance, mastery_rationale
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 child_id,
@@ -534,6 +857,10 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 json.dumps(normalized["skill_adjustments"]),
                 json.dumps(normalized["recommended_words"]),
                 raw_response,
+                json.dumps(normalized["phonetic_signals"]),
+                json.dumps(normalized["word_observations"]),
+                ready_db_val,
+                normalized["mastery_rationale"],
             ),
         )
         judgment_id = int(cur.lastrowid)
@@ -545,4 +872,8 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         "summary_text": normalized["summary_text"],
         "skill_adjustments": normalized["skill_adjustments"],
         "recommended_words": normalized["recommended_words"],
+        "phonetic_signals": normalized["phonetic_signals"],
+        "word_observations": normalized["word_observations"],
+        "ready_to_advance": normalized["ready_to_advance"],
+        "mastery_rationale": normalized["mastery_rationale"],
     }

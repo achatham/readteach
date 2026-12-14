@@ -1,0 +1,775 @@
+"""Tests for Parent-in-the-Loop effort rewards, mastery gating, Solo Play, signals, and Neon loop."""
+
+from __future__ import annotations
+
+import json
+import struct
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import judge, srs
+from backend.curriculum import WORD_DOORS_BY_NODE, validate_curriculum
+from backend.db import DEFAULT_MEDIA_DIR, db_session, init_db
+from backend.server import _INITIALIZED_DB_PATHS, app
+
+
+@pytest.fixture()
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_path = tmp_path / "readteach_solo.db"
+    clips_dir = tmp_path / "clips"
+    media_dir = tmp_path / "media"
+    dist_dir = tmp_path / "frontend_dist_missing"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    media_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setenv("READTEACH_DB_PATH", str(db_path))
+    monkeypatch.setenv("READTEACH_CLIPS_DIR", str(clips_dir))
+    monkeypatch.setenv("READTEACH_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("READTEACH_FRONTEND_DIST", str(dist_dir))
+    monkeypatch.setenv("READTEACH_DISABLE_REWARD_ART", "1")
+    monkeypatch.setenv("READTEACH_DISABLE_AUTO_TRANSCRIBE", "1")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("READTEACH_GEMINI_ENV_PATH", str(tmp_path / "nonexistent.env"))
+    _INITIALIZED_DB_PATHS.clear()
+
+    init_db(db_path)
+    with TestClient(app) as client:
+        yield {
+            "client": client,
+            "db_path": db_path,
+            "clips_dir": clips_dir,
+            "media_dir": media_dir,
+            "tmp_path": tmp_path,
+        }
+
+
+def _make_wav_bytes() -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(struct.pack("<1600h", *([0] * 1600)))
+    return buf.getvalue()
+
+
+def test_curriculum_u2_l1_bidirectional_doors_and_initial_signals(isolated_env) -> None:
+    report = validate_curriculum()
+    assert report["ok"] is True
+
+    u2_doors = WORD_DOORS_BY_NODE["u2_l1"]
+    assert u2_doors[0].target == "cape"
+    assert u2_doors[1].target == "tape"
+    targets = [d.target for d in u2_doors]
+    assert "cap" in targets and "tap" in targets
+
+    # Iris seeded with empirical initial signals & idempotent re-init
+    db_path: Path = isolated_env["db_path"]
+    with db_session(db_path) as conn:
+        cnt1 = int(
+            conn.execute(
+                "SELECT COUNT(*) AS cnt FROM learner_signals WHERE child_id = 'iris'"
+            ).fetchone()["cnt"]
+        )
+        assert cnt1 >= 7
+        keys = {
+            r["signal_key"]
+            for r in conn.execute(
+                "SELECT signal_key FROM learner_signals WHERE child_id = 'iris'"
+            ).fetchall()
+        }
+        assert {"letter_discrim:b_d_g", "short_vowel:i_a_swap", "short_vs_long:a_e"}.issubset(keys)
+
+    init_db(db_path)
+    with db_session(db_path) as conn:
+        cnt2 = int(
+            conn.execute(
+                "SELECT COUNT(*) AS cnt FROM learner_signals WHERE child_id = 'iris'"
+            ).fetchone()["cnt"]
+        )
+        assert cnt1 == cnt2
+
+
+def test_effort_reward_never_advances_saves_bookmark_and_unlocks_showtime_book(isolated_env) -> None:
+    client: TestClient = isolated_env["client"]
+    db_path: Path = isolated_env["db_path"]
+
+    # Pre-seed 1 ready buffered reward image for iris
+    with db_session(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO srs_rewards (
+                id, child_id, session_id, prompt, caption, words_json, image_url, status, created_at
+            ) VALUES ('buf_early_1', 'iris', '', 'p', 'Rainbow Castle Surprise', '[]',
+                      '/api/media/art/books/book_u1_p5.png', 'ready', '2026-12-13T00:00:00+00:00')
+            """
+        )
+
+    st1 = client.post("/api/profiles/iris/lessons/u1_l1/start").json()
+    assert st1["has_bookmark"] is False
+    assert st1["resume_index"] == 0
+    assert st1["items_total"] == len(st1["items"])
+
+    # Log 1 trial then finish early with effort_reward at item 4
+    client.post(
+        "/api/profiles/iris/trials",
+        json={
+            "session_id": st1["session_id"],
+            "node_id": "u1_l1",
+            "skill_id": "sh",
+            "activity_type": "switch_it",
+            "target_word": "fish",
+            "prompt_text": "fish",
+            "scaffold_level": 3,
+            "response_json": {"attempts": 1},
+            "correct": True,
+            "rt_ms": 2500,
+            "first_tap_ms": 1500,
+        },
+    )
+
+    comp = client.post(
+        "/api/profiles/iris/lessons/u1_l1/complete",
+        json={
+            "session_id": st1["session_id"],
+            "completion_mode": "effort_reward",
+            "resume_index": 4,
+            "items_completed": 4,
+            "items_total": st1["items_total"],
+            "parent_note": "Tired after item 4",
+        },
+    ).json()
+
+    assert comp["advanced"] is False
+    assert comp["mastered"] is False
+    assert comp["effort_reward"] is True
+    assert comp["stars_earned"] == 0
+    assert comp["total_stars"] == 0
+    assert comp["solo_stars_earned"] == 1
+    assert comp["total_solo_stars"] == 1
+    assert comp["next_node_id"] is None
+    assert comp["resume_index"] == 4
+    assert comp["judge_queued"] is True
+    assert comp["reward"]["reward_type"] == "effort_celebration"
+    assert comp["reward"]["scratch_reward"]["reward_id"] == "buf_early_1"
+    assert comp["reward"]["scratch_reward"]["status"] == "ready"
+
+    # Map still has u1_l1 unlocked (not completed) and u1_l2 locked, with resume_index=4 & solo_stars=1
+    mp = client.get("/api/profiles/iris/map").json()
+    assert mp["solo_stars"] == 1
+    assert mp["profile"]["solo_stars"] == 1
+    assert mp["total_stars"] == 0
+    nodes_by_id = {n["node_id"]: n for n in mp["nodes"]}
+    assert nodes_by_id["u1_l1"]["status"] == "unlocked"
+    assert nodes_by_id["u1_l1"]["resume_index"] == 4
+    assert nodes_by_id["u1_l2"]["status"] == "locked"
+
+    # Resuming u1_l1 with resume=True returns resume_index=4, has_bookmark=True, and reuses exact items!
+    st_resume = client.post("/api/profiles/iris/lessons/u1_l1/start", json={"resume": True}).json()
+    assert st_resume["has_bookmark"] is True
+    assert st_resume["resume_index"] == 4
+    assert [it["target_word"] for it in st_resume["items"]] == [it["target_word"] for it in st1["items"]]
+
+    # Starting with resume=False clears bookmark
+    st_fresh = client.post("/api/profiles/iris/lessons/u1_l1/start", json={"resume": False}).json()
+    assert st_fresh["has_bookmark"] is False
+    assert st_fresh["resume_index"] == 0
+
+    # Unlock Showtime u1_show on sandbox and test early Showtime >= 2 pages unlocks Bookshelf book_u1 without advancing u2_l1
+    client.post("/api/profiles/sandbox/lab/skills/sh", json={"unlock_node_id": "u1_show"})
+    sh_st = client.post("/api/profiles/sandbox/lessons/u1_show/start").json()
+    assert sh_st["items_total"] == 5
+
+    for p_idx in range(2):
+        pg = sh_st["book"]["pages"][p_idx]
+        resp = client.post(
+            "/api/profiles/sandbox/showtime/book_u1/page",
+            json={
+                "session_id": sh_st["session_id"],
+                "page_num": pg["page_num"],
+                "page_text": pg["text"],
+                "adult_rating": "got_it",
+                "missed_words": [],
+                "turn_role": "shared" if p_idx == 1 else "child",
+                "skipped": False,
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["turn_role"] == ("shared" if p_idx == 1 else "child")
+
+    sh_early = client.post(
+        "/api/profiles/sandbox/lessons/u1_show/complete",
+        json={
+            "session_id": sh_st["session_id"],
+            "completion_mode": "effort_reward",
+            "resume_index": 2,
+            "items_completed": 2,
+            "items_total": 5,
+        },
+    ).json()
+    assert sh_early["advanced"] is False
+    assert sh_early["next_node_id"] is None
+
+    sb_map = client.get("/api/profiles/sandbox/map").json()
+    sb_nodes = {n["node_id"]: n for n in sb_map["nodes"]}
+    sb_books = {b["book_id"]: b for b in sb_map["books"]}
+    assert sb_nodes["u1_show"]["status"] == "unlocked"
+    assert sb_nodes["u2_l1"]["status"] == "locked"
+    assert sb_books["book_u1"]["unlocked"] is True
+
+
+def test_mastery_gating_for_solo_lessons_showtime_and_srs_effort(isolated_env) -> None:
+    client: TestClient = isolated_env["client"]
+
+    # 1. Solo lesson low accuracy (2/4 = 50% < 75%) does NOT advance in completion_mode='auto'
+    st = client.post("/api/profiles/iris/lessons/u1_l1/start").json()
+    words = ["fish", "wish", "dish", "dash"]
+    for idx, w in enumerate(words):
+        client.post(
+            "/api/profiles/iris/trials",
+            json={
+                "session_id": st["session_id"],
+                "node_id": "u1_l1",
+                "skill_id": "sh",
+                "activity_type": "word_doors",
+                "target_word": w,
+                "prompt_text": w,
+                "scaffold_level": 3,
+                "response_json": {"item_id": f"item_{idx + 1}", "attempts": 1},
+                "correct": idx < 2,
+                "rt_ms": 2200,
+                "first_tap_ms": 1800,
+                "distractor_chosen": None if idx < 2 else "sip",
+            },
+        )
+
+    fail_comp = client.post(
+        "/api/profiles/iris/lessons/u1_l1/complete",
+        json={"session_id": st["session_id"], "completion_mode": "auto"},
+    ).json()
+    assert fail_comp["mastered"] is False
+    assert fail_comp["advanced"] is False
+    assert fail_comp["effort_reward"] is True
+    assert fail_comp["next_node_id"] is None
+    assert fail_comp["resume_index"] == 0
+    assert fail_comp["solo_stars_earned"] == 1
+
+    # 2. High accuracy (>=75% first-try: 4/4) in new session DOES master & advance
+    st2 = client.post("/api/profiles/iris/lessons/u1_l1/start").json()
+    for idx, w in enumerate(["fish", "wish", "dish", "ship"]):
+        client.post(
+            "/api/profiles/iris/trials",
+            json={
+                "session_id": st2["session_id"],
+                "node_id": "u1_l1",
+                "skill_id": "sh",
+                "activity_type": "switch_it",
+                "target_word": w,
+                "prompt_text": w,
+                "scaffold_level": 3,
+                "response_json": {"item_id": f"item_{idx + 1}", "attempts": 1},
+                "correct": True,
+                "rt_ms": 2400,
+                "first_tap_ms": 1700,
+            },
+        )
+    pass_comp = client.post(
+        "/api/profiles/iris/lessons/u1_l1/complete",
+        json={
+            "session_id": st2["session_id"],
+            "completion_mode": "auto",
+            "items_completed": 4,
+            "items_total": 4,
+        },
+    ).json()
+    assert pass_comp["mastered"] is True
+    assert pass_comp["advanced"] is True
+    assert pass_comp["effort_reward"] is False
+    assert pass_comp["stars_earned"] == 1
+    assert pass_comp["next_node_id"] == "u1_l2"
+
+    # 3. Showtime mastery requires all 5 non-skipped pages, <=1 tricky, >=60% got_it
+    client.post("/api/profiles/iris/lab/skills/sh", json={"unlock_node_id": "u1_show"})
+    sh1 = client.post("/api/profiles/iris/lessons/u1_show/start").json()
+    # Log only 4 pages + 1 skipped -> NOT mastered
+    for idx, pg in enumerate(sh1["book"]["pages"]):
+        client.post(
+            "/api/profiles/iris/showtime/book_u1/page",
+            json={
+                "session_id": sh1["session_id"],
+                "page_num": pg["page_num"],
+                "page_text": pg["text"],
+                "adult_rating": "got_it",
+                "missed_words": [],
+                "skipped": idx == 4,
+            },
+        )
+    sh_incomplete = client.post(
+        "/api/profiles/iris/lessons/u1_show/complete",
+        json={"session_id": sh1["session_id"], "completion_mode": "auto"},
+    ).json()
+    assert sh_incomplete["mastered"] is False
+    assert sh_incomplete["next_node_id"] is None
+
+    # Log page 5 cleanly in resumed session -> cumulative 5 distinct non-skipped pages -> mastered!
+    sh2 = client.post("/api/profiles/iris/lessons/u1_show/start").json()
+    p5 = sh2["book"]["pages"][4]
+    client.post(
+        "/api/profiles/iris/showtime/book_u1/page",
+        json={
+            "session_id": sh2["session_id"],
+            "page_num": 5,
+            "page_text": p5["text"],
+            "adult_rating": "got_it",
+            "missed_words": [],
+            "skipped": False,
+        },
+    )
+    sh_pass = client.post(
+        "/api/profiles/iris/lessons/u1_show/complete",
+        json={"session_id": sh2["session_id"], "completion_mode": "auto"},
+    ).json()
+    assert sh_pass["mastered"] is True
+    assert sh_pass["advanced"] is True
+    assert sh_pass["next_node_id"] == "u2_l1"
+    assert sh_pass["reward"]["reward_type"] == "book_trophy"
+
+    # 4. SRS effort_reward awards solo_star (not main stars) + logs srs_sessions
+    deck = client.get("/api/profiles/iris/srs/deck").json()
+    stars_before = client.get("/api/profiles/iris/map").json()["total_stars"]
+    solo_before = client.get("/api/profiles/iris/map").json()["solo_stars"]
+    srs_comp = client.post(
+        "/api/profiles/iris/srs/complete",
+        json={
+            "plan_id": deck["plan_id"],
+            "session_id": deck["session_id"],
+            "completion_mode": "effort_reward",
+            "cards_completed": 3,
+        },
+    ).json()
+    assert srs_comp["stars_earned"] == 0
+    assert srs_comp["total_stars"] == stars_before
+    assert srs_comp["solo_stars_earned"] == 1
+    assert srs_comp["total_solo_stars"] == solo_before + 1
+    assert srs_comp["effort_reward"] is True
+    assert srs_comp["scratch_reward"]["status"] == "ready"
+
+
+def test_solo_trial_isolation_and_hasty_tap_credit_blocking(isolated_env) -> None:
+    client: TestClient = isolated_env["client"]
+    db_path: Path = isolated_env["db_path"]
+
+    before_skills = {s["skill_id"]: s for s in client.get("/api/profiles/iris/map").json()["skills"]}
+
+    # 3 hasty solo trials (<1200ms) even with correct=True must NOT grant positive readiness credit
+    for idx in range(3):
+        res = client.post(
+            "/api/profiles/iris/trials",
+            json={
+                "session_id": "solo_sess_hasty",
+                "node_id": "solo_vowel_pop",
+                "skill_id": "cvc_bd",
+                "activity_type": "vowel_slot",
+                "target_word": "big",
+                "prompt_text": "big",
+                "scaffold_level": 2,
+                "response_json": {"chosen": "big"},
+                "correct": True,
+                "rt_ms": 500,
+                "first_tap_ms": 450,
+                "mode": "solo",
+                "solo_game_type": "vowel_pop",
+                "signal_key": "short_vowel:i_a_swap",
+            },
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["hasty_tap"] is True
+        assert data["signal_state"]["solo_non_hasty_attempts"] == 0
+        assert data["signal_state"]["readiness_state"] == "needs_practice"
+
+    # skill_state must be completely untouched!
+    after_hasty_skills = {s["skill_id"]: s for s in client.get("/api/profiles/iris/map").json()["skills"]}
+    assert after_hasty_skills == before_skills
+
+    # 6 non-hasty correct solo trials promote readiness_state -> 'ready_for_retest'
+    for idx in range(6):
+        res = client.post(
+            "/api/profiles/iris/trials",
+            json={
+                "session_id": "solo_sess_good",
+                "node_id": "solo_vowel_pop",
+                "skill_id": "sight",  # non-skill_state id allowed in solo mode
+                "activity_type": "word_choice",
+                "target_word": "blue",
+                "prompt_text": "blue",
+                "scaffold_level": 0,
+                "response_json": {"chosen": "blue"},
+                "correct": True,
+                "rt_ms": 2600,
+                "first_tap_ms": 1800,
+                "mode": "solo",
+                "solo_game_type": "sight_pop",
+                "signal_key": "sight_leech:blue",
+            },
+        )
+        assert res.status_code == 200
+        sig_state = res.json()["signal_state"]
+
+    assert sig_state["solo_non_hasty_attempts"] == 6
+    assert sig_state["solo_non_hasty_correct"] == 6
+    assert sig_state["readiness_state"] == "ready_for_retest"
+
+    with db_session(db_path) as conn:
+        fades_cnt = int(conn.execute("SELECT COUNT(*) AS cnt FROM session_scaffold_fades").fetchone()["cnt"])
+        assert fades_cnt == 0
+    assert {s["skill_id"]: s for s in client.get("/api/profiles/iris/map").json()["skills"]} == before_skills
+
+
+def test_all_three_solo_games_confidence_sandwich_and_zero_missing_mp3s(
+    isolated_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client: TestClient = isolated_env["client"]
+    # Point READTEACH_MEDIA_DIR at real data/media so EVERY emitted word/phoneme/prompt MP3 is verified on disk!
+    monkeypatch.setenv("READTEACH_MEDIA_DIR", str(DEFAULT_MEDIA_DIR))
+    words_dir = DEFAULT_MEDIA_DIR / "audio" / "words"
+    phonemes_dir = DEFAULT_MEDIA_DIR / "audio" / "phonemes"
+    prompts_dir = DEFAULT_MEDIA_DIR / "audio" / "prompts"
+
+    hub = client.get("/api/profiles/iris/solo/hub").json()
+    assert hub["child_id"] == "iris"
+    assert len(hub["games"]) == 3
+    assert [g["game_type"] for g in hub["games"]] == ["vowel_pop", "sight_pop", "sound_builders"]
+    for g in hub["games"]:
+        assert g["item_count"] == 5
+        rel_prompt = g["prompt_audio_url"].removeprefix("/api/media/audio/").split("?")[0]
+        assert (DEFAULT_MEDIA_DIR / "audio" / rel_prompt).is_file(), f"Missing prompt audio: {rel_prompt}"
+
+    for game_type in ("vowel_pop", "sight_pop", "sound_builders"):
+        start = client.post(
+            "/api/profiles/iris/solo/sessions/start",
+            json={"game_type": game_type},
+        ).json()
+        assert start["game_type"] == game_type
+        assert start["audio_lock_ms"] == 850
+        assert start["anti_mash_threshold_ms"] == 1200
+        items = start["items"]
+        assert len(items) == 5
+        assert [it["role"] for it in items] == ["warmup", "target", "target", "target", "finale"]
+
+        if game_type == "vowel_pop":
+            kinds = {it["kind"] for it in items}
+            assert kinds == {"vowel_slot", "word_choice"}
+        elif game_type == "sight_pop":
+            assert all(it["kind"] == "word_choice" and it["variant"] == "sight_treasure" for it in items)
+            for it in items:
+                cwords = {c["word"].lower() for c in it["choices"]}
+                assert not {"me", "my"}.issubset(cwords)
+                assert not {"to", "two"}.issubset(cwords)
+        elif game_type == "sound_builders":
+            assert [it["kind"] for it in items] == [
+                "switch_it", "switch_it", "switch_it", "word_choice", "word_choice"
+            ]
+            assert items[3]["variant"] == "bdg_doors"
+            assert items[4]["variant"] == "bdg_doors"
+
+        # Verify ZERO missing MP3s across every emitted item
+        for it in items:
+            t_word = it["target_word"].lower()
+            assert (words_dir / f"{t_word}.mp3").is_file(), f"Missing target word MP3: {t_word}.mp3"
+            if it["kind"] == "vowel_slot":
+                for opt in it["options"]:
+                    fw = opt["formed_word"].lower()
+                    assert (words_dir / f"{fw}.mp3").is_file(), f"Missing formed word MP3: {fw}.mp3"
+                    ph = opt["phoneme_audio_url"].split("/")[-1].split("?")[0]
+                    assert (phonemes_dir / ph).is_file(), f"Missing phoneme MP3: {ph}"
+            elif it["kind"] == "word_choice":
+                for ch in it["choices"]:
+                    cw = ch["word"].lower()
+                    assert (words_dir / f"{cw}.mp3").is_file(), f"Missing choice word MP3: {cw}.mp3"
+            elif it["kind"] == "switch_it":
+                for tile in it["tile_bank"]:
+                    if tile["audio_url"]:
+                        ph = tile["audio_url"].split("/")[-1].split("?")[0]
+                        assert (phonemes_dir / ph).is_file(), f"Missing tile phoneme MP3: {ph}"
+
+        # Complete solo session -> solo_stars increments, main stars unchanged
+        comp = client.post(
+            f"/api/profiles/iris/solo/sessions/{start['session_id']}/complete",
+            json={"items_completed": 5, "correct_count": 4, "hasty_count": 0, "abandoned": False},
+        ).json()
+        assert comp["ok"] is True
+        assert comp["solo_stars_earned"] == 1
+        assert comp["scratch_reward"]["status"] == "ready"
+        assert comp["focus_updated"] is True
+
+    # Abandoned session awards 0 solo_stars
+    ab_start = client.post("/api/profiles/iris/solo/sessions/start", json={"game_type": "vowel_pop"}).json()
+    ab_comp = client.post(
+        f"/api/profiles/iris/solo/sessions/{ab_start['session_id']}/complete",
+        json={"items_completed": 1, "correct_count": 1, "hasty_count": 0, "abandoned": True},
+    ).json()
+    assert ab_comp["solo_stars_earned"] == 0
+    assert ab_comp["scratch_reward"] is None
+
+
+def test_multi_chunk_audio_dedup_and_ui_events_idempotency(isolated_env) -> None:
+    client: TestClient = isolated_env["client"]
+    clips_dir: Path = isolated_env["clips_dir"]
+    wav_bytes = _make_wav_bytes()
+
+    c0 = client.post(
+        "/api/profiles/iris/audio/clips",
+        data={
+            "session_id": "sess-chunk-1",
+            "node_id": "u2_l1",
+            "context_type": "reading_session",
+            "expected_text": "[0:00] cap",
+            "duration_ms": "1200",
+            "chunk_index": "0",
+            "is_final": "0",
+            "segment_start_ms": "0",
+            "segment_end_ms": "1200",
+            "mode": "together",
+            "client_clip_key": "sess-chunk-1:0",
+        },
+        files={"file": ("c0.wav", wav_bytes, "audio/wav")},
+    )
+    assert c0.status_code == 200
+    c0_id = c0.json()["clip_id"]
+
+    # Retry upload with identical client_clip_key -> deduplicates without writing a 2nd file
+    c0_dup = client.post(
+        "/api/profiles/iris/audio/clips",
+        data={
+            "session_id": "sess-chunk-1",
+            "node_id": "u2_l1",
+            "context_type": "reading_session",
+            "expected_text": "[0:00] cap",
+            "duration_ms": "1200",
+            "chunk_index": "0",
+            "is_final": "0",
+            "segment_start_ms": "0",
+            "segment_end_ms": "1200",
+            "mode": "together",
+            "client_clip_key": "sess-chunk-1:0",
+        },
+        files={"file": ("c0.wav", wav_bytes, "audio/wav")},
+    )
+    assert c0_dup.status_code == 200
+    assert c0_dup.json()["clip_id"] == c0_id
+    assert c0_dup.json().get("deduplicated") is True
+    assert len(list((clips_dir / "iris").glob("*"))) == 1
+
+    # Batch ui_events ingestion + idempotency
+    events_batch = [
+        {
+            "session_id": "sess-chunk-1",
+            "mode": "together",
+            "node_id": "u2_l1",
+            "screen": "lesson",
+            "event_type": "phoneme_tap",
+            "target_id": "a",
+            "client_seq": 1,
+            "client_ts_ms": 1000,
+            "payload": {"word": "cap"},
+        },
+        {
+            "session_id": "sess-chunk-1",
+            "mode": "together",
+            "node_id": "u2_l1",
+            "screen": "lesson",
+            "event_type": "slider_complete",
+            "target_id": "cap",
+            "client_seq": 2,
+            "client_ts_ms": 2500,
+            "duration_ms": 900,
+            "payload": {},
+        },
+    ]
+    ev1 = client.post("/api/profiles/iris/events", json={"events": events_batch}).json()
+    assert ev1 == {"ok": True, "inserted": 2}
+
+    # Resend same 2 events + 1 new event -> only 1 inserted
+    ev2 = client.post(
+        "/api/profiles/iris/events",
+        json={
+            "events": [
+                *events_batch,
+                {
+                    "session_id": "sess-chunk-1",
+                    "mode": "together",
+                    "node_id": "u2_l1",
+                    "screen": "lesson",
+                    "event_type": "parent_action",
+                    "target_id": "finish_celebrate",
+                    "client_seq": 3,
+                    "client_ts_ms": 5000,
+                    "payload": {},
+                },
+            ]
+        },
+    ).json()
+    assert ev2 == {"ok": True, "inserted": 1}
+
+    ov = client.get("/api/profiles/iris/lab/overview").json()
+    assert ov["ui_events_count"] == 3
+
+
+def test_judge_breaks_cvc_bd_deadlock_syncs_srs_and_compiles_playlists(
+    isolated_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client: TestClient = isolated_env["client"]
+    db_path: Path = isolated_env["db_path"]
+    wav_bytes = _make_wav_bytes()
+
+    # Upload 2 rolling chunks for the same session out of order (chunk 1 then chunk 0) to verify chunk_index ASC ordering
+    client.post(
+        "/api/profiles/iris/audio/clips",
+        data={
+            "session_id": "sess-judge-1",
+            "node_id": "u1_show",
+            "context_type": "showtime_session",
+            "expected_text": "[04:00] Page 2: Gus has a big wish.",
+            "duration_ms": "15000",
+            "chunk_index": "1",
+            "is_final": "1",
+            "segment_start_ms": "240000",
+            "segment_end_ms": "255000",
+            "client_clip_key": "sess-judge-1:1",
+        },
+        files={"file": ("c1.wav", wav_bytes, "audio/wav")},
+    )
+    client.post(
+        "/api/profiles/iris/audio/clips",
+        data={
+            "session_id": "sess-judge-1",
+            "node_id": "u1_show",
+            "context_type": "showtime_session",
+            "expected_text": "[00:00] Page 1: Pip and Gus hop on a big red ship.",
+            "duration_ms": "240000",
+            "chunk_index": "0",
+            "is_final": "0",
+            "segment_start_ms": "0",
+            "segment_end_ms": "240000",
+            "client_clip_key": "sess-judge-1:0",
+        },
+        files={"file": ("c0.wav", wav_bytes, "audio/wav")},
+    )
+
+    with db_session(db_path) as conn:
+        blue_before = int(
+            conn.execute(
+                "SELECT lapse_count FROM srs_cards WHERE child_id = 'iris' AND card_id = 'card_blue'"
+            ).fetchone()["lapse_count"]
+        )
+        cvc_before = conn.execute(
+            "SELECT total_trials, scaffold_level, extra_rep_weight FROM skill_state WHERE child_id = 'iris' AND skill_id = 'cvc_bd'"
+        ).fetchone()
+        assert int(cvc_before["total_trials"]) == 0
+        assert int(cvc_before["scaffold_level"]) == 0
+
+    captured_calls: list[dict] = []
+
+    class FakeModels:
+        def generate_content(self, *, model, contents, config):
+            captured_calls.append({"model": model, "contents": contents})
+            return SimpleNamespace(
+                text=json.dumps({
+                    "summary_text": "Iris decoded sh words well but confused b/d on big and said /eI/ in has.",
+                    "skill_adjustments": {
+                        "cvc_bd": {
+                            "extra_rep_weight": 1.45,
+                            "recommended_scaffold": 1,
+                            "note": "Observed b/d/g onset confusion on big and short-a errors.",
+                        }
+                    },
+                    "recommended_words": ["big", "dig", "has"],
+                    "phonetic_signals": [
+                        {
+                            "signal_key": "letter_discrim:b_d_g",
+                            "category": "letter_discrim",
+                            "severity": 0.88,
+                            "error_pattern": "Said dig/gig for big",
+                            "evidence_words": ["big"],
+                            "contrast_pairs": [["big", "dig"]],
+                        }
+                    ],
+                    "word_observations": [
+                        {
+                            "word": "big",
+                            "skill_id": "cvc_bd",
+                            "outcome": "substituted",
+                            "child_said": "dig",
+                            "note": "b/d reversal under connected text load",
+                        },
+                        {
+                            "word": "blue",
+                            "skill_id": "",
+                            "outcome": "missed",
+                            "child_said": "",
+                            "note": "Hesitated on sight word blue",
+                        },
+                    ],
+                    "ready_to_advance": False,
+                    "mastery_rationale": "Reinforce short a and b/d/g before advancing.",
+                })
+            )
+
+    class FakeClient:
+        def __init__(self, api_key: str):
+            self.models = FakeModels()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key")
+    monkeypatch.setattr(judge.genai, "Client", FakeClient)
+
+    j_res = client.post("/api/profiles/iris/lab/judge")
+    assert j_res.status_code == 200
+    j_data = j_res.json()
+
+    # 1. cvc_bd deadlock broken even though total_trials == 0!
+    assert "cvc_bd" in j_data["skill_adjustments"]
+    assert j_data["skill_adjustments"]["cvc_bd"]["extra_rep_weight"] == 1.45
+    assert j_data["skill_adjustments"]["cvc_bd"]["recommended_scaffold"] == 1
+    assert j_data["ready_to_advance"] is False
+    assert "short a" in j_data["mastery_rationale"].lower()
+
+    # 2. Multi-chunk clips ordered chunk_index 0 then chunk_index 1 in prompt
+    prompt_str = captured_calls[0]["contents"][0]
+    assert prompt_str.find('"chunk_index": 0') < prompt_str.find('"chunk_index": 1')
+
+    # 3. sync_from_judgment logged neon_audio_eval reviews WITHOUT inflating srs_cards.lapse_count!
+    with db_session(db_path) as conn:
+        blue_after = int(
+            conn.execute(
+                "SELECT lapse_count FROM srs_cards WHERE child_id = 'iris' AND card_id = 'card_blue'"
+            ).fetchone()["lapse_count"]
+        )
+        assert blue_after == blue_before
+
+        neon_revs = conn.execute(
+            "SELECT word, rating, source, mode FROM srs_reviews WHERE child_id = 'iris' AND mode = 'neon_audio_eval'"
+        ).fetchall()
+        assert {r["word"] for r in neon_revs} >= {"big", "blue"}
+
+        # 4. solo_playlists compiled deterministically for all 3 games
+        pl_games = {
+            r["game_type"]
+            for r in conn.execute(
+                "SELECT game_type FROM solo_playlists WHERE child_id = 'iris' AND status = 'ready'"
+            ).fetchall()
+        }
+        assert pl_games == {"vowel_pop", "sight_pop", "sound_builders"}
+
+    # 5. lab/overview exposes learner_signals, solo_stars, ui_events_count, ready_to_advance, mastery_rationale
+    ov = client.get("/api/profiles/iris/lab/overview").json()
+    assert len(ov["learner_signals"]) >= 1
+    assert ov["solo_stars"] == 0
+    assert ov["judgments"][0]["ready_to_advance"] is False
+    assert ov["judgments"][0]["mastery_rationale"] == "Reinforce short a and b/d/g before advancing."

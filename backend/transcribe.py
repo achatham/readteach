@@ -196,10 +196,18 @@ def transcribe_clip(clip_id: str, child_id: str) -> dict[str, Any]:
         ).fetchone()
         if not row:
             raise KeyError(f"Audio clip '{clip_id}' not found for '{child_id}'")
-        file_path = _resolve_clip_path(child_id, str(row["file_path"]))
-        mime_type = str(row["mime_type"] or "audio/webm")
-        expected_text = str(row["expected_text"] or "")
-        context_type = str(row["context_type"] or "reading_session")
+        row_dict = dict(row)
+        file_path = _resolve_clip_path(child_id, str(row_dict["file_path"]))
+        mime_type = str(row_dict.get("mime_type") or "audio/webm")
+        expected_text = str(row_dict.get("expected_text") or "")
+        context_type = str(row_dict.get("context_type") or "reading_session")
+        chunk_index = int(row_dict.get("chunk_index") or 0)
+        seg_start = int(row_dict.get("segment_start_ms") or 0)
+        seg_end = int(row_dict.get("segment_end_ms") or 0)
+
+    if chunk_index > 0 or seg_end > 0:
+        header = f"[Segment chunk #{chunk_index + 1}, {seg_start}ms..{seg_end}ms]"
+        expected_text = f"{header}\n{expected_text}" if expected_text else header
 
     try:
         result = verify_reading_clip_file(

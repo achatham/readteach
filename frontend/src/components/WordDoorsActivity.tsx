@@ -4,6 +4,7 @@ import { recordTrial } from "../api";
 import { player } from "../audio/player";
 import { recorder } from "../audio/recorder";
 import { soundFx } from "../audio/soundFx";
+import { telemetry } from "../telemetry/events";
 import type { Profile, TrialResponse, WordDoorChoice, WordDoorsItem } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
 import { PhonicsWord } from "./PhonicsWord";
@@ -127,6 +128,16 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
       soundFx.playSuccessChime();
       void player.playUrl(item.target_audio_url);
       recorder.markEvent(`Word Door solved: ${item.target_word}`);
+      telemetry.track(childId, {
+        session_id: sessionId,
+        mode: "together",
+        node_id: nodeId,
+        screen: "word_doors",
+        event_type: "word_doors_solve",
+        target_id: item.target_word,
+        duration_ms: nowMs,
+        payload: { attempts: attemptNum, assisted },
+      });
 
       const trialPromise = (async () => {
         const res = await recordTrial(childId, {
@@ -147,6 +158,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
           first_tap_ms: nowMs,
           distractor_chosen: null,
           audio_clip_id: null,
+          mode: "together",
         }).catch(() => null);
 
         if (res?.queue_retry) hadRetryRef.current = true;
@@ -164,6 +176,16 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
       setWobbleWord(choice.word);
       setWrongWords((prev) => new Set(prev).add(choice.word));
       recorder.markEvent(`Word Door miss (${item.target_word}): tapped ${choice.word}`);
+      telemetry.track(childId, {
+        session_id: sessionId,
+        mode: "together",
+        node_id: nodeId,
+        screen: "word_doors",
+        event_type: "word_doors_miss",
+        target_id: choice.word,
+        duration_ms: nowMs,
+        payload: { target_word: item.target_word, confusion_tag: choice.confusion_tag, attempts: attemptNum },
+      });
 
       const trialPromise = (async () => {
         const res = await recordTrial(childId, {
@@ -185,6 +207,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
           first_tap_ms: nowMs,
           distractor_chosen: choice.word,
           audio_clip_id: null,
+          mode: "together",
         }).catch(() => null);
 
         if (res?.queue_retry) hadRetryRef.current = true;
@@ -244,6 +267,14 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
             onClick={() => {
               soundFx.playTileTap();
               void player.playUrl(item.target_audio_url);
+              telemetry.track(childId, {
+                session_id: sessionId,
+                mode: "together",
+                node_id: nodeId,
+                screen: "word_doors",
+                event_type: "hear_word_tap",
+                target_id: item.target_word,
+              });
             }}
             aria-label="Hear target word"
             className="tactile-btn kid-target flex h-18 items-center gap-3 rounded-full border-4 border-white bg-gradient-to-r from-pink-500 to-amber-400 px-7 text-xl font-bold text-white shadow-xl"

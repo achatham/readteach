@@ -358,20 +358,21 @@ def test_progression_no_duplicate_replay_rewards_and_book_scaffolds(api_env) -> 
     assert p1_toks["ship"] == 1
     assert p1_toks["a"] == 0
 
-    # Log Showtime page rating
-    pg_res = client.post(
-        "/api/profiles/iris/showtime/book_u1/page",
-        json={
-            "session_id": show_start["session_id"],
-            "page_num": 1,
-            "page_text": show_start["book"]["pages"][0]["text"],
-            "adult_rating": "got_it",
-            "missed_words": [],
-            "audio_clip_id": None,
-            "human_transcript": "Pip and Gus hop on a big red ship. Rush!",
-        },
-    )
-    assert pg_res.status_code == 200
+    # Log all 5 Showtime pages as 'got_it' to meet mastery requirement
+    for pg_info in show_start["book"]["pages"]:
+        pg_res = client.post(
+            "/api/profiles/iris/showtime/book_u1/page",
+            json={
+                "session_id": show_start["session_id"],
+                "page_num": pg_info["page_num"],
+                "page_text": pg_info["text"],
+                "adult_rating": "got_it",
+                "missed_words": [],
+                "audio_clip_id": None,
+                "human_transcript": pg_info["text"],
+            },
+        )
+        assert pg_res.status_code == 200
 
     show_comp = client.post(
         "/api/profiles/iris/lessons/u1_show/complete",

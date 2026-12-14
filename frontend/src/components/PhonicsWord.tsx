@@ -1,6 +1,15 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { player } from "../audio/player";
+import { telemetry } from "../telemetry/events";
 import type { PhonicsWordData, WordSegment } from "../types";
+
+export interface PhonicsTelemetryContext {
+  childId: string;
+  sessionId: string;
+  mode: string;
+  nodeId?: string;
+  screen?: string;
+}
 
 export interface PhonicsWordProps {
   wordData: PhonicsWordData;
@@ -12,7 +21,8 @@ export interface PhonicsWordProps {
   disableWordTap?: boolean;
   highlightChangedIndex?: boolean;
   onWordTap?: (word: PhonicsWordData) => void;
-  onPhonemeTap?: (segment: WordSegment) => void;
+  onPhonemeTap?: (segment: WordSegment, word: PhonicsWordData) => void;
+  telemetryContext?: PhonicsTelemetryContext;
   className?: string;
 }
 
@@ -223,6 +233,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
   disableWordTap = false,
   onWordTap,
   onPhonemeTap,
+  telemetryContext,
   className = "",
 }) => {
   const [timedHint, setTimedHint] = useState(false);
@@ -321,6 +332,20 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
     if (normalizedWord.audio_url) {
       void player.playUrl(normalizedWord.audio_url);
     }
+    if (telemetryContext) {
+      telemetry.track(telemetryContext.childId, {
+        session_id: telemetryContext.sessionId,
+        mode: telemetryContext.mode,
+        node_id: telemetryContext.nodeId,
+        screen: telemetryContext.screen,
+        event_type: "word_tap",
+        target_id: normalizedWord.word,
+        payload: {
+          is_sight_word: Boolean(normalizedWord.is_sight_word),
+          scaffold_level: effectiveScaffold,
+        },
+      });
+    }
     onWordTap?.(normalizedWord);
   };
 
@@ -338,7 +363,22 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
     if (seg.audio_url) {
       void player.playUrl(seg.audio_url);
     }
-    onPhonemeTap?.(seg);
+    if (telemetryContext) {
+      telemetry.track(telemetryContext.childId, {
+        session_id: telemetryContext.sessionId,
+        mode: telemetryContext.mode,
+        node_id: telemetryContext.nodeId,
+        screen: telemetryContext.screen,
+        event_type: "phoneme_tap",
+        target_id: seg.grapheme_id,
+        payload: {
+          word: normalizedWord.word,
+          kind: seg.kind,
+          index: idx,
+        },
+      });
+    }
+    onPhonemeTap?.(seg, normalizedWord);
   };
 
   const hasSightWord =
@@ -511,7 +551,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
                     disabled={!seg.audio_url}
                     aria-label={`Sound ${seg.grapheme_id}`}
                     onClick={(e) => handleDotTap(e, seg, idx)}
-                    className={`tappable absolute -bottom-[0.58em] left-1/2 flex h-[0.46em] min-h-[24px] w-[0.46em] min-w-[24px] -translate-x-1/2 items-center justify-center rounded-full focus:outline-none ${
+                    className={`tappable absolute -bottom-[0.68em] left-1/2 flex h-[0.62em] min-h-[36px] w-[0.62em] min-w-[36px] -translate-x-1/2 items-center justify-center rounded-full focus:outline-none ${
                       seg.audio_url ? "cursor-pointer" : "pointer-events-none"
                     }`}
                   >

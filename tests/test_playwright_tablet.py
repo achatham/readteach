@@ -907,7 +907,7 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
 
             # Verify puppet curtain screen
             page.get_by_text("Showtime!", exact=True).wait_for(state="visible", timeout=5000)
-            page.get_by_text("Go find a grown-up to hear you read!", exact=True).wait_for(
+            page.get_by_text("Together Showtime! Ready to read together?", exact=True).wait_for(
                 state="visible", timeout=5000
             )
             page.wait_for_timeout(150)

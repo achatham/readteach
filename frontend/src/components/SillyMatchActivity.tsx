@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowRight, Sparkles, Volume2, Wand2 } from "lucide-react";
+import { ArrowRight, SkipForward, Sparkles, Users, Volume2, Wand2 } from "lucide-react";
 import { recordTrial } from "../api";
 import { player } from "../audio/player";
 import { recorder } from "../audio/recorder";
 import { soundFx } from "../audio/soundFx";
+import { telemetry } from "../telemetry/events";
 import type {
   Profile,
   SentenceToken,
@@ -23,6 +24,13 @@ interface SillyMatchActivityProps {
   nodeId: string;
   profile: Profile;
   onComplete: (result: TrialResponse | null) => void | Promise<void>;
+  onSkip?: () => void;
+}
+
+const TURN_DIM_WORDS = new Set(["a", "is", "in", "the"]);
+
+function cleanWordLower(raw: string): string {
+  return raw.replace(/[^a-zA-Z'-]/g, "").toLowerCase();
 }
 
 export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
@@ -33,14 +41,18 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
   nodeId,
   profile,
   onComplete,
+  onSkip,
 }) => {
   const [matchedSceneId, setMatchedSceneId] = useState<string | null>(null);
   const [wobbleSceneId, setWobbleSceneId] = useState<string | null>(null);
   const [wrongScenes, setWrongScenes] = useState<Set<string>>(new Set());
   const [hintRevealed, setHintRevealed] = useState(false);
+  const [takeTurns, setTakeTurns] = useState(false);
   const [speechBubble, setSpeechBubble] = useState<string | null>(null);
   const [trackedWordIdx, setTrackedWordIdx] = useState<number | null>(null);
-  const [wordStepPositions, setWordStepPositions] = useState<number[] | undefined>(undefined);
+  const [wordStepPositions, setWordStepPositions] = useState<number[] | undefined>(
+    undefined
+  );
   const sentenceWrapRef = useRef<HTMLDivElement | null>(null);
   const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
@@ -124,12 +136,21 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     const assisted = assistedRef.current || attemptNum > 1;
 
     if (choice.is_target) {
-      // Synchronous celebration BEFORE any async API call
       setSpeechBubble(null);
       setMatchedSceneId(choice.scene_id);
       soundFx.playSuccessChime();
       void player.playUrl(item.sentence_audio_url);
       recorder.markEvent(`Silly Match solved: ${item.sentence_text}`);
+      telemetry.track(childId, {
+        session_id: sessionId,
+        mode: "together",
+        node_id: nodeId,
+        screen: "silly_match",
+        event_type: "silly_match_solve",
+        target_id: item.sentence_id,
+        duration_ms: nowMs,
+        payload: { attempts: attemptNum, assisted, take_turns: takeTurns },
+      });
 
       const trialPromise = (async () => {
         const res = await recordTrial(childId, {
@@ -150,6 +171,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           first_tap_ms: nowMs,
           distractor_chosen: null,
           audio_clip_id: null,
+          mode: "together",
         }).catch(() => null);
 
         if (res?.queue_retry) hadRetryRef.current = true;
@@ -166,6 +188,16 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
       setWobbleSceneId(choice.scene_id);
       setWrongScenes((prev) => new Set(prev).add(choice.scene_id));
       recorder.markEvent(`Silly Match miss (${item.sentence_text}): ${choice.scene_id}`);
+      telemetry.track(childId, {
+        session_id: sessionId,
+        mode: "together",
+        node_id: nodeId,
+        screen: "silly_match",
+        event_type: "silly_match_miss",
+        target_id: choice.scene_id,
+        duration_ms: nowMs,
+        payload: { sentence_id: item.sentence_id, attempts: attemptNum },
+      });
 
       const trialPromise = (async () => {
         const res = await recordTrial(childId, {
@@ -186,6 +218,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           first_tap_ms: nowMs,
           distractor_chosen: choice.scene_id,
           audio_clip_id: null,
+          mode: "together",
         }).catch(() => null);
 
         if (res?.queue_retry) hadRetryRef.current = true;
@@ -203,6 +236,21 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
         submittingRef.current = false;
       }, 450);
     }
+  };
+
+  const handleSkipSentence = () => {
+    if (!onSkip || submittingRef.current || matchedSceneId) return;
+    player.stop();
+    recorder.markEvent(`Silly Match skipped: ${item.sentence_text}`);
+    telemetry.track(childId, {
+      session_id: sessionId,
+      mode: "together",
+      node_id: nodeId,
+      screen: "silly_match",
+      event_type: "silly_match_skip",
+      target_id: item.sentence_id,
+    });
+    onSkip();
   };
 
   const tokens: SentenceToken[] =
@@ -223,13 +271,12 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
       if (usableWidth <= 40) return;
 
       const rects: DOMRect[] = [];
-      for (let i = 0; i < tokens.length; i++) {
+      for (let i = 0; i < tokens.length; i += 1) {
         const el = wordRefs.current[i];
         if (!el) return;
         rects.push(el.getBoundingClientRect());
       }
 
-      // Only apply exact word-aligned positions when sentence sits on a single line
       const firstTop = rects[0].top;
       const isSingleLine = rects.every((r) => Math.abs(r.top - firstTop) < 16);
       if (!isSingleLine) {
@@ -239,7 +286,10 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
 
       const positions = rects.map((r) => {
         const centerX = (r.left + r.right) / 2;
-        return Math.max(0, Math.min(1, (centerX - (wrapRect.left + railInset)) / usableWidth));
+        return Math.max(
+          0,
+          Math.min(1, (centerX - (wrapRect.left + railInset)) / usableWidth)
+        );
       });
       setWordStepPositions(positions);
     };
@@ -256,8 +306,8 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
   }, [item.item_id, tokens.length]);
 
   return (
-    <div className="relative flex h-full w-full flex-col items-center justify-between gap-3 px-4 py-3 sm:px-8 sm:py-4">
-      <div className="flex w-full max-w-5xl items-center gap-4">
+    <div className="relative flex h-full w-full flex-col items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4">
+      <div className="flex w-full max-w-6xl items-center gap-3">
         <CompanionAvatar
           avatarId={profile.avatar_id}
           equippedProps={profile.equipped_props}
@@ -266,37 +316,52 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           size="sm"
         />
 
-        <div className="flex flex-1 flex-col items-center rounded-[2rem] border-4 border-amber-200 bg-white/95 px-5 py-3 sm:px-8 sm:py-4 shadow-lg">
+        <div className="flex min-w-0 flex-1 flex-col items-center rounded-[2rem] border-4 border-amber-200 bg-white/95 px-4 py-3 shadow-lg sm:px-6 sm:py-4">
           <div
             ref={sentenceWrapRef}
             className="inline-flex max-w-full flex-col items-stretch gap-1.5"
           >
-            <div className="flex flex-wrap items-baseline justify-center gap-x-3 gap-y-1 px-2">
-              {tokens.map((tok, idx) => (
-                <span
-                  key={`${idx}-${tok.word}`}
-                  ref={(el) => {
-                    wordRefs.current[idx] = el;
-                  }}
-                  className="inline-flex"
-                >
-                  <PhonicsWord
-                    wordData={tok.word_token}
-                    hintRevealed={hintRevealed}
-                    autoHintOnS1={true}
-                    disableWordTap={true}
-                    onPhonemeTap={() => {
-                      assistedRef.current = true;
+            <div className="flex flex-wrap items-baseline justify-center gap-x-1.5 gap-y-1 px-1 sm:flex-nowrap sm:gap-x-2">
+              {tokens.map((tok, idx) => {
+                const clean = cleanWordLower(tok.word);
+                const dimmedForTurn =
+                  takeTurns &&
+                  (TURN_DIM_WORDS.has(clean) || Boolean(tok.word_token?.is_sight_word));
+                return (
+                  <span
+                    key={`${idx}-${tok.word}`}
+                    ref={(el) => {
+                      wordRefs.current[idx] = el;
                     }}
-                    size="xl"
-                    className={
-                      trackedWordIdx === idx
-                        ? "rounded-2xl bg-amber-100 ring-2 ring-amber-300 transition-colors"
-                        : "transition-colors"
-                    }
-                  />
-                </span>
-              ))}
+                    className={`inline-flex shrink-0 transition-opacity ${
+                      dimmedForTurn ? "opacity-45" : ""
+                    }`}
+                  >
+                    <PhonicsWord
+                      wordData={tok.word_token}
+                      hintRevealed={hintRevealed}
+                      autoHintOnS1={true}
+                      disableWordTap={true}
+                      telemetryContext={{
+                        childId,
+                        sessionId,
+                        mode: "together",
+                        nodeId,
+                        screen: "silly_match",
+                      }}
+                      onPhonemeTap={() => {
+                        assistedRef.current = true;
+                      }}
+                      size="lg"
+                      className={`!text-[36px] lg:!text-[42px] ${
+                        trackedWordIdx === idx
+                          ? "rounded-2xl bg-amber-100 ring-2 ring-amber-300 transition-colors"
+                          : "transition-colors"
+                      }`}
+                    />
+                  </span>
+                );
+              })}
             </div>
 
             <SoundSlider
@@ -305,37 +370,92 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
               steps={tokens.length}
               stepPositions={wordStepPositions}
               onProgress={(stepIdx) => setTrackedWordIdx(stepIdx)}
-              onComplete={() => setTrackedWordIdx(null)}
+              onComplete={() => {
+                setTrackedWordIdx(null);
+                telemetry.track(childId, {
+                  session_id: sessionId,
+                  mode: "together",
+                  node_id: nodeId,
+                  screen: "silly_match",
+                  event_type: "sound_slider_complete",
+                  target_id: item.sentence_id,
+                });
+              }}
               className="w-full"
             />
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {item.scaffold_level === 1 && !hintRevealed && (
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          <div className="flex items-center gap-1.5">
+            {item.scaffold_level === 1 && !hintRevealed && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFx.playStarShine();
+                  assistedRef.current = true;
+                  setHintRevealed(true);
+                }}
+                aria-label="Pip sparkle hint"
+                className="tactile-btn kid-target flex h-14 w-14 items-center justify-center rounded-2xl border-2 border-amber-300 bg-amber-100 text-amber-800 shadow"
+              >
+                <Wand2 className="h-6 w-6" />
+              </button>
+            )}
+            {matchedSceneId && item.sentence_audio_url && (
+              <button
+                type="button"
+                onClick={() => void player.playUrl(item.sentence_audio_url)}
+                aria-label="Hear full sentence"
+                className="tactile-btn kid-target flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500 text-white shadow-lg"
+              >
+                <Volume2 className="h-6 w-6" />
+              </button>
+            )}
+          </div>
+
+          {/* Quiet Grown-Up Controls */}
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
+              aria-pressed={takeTurns}
               onClick={() => {
-                soundFx.playStarShine();
-                assistedRef.current = true;
-                setHintRevealed(true);
+                const next = !takeTurns;
+                setTakeTurns(next);
+                telemetry.track(childId, {
+                  session_id: sessionId,
+                  mode: "together",
+                  node_id: nodeId,
+                  screen: "silly_match",
+                  event_type: "take_turns_toggle",
+                  target_id: item.sentence_id,
+                  payload: { active: next },
+                });
               }}
-              aria-label="Pip sparkle hint"
-              className="tactile-btn kid-target flex h-16 w-16 items-center justify-center rounded-2xl border-2 border-amber-300 bg-amber-100 text-amber-800 shadow"
+              title="Parent: Dim sight words (a, is, in, the) to take turns"
+              className={`tactile-btn flex h-9 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-bold shadow-sm ${
+                takeTurns
+                  ? "border-indigo-300 bg-indigo-100 text-indigo-900"
+                  : "border-slate-200 bg-white/85 text-slate-600"
+              }`}
             >
-              <Wand2 className="h-7 w-7" />
+              <Users className="h-3.5 w-3.5" />
+              <span>Take Turns</span>
             </button>
-          )}
-          {matchedSceneId && item.sentence_audio_url && (
-            <button
-              type="button"
-              onClick={() => void player.playUrl(item.sentence_audio_url)}
-              aria-label="Hear full sentence"
-              className="tactile-btn kid-target flex h-16 w-16 items-center justify-center rounded-2xl bg-sky-500 text-white shadow-lg"
-            >
-              <Volume2 className="h-7 w-7" />
-            </button>
-          )}
+
+            {onSkip && !matchedSceneId && (
+              <button
+                type="button"
+                onClick={handleSkipSentence}
+                aria-label="Skip sentence"
+                title="Parent: Skip this sentence"
+                className="tactile-btn flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white/85 px-2.5 text-[11px] font-bold text-slate-600 shadow-sm hover:bg-slate-50"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+                <span>Skip</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

@@ -5,6 +5,7 @@ import {
   Brain,
   Check,
   Download,
+  Gem,
   Layers,
   LockOpen,
   Plus,
@@ -377,7 +378,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                   <Activity className="h-4 w-4 text-sky-500" />
                   <span>Recent Activity</span>
                 </div>
-                <div className="mt-3 flex items-baseline gap-6">
+                <div className="mt-3 grid grid-cols-2 gap-4">
                   <div>
                     <p className="text-3xl font-bold text-stone-900">
                       {overview.recent_trials_count}
@@ -389,6 +390,18 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                       {overview.hasty_taps_count}
                     </p>
                     <p className="text-xs font-bold text-stone-500">Hasty Taps (&lt;1.2s)</p>
+                  </div>
+                  <div>
+                    <p className="text-2xl font-bold text-fuchsia-600">
+                      {overview.solo_stars ?? overview.profile.solo_stars ?? 0}
+                    </p>
+                    <p className="text-xs font-bold text-stone-500">Rainbow Gems</p>
+                  </div>
+                  <div>
+                    <p className="text-2xl font-bold text-indigo-600">
+                      {overview.ui_events_count ?? 0}
+                    </p>
+                    <p className="text-xs font-bold text-stone-500">UI Events</p>
                   </div>
                 </div>
               </div>
@@ -417,6 +430,164 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                   </div>
                 )}
               </div>
+            </section>
+
+            {/* Learner Signals & Solo Readiness */}
+            <section
+              data-testid="learner-signals-section"
+              className="rounded-2xl border border-fuchsia-200 bg-white p-5 shadow-sm"
+            >
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-fuchsia-100 text-fuchsia-700">
+                    <Gem className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <h2 className="text-lg font-bold text-stone-900">
+                      Learner Signals &amp; Solo Readiness
+                    </h2>
+                    <p className="text-xs text-stone-500">
+                      Phonetic focus signals curated from Together Neon audio &amp; Solo bursts
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-200 bg-fuchsia-50 px-3 py-1.5 text-xs font-bold text-fuchsia-800">
+                    <Gem className="h-3.5 w-3.5" />
+                    <span>
+                      Solo Gems: {overview.solo_stars ?? overview.profile.solo_stars ?? 0}
+                    </span>
+                  </span>
+                  <span className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800">
+                    UI Events: {overview.ui_events_count ?? 0}
+                  </span>
+                </div>
+              </div>
+
+              {latestJudgment &&
+                (latestJudgment.ready_to_advance !== undefined ||
+                  latestJudgment.mastery_rationale) && (
+                  <div
+                    className={`mb-4 rounded-xl border px-4 py-3 text-xs ${
+                      latestJudgment.ready_to_advance
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-950"
+                        : "border-amber-200 bg-amber-50 text-amber-950"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase ${
+                          latestJudgment.ready_to_advance
+                            ? "bg-emerald-600 text-white"
+                            : "bg-amber-600 text-white"
+                        }`}
+                      >
+                        {latestJudgment.ready_to_advance
+                          ? "Ready to Advance"
+                          : "Consolidating Mastery"}
+                      </span>
+                      {latestJudgment.mastery_rationale && (
+                        <span className="font-medium leading-relaxed">
+                          {latestJudgment.mastery_rationale}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+              {!overview.learner_signals || overview.learner_signals.length === 0 ? (
+                <p className="rounded-xl bg-stone-50 p-4 text-sm text-stone-500">
+                  No active learner signals tracked yet.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {overview.learner_signals.map((sig) => {
+                    const sevPct = Math.round(
+                      Math.max(0, Math.min(1, sig.severity ?? 0)) * 100
+                    );
+                    const attempts = sig.attempts ?? 0;
+                    const correct = sig.correct_count ?? 0;
+                    const accPct =
+                      attempts > 0 ? Math.round((correct / attempts) * 100) : null;
+                    const readiness = sig.readiness_state || "needs_practice";
+                    const readinessClass =
+                      readiness === "ready_for_retest"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : readiness === "needs_practice" || readiness === "needs_support"
+                          ? "bg-rose-100 text-rose-800"
+                          : readiness === "improving"
+                            ? "bg-sky-100 text-sky-800"
+                            : "bg-amber-100 text-amber-800";
+
+                    return (
+                      <div
+                        key={sig.signal_key}
+                        className="flex flex-col gap-2 rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="rounded-md bg-purple-100 px-2 py-0.5 font-mono font-bold text-purple-900">
+                              {sig.signal_key}
+                            </span>
+                            {sig.category && (
+                              <span className="text-[11px] font-semibold text-stone-500">
+                                {sig.category}
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${readinessClass}`}
+                          >
+                            {readiness.replace(/_/g, " ")}
+                          </span>
+                        </div>
+
+                        <div>
+                          <div className="mb-1 flex justify-between text-[11px] font-bold text-stone-600">
+                            <span>Signal Priority</span>
+                            <span>
+                              {sevPct}%
+                              {accPct !== null
+                                ? ` · Acc ${accPct}% (${correct}/${attempts})`
+                                : ""}
+                              {sig.hasty_count ? ` · Hasty ${sig.hasty_count}` : ""}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-stone-200">
+                            <div
+                              style={{ width: `${sevPct}%` }}
+                              className="h-full rounded-full bg-gradient-to-r from-fuchsia-500 to-amber-400"
+                            />
+                          </div>
+                        </div>
+
+                        {((sig.evidence_words && sig.evidence_words.length > 0) ||
+                          (sig.contrast_pairs && sig.contrast_pairs.length > 0)) && (
+                          <div className="flex flex-wrap gap-1">
+                            {sig.evidence_words?.map((w) => (
+                              <span
+                                key={`ev-${w}`}
+                                className="rounded bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-stone-700 border border-stone-200"
+                              >
+                                {w}
+                              </span>
+                            ))}
+                            {sig.contrast_pairs?.map((cp) => (
+                              <span
+                                key={`cp-${cp}`}
+                                className="rounded bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-800 border border-amber-200"
+                              >
+                                {cp}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
 
             {/* Skill Cards & 1-Tap Scaffold Overrides */}
@@ -867,6 +1038,30 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                   <p className="text-sm leading-relaxed text-stone-800">
                     {latestJudgment.summary_text}
                   </p>
+
+                  {(latestJudgment.ready_to_advance !== undefined ||
+                    latestJudgment.mastery_rationale) && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-purple-100 bg-white px-3 py-2 text-xs">
+                      {latestJudgment.ready_to_advance !== undefined && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            latestJudgment.ready_to_advance
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {latestJudgment.ready_to_advance
+                            ? "Ready to Advance"
+                            : "Needs Consolidation"}
+                        </span>
+                      )}
+                      {latestJudgment.mastery_rationale && (
+                        <span className="text-stone-700">
+                          {latestJudgment.mastery_rationale}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   {latestJudgment.recommended_words &&
                     latestJudgment.recommended_words.length > 0 && (

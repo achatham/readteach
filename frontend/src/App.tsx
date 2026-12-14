@@ -14,6 +14,8 @@ import { LessonRunner } from "./components/LessonRunner";
 import { PresentUnwrap } from "./components/PresentUnwrap";
 import { ShowtimeReader } from "./components/ShowtimeReader";
 import { SmartReviewRunner } from "./components/SmartReviewRunner";
+import { SoloGameRunner } from "./components/SoloGameRunner";
+import { SoloHubModal } from "./components/SoloHubModal";
 import { SoundVideoModal } from "./components/SoundVideoModal";
 import { StickerCastle } from "./components/StickerCastle";
 import { WorldMap } from "./components/WorldMap";
@@ -24,6 +26,7 @@ import type {
   MapNode,
   MapResponse,
   Profile,
+  SoloGameType,
   VideoItem,
 } from "./types";
 import { installWakeLock } from "./utils/wakeLock";
@@ -36,6 +39,7 @@ type ActiveView =
   | { kind: "present"; completion: LessonCompleteResponse }
   | { kind: "castle" }
   | { kind: "srs" }
+  | { kind: "solo_game"; gameType: SoloGameType }
   | { kind: "lab" };
 
 const PROFILE_STORAGE_KEY = "readquest_active_child";
@@ -52,6 +56,8 @@ export const App: React.FC = () => {
   const [mapData, setMapData] = useState<MapResponse | null>(null);
   const [view, setView] = useState<ActiveView>({ kind: "map" });
   const [bookshelfOpen, setBookshelfOpen] = useState(false);
+  const [soloHubOpen, setSoloHubOpen] = useState(false);
+  const [soloLocked, setSoloLocked] = useState(false);
   const [theaterVideo, setTheaterVideo] = useState<VideoItem | null>(null);
   const [authEvent, setAuthEvent] = useState<AuthBounceEvent | null>(null);
   const [loading, setLoading] = useState(true);
@@ -79,6 +85,7 @@ export const App: React.FC = () => {
     Boolean(mapData) &&
     view.kind === "map" &&
     !bookshelfOpen &&
+    !soloHubOpen &&
     !theaterVideo &&
     !authEvent;
 
@@ -118,7 +125,7 @@ export const App: React.FC = () => {
 
   const handleStartNode = async (node: MapNode) => {
     player.stop();
-    const lesson = await startLesson(activeChildId, node.node_id);
+    const lesson = await startLesson(activeChildId, node.node_id, { resume: true });
     if (lesson.node_type === "showtime" && lesson.book) {
       setView({ kind: "showtime", lesson });
     } else {
@@ -161,8 +168,14 @@ export const App: React.FC = () => {
         <WorldMap
           mapData={mapData}
           activeChildId={activeChildId}
+          soloLocked={soloLocked}
+          onToggleSoloLock={setSoloLocked}
           onStartNode={(node) => void handleStartNode(node)}
           onOpenVideo={(vid) => setTheaterVideo(vid)}
+          onOpenSoloHub={() => {
+            player.stop();
+            setSoloHubOpen(true);
+          }}
           onOpenStickerCastle={() => setView({ kind: "castle" })}
           onOpenBookshelf={() => setBookshelfOpen(true)}
           onOpenSmartReview={() => {
@@ -171,7 +184,7 @@ export const App: React.FC = () => {
           }}
           onOpenParentLab={() => setView({ kind: "lab" })}
           onRefreshMap={() => void refreshAll(activeChildId)}
-          musicActive={!bookshelfOpen && !theaterVideo}
+          musicActive={!bookshelfOpen && !theaterVideo && !soloHubOpen}
         />
       )}
 
@@ -197,6 +210,7 @@ export const App: React.FC = () => {
           book={view.lesson.book}
           scaffoldLevel={view.lesson.scaffold_level}
           profile={mapData.profile}
+          initialPageIndex={view.lesson.resume_index ?? 0}
           onExitMap={handleExitToMap}
           onCompleted={(completion) => {
             void refreshAll(activeChildId);
@@ -232,6 +246,25 @@ export const App: React.FC = () => {
         />
       )}
 
+      {view.kind === "solo_game" && (
+        <SoloGameRunner
+          childId={activeChildId}
+          gameType={view.gameType}
+          profile={{
+            ...mapData.profile,
+            solo_stars: mapData.solo_stars ?? mapData.profile.solo_stars,
+          }}
+          onExitToHub={() => {
+            player.stop();
+            setView({ kind: "map" });
+            setSoloHubOpen(true);
+            void refreshAll(activeChildId);
+          }}
+          onExitToMap={handleExitToMap}
+          onSessionCompleted={() => void refreshAll(activeChildId)}
+        />
+      )}
+
       {view.kind === "lab" && (
         <ParentLab
           childId={activeChildId}
@@ -240,6 +273,23 @@ export const App: React.FC = () => {
           onSelectProfile={handleSelectProfile}
           onBackToMap={handleExitToMap}
           onDataMutated={() => void refreshAll(activeChildId)}
+        />
+      )}
+
+      {soloHubOpen && view.kind === "map" && (
+        <SoloHubModal
+          childId={activeChildId}
+          profile={mapData.profile}
+          initialSoloStars={mapData.solo_stars ?? mapData.profile.solo_stars ?? 0}
+          onStartGame={(gameType) => {
+            setSoloHubOpen(false);
+            setView({ kind: "solo_game", gameType });
+          }}
+          onOpenBookshelf={() => {
+            setSoloHubOpen(false);
+            setBookshelfOpen(true);
+          }}
+          onClose={() => setSoloHubOpen(false)}
         />
       )}
 

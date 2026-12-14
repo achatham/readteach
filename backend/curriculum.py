@@ -562,6 +562,8 @@ WORD_DOORS_BY_NODE: dict[str, list[WordDoorSpec]] = {
     "u2_l1": [
         WordDoorSpec("a_e", "cape", (("cap", "a_e->a"), ("tape", "c->t"))),
         WordDoorSpec("a_e", "tape", (("tap", "a_e->a"), ("cape", "t->c"))),
+        WordDoorSpec("a_e", "cap", (("cape", "a->a_e"), ("cat", "p->t"))),
+        WordDoorSpec("a_e", "tap", (("tape", "a->a_e"), ("top", "a->o"))),
         WordDoorSpec("a_e", "tame", (("tap", "a_e->a"), ("game", "t->g"))),
         WordDoorSpec("a_e", "gate", (("get", "a_e->e"), ("game", "t->m"))),
         WordDoorSpec("cvc_bd", "bug", (("dug", "b->d"), ("bag", "u->a"))),

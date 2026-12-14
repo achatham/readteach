@@ -417,6 +417,27 @@ def build_llm_prompt_payload(
         if int(r["lapse_count"]) >= 6
     ][:12]
 
+    signal_rows = conn.execute(
+        """
+        SELECT signal_key, category, severity, readiness_state, evidence_words_json
+        FROM learner_signals
+        WHERE child_id = ?
+        ORDER BY severity DESC, signal_key ASC
+        LIMIT 12
+        """,
+        (child_id,),
+    ).fetchall()
+    active_signals = [
+        {
+            "signal_key": str(sr["signal_key"]),
+            "category": str(sr["category"]),
+            "severity": round(float(sr["severity"]), 2),
+            "readiness_state": str(sr["readiness_state"]),
+            "evidence_words": json.loads(sr["evidence_words_json"] or "[]")[:5],
+        }
+        for sr in signal_rows
+    ]
+
     return {
         "child_name": str(prof["name"]),
         "total_active_cards": len(card_rows),
@@ -425,6 +446,7 @@ def build_llm_prompt_payload(
         "rolling_median_rt_s": round(rolling_median_rt_ms / 1000.0, 1) if rolling_median_rt_ms is not None else None,
         "leech_circuit_breaker_words": leech_circuit_breaker,
         "skills": skills,
+        "learner_signals": active_signals,
         "recent_cross_app_misses": cross_app_misses[:15],
         "candidate_cards": candidate_cards,
     }
@@ -1148,17 +1170,31 @@ def complete_srs_round(
     child_id: str,
     plan_id: int | None = None,
     session_id: str | None = None,
+    completion_mode: str = "full",
+    cards_completed: int | None = None,
 ) -> dict[str, Any]:
-    """Mark the current SRS round completed and award +1 star."""
+    """Mark the current SRS round completed (full star OR effort_reward solo_star) and unlock scratch reward."""
+    mode = (completion_mode or "full").strip().lower()
+    if mode not in {"full", "effort_reward"}:
+        raise ValueError("completion_mode must be 'full' or 'effort_reward'")
+
+    now_iso = utc_now_iso()
+    needs_gen_id: str | None = None
+    needs_refill = False
+
     with db_session() as conn:
-        prof = conn.execute("SELECT id, stars FROM profiles WHERE id = ?", (child_id,)).fetchone()
+        prof = conn.execute(
+            "SELECT id, stars, solo_stars FROM profiles WHERE id = ?",
+            (child_id,),
+        ).fetchone()
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        if plan_id is not None:
+        resolved_plan_id = plan_id
+        if resolved_plan_id is not None:
             conn.execute(
                 "UPDATE srs_plans SET status = 'completed' WHERE id = ? AND child_id = ?",
-                (int(plan_id), child_id),
+                (int(resolved_plan_id), child_id),
             )
         else:
             latest = conn.execute(
@@ -1171,25 +1207,90 @@ def complete_srs_round(
                 (child_id,),
             ).fetchone()
             if latest:
+                resolved_plan_id = int(latest["id"])
                 conn.execute(
                     "UPDATE srs_plans SET status = 'completed' WHERE id = ?",
-                    (int(latest["id"]),),
+                    (resolved_plan_id,),
                 )
 
-        conn.execute(
-            "UPDATE profiles SET stars = stars + 1 WHERE id = ?",
+        if mode == "effort_reward":
+            stars_earned = 0
+            solo_stars_earned = 1
+            conn.execute(
+                "UPDATE profiles SET solo_stars = solo_stars + 1 WHERE id = ?",
+                (child_id,),
+            )
+        else:
+            stars_earned = 1
+            solo_stars_earned = 0
+            conn.execute(
+                "UPDATE profiles SET stars = stars + 1 WHERE id = ?",
+                (child_id,),
+            )
+
+        prof_after = conn.execute(
+            "SELECT stars, solo_stars FROM profiles WHERE id = ?",
             (child_id,),
+        ).fetchone()
+        new_stars = int(prof_after["stars"])
+        new_solo_stars = int(prof_after["solo_stars"])
+
+        clean_session = (session_id or "").strip() or f"srs_{resolved_plan_id or 'round'}_{uuid.uuid4().hex[:8]}"
+        reward_source = "together_early" if mode == "effort_reward" else "srs_round"
+        claimed = claim_buffered_reward_for_source(
+            child_id,
+            session_id=clean_session,
+            words=[],
+            reward_source=reward_source,
+            conn=conn,
         )
-        new_stars = int(
-            conn.execute("SELECT stars FROM profiles WHERE id = ?", (child_id,)).fetchone()["stars"]
+        if claimed.pop("_needs_generation", False):
+            needs_gen_id = claimed["reward_id"]
+        needs_refill = bool(claimed.pop("_needs_refill", False))
+        claimed.pop("buffered_remaining", None)
+
+        conn.execute(
+            """
+            INSERT INTO srs_sessions (
+                session_id, child_id, plan_id, completion_mode, cards_completed,
+                stars_earned, solo_stars_earned, reward_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                completion_mode = excluded.completion_mode,
+                cards_completed = excluded.cards_completed,
+                stars_earned = excluded.stars_earned,
+                solo_stars_earned = excluded.solo_stars_earned,
+                reward_id = excluded.reward_id
+            """,
+            (
+                clean_session,
+                child_id,
+                resolved_plan_id,
+                mode,
+                max(0, int(cards_completed)) if cards_completed is not None else 0,
+                stars_earned,
+                solo_stars_earned,
+                claimed["reward_id"],
+                now_iso,
+            ),
         )
 
-    return {
+    res: dict[str, Any] = {
         "ok": True,
-        "stars_earned": 1,
+        "stars_earned": stars_earned,
         "total_stars": new_stars,
+        "solo_stars_earned": solo_stars_earned,
+        "total_solo_stars": new_solo_stars,
+        "effort_reward": mode == "effort_reward",
+        "completion_mode": mode,
+        "scratch_reward": claimed,
         "next_plan_queued": True,
     }
+    if needs_gen_id:
+        res["_reward_needs_generation_id"] = needs_gen_id
+    if needs_refill:
+        res["_reward_needs_refill"] = True
+    return res
 
 
 def get_srs_lab_overview(child_id: str) -> dict[str, Any]:
@@ -1428,78 +1529,112 @@ def _count_buffered_rewards(conn: sqlite3.Connection, child_id: str) -> int:
     return int(row["cnt"]) if row else 0
 
 
-def start_srs_reward(child_id: str, session_id: str, words: list[str]) -> dict[str, Any]:
-    """Claim an instant pre-generated buffered reward if available, else create one and flag buffer refill."""
+def _claim_buffered_reward_on_conn(
+    conn: sqlite3.Connection,
+    child_id: str,
+    session_id: str,
+    words: list[str] | None = None,
+    reward_source: str = "srs_round",
+) -> dict[str, Any]:
     now_iso = utc_now_iso()
     clean_words = [str(w).strip() for w in (words or []) if str(w).strip()][:12]
     clean_session = (session_id or "").strip() or f"srs_{uuid.uuid4().hex[:8]}"
 
-    with db_session() as conn:
-        prof = conn.execute("SELECT name FROM profiles WHERE id = ?", (child_id,)).fetchone()
-        if not prof:
-            raise KeyError(f"Unknown child_id: {child_id}")
-        child_name = str(prof["name"])
+    prof = conn.execute("SELECT name FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    if not prof:
+        raise KeyError(f"Unknown child_id: {child_id}")
+    child_name = str(prof["name"])
 
-        # 1) Idempotent return if this session already claimed a reward
-        existing = conn.execute(
-            "SELECT * FROM srs_rewards WHERE child_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1",
-            (child_id, clean_session),
-        ).fetchone()
-        if existing:
-            buf_cnt = _count_buffered_rewards(conn, child_id)
-            return {
-                "reward_id": str(existing["id"]),
-                "status": str(existing["status"]),
-                "caption": str(existing["caption"]),
-                "image_url": str(existing["image_url"]),
-                "words": json.loads(existing["words_json"] or "[]"),
-                "created_at": str(existing["created_at"]),
-                "buffered_remaining": buf_cnt,
-                "_needs_generation": False,
-                "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
-            }
+    # 1) Idempotent return if this session already claimed a reward
+    existing = conn.execute(
+        "SELECT * FROM srs_rewards WHERE child_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1",
+        (child_id, clean_session),
+    ).fetchone()
+    if existing:
+        buf_cnt = _count_buffered_rewards(conn, child_id)
+        return {
+            "reward_id": str(existing["id"]),
+            "status": str(existing["status"]),
+            "caption": str(existing["caption"]),
+            "image_url": str(existing["image_url"]),
+            "words": json.loads(existing["words_json"] or "[]"),
+            "created_at": str(existing["created_at"]),
+            "buffered_remaining": buf_cnt,
+            "_needs_generation": False,
+            "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
+        }
 
-        # 2) Claim oldest READY buffered image for instant 0.0s reveal
-        ready_buf = conn.execute(
+    # 2) Claim oldest READY buffered image for instant 0.0s reveal
+    ready_buf = conn.execute(
+        """
+        SELECT * FROM srs_rewards
+        WHERE child_id = ? AND session_id = '' AND status = 'ready' AND image_url != ''
+        ORDER BY created_at ASC
+        LIMIT 1
+        """,
+        (child_id,),
+    ).fetchone()
+    if ready_buf:
+        conn.execute(
             """
-            SELECT * FROM srs_rewards
-            WHERE child_id = ? AND session_id = '' AND status = 'ready' AND image_url != ''
-            ORDER BY created_at ASC
-            LIMIT 1
+            UPDATE srs_rewards
+            SET session_id = ?, words_json = ?, reward_source = ?
+            WHERE id = ? AND child_id = ?
             """,
-            (child_id,),
-        ).fetchone()
-        if ready_buf:
-            conn.execute(
-                "UPDATE srs_rewards SET session_id = ?, words_json = ? WHERE id = ? AND child_id = ?",
-                (clean_session, json.dumps(clean_words), ready_buf["id"], child_id),
-            )
-            buf_cnt = _count_buffered_rewards(conn, child_id)
-            return {
-                "reward_id": str(ready_buf["id"]),
-                "status": "ready",
-                "caption": str(ready_buf["caption"]),
-                "image_url": str(ready_buf["image_url"]),
-                "words": clean_words,
-                "created_at": str(ready_buf["created_at"]),
-                "buffered_remaining": buf_cnt,
-                "_needs_generation": False,
-                "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
-            }
+            (clean_session, json.dumps(clean_words), reward_source, ready_buf["id"], child_id),
+        )
+        buf_cnt = _count_buffered_rewards(conn, child_id)
+        return {
+            "reward_id": str(ready_buf["id"]),
+            "status": "ready",
+            "caption": str(ready_buf["caption"]),
+            "image_url": str(ready_buf["image_url"]),
+            "words": clean_words,
+            "created_at": str(ready_buf["created_at"]),
+            "buffered_remaining": buf_cnt,
+            "_needs_generation": False,
+            "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
+        }
 
-        # 3) Cold buffer fallback: create a new pending reward for this session
-        reward_id = uuid.uuid4().hex[:12]
-        prompt, caption = _build_srs_reward_prompt(child_name, clean_words)
+    # 3) Cold buffer fallback
+    reward_id = uuid.uuid4().hex[:12]
+    prompt, caption = _build_srs_reward_prompt(child_name, clean_words)
+    offline_ready = (
+        reward_source in ("together_early", "solo_scratch")
+        and (os.environ.get("READTEACH_DISABLE_REWARD_ART") == "1" or not load_gemini_api_key())
+    )
+    if offline_ready:
+        fallback_url = "/api/media/art/books/book_u1_p5.png"
         conn.execute(
             """
             INSERT INTO srs_rewards (
-                id, child_id, session_id, prompt, caption, words_json, image_url, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, '', 'pending', ?)
+                id, child_id, session_id, prompt, caption, words_json, image_url, status, reward_source, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)
             """,
-            (reward_id, child_id, clean_session, prompt, caption, json.dumps(clean_words), now_iso),
+            (reward_id, child_id, clean_session, prompt, caption, json.dumps(clean_words), fallback_url, reward_source, now_iso),
         )
         buf_cnt = _count_buffered_rewards(conn, child_id)
+        return {
+            "reward_id": reward_id,
+            "status": "ready",
+            "caption": caption,
+            "image_url": fallback_url,
+            "words": clean_words,
+            "created_at": now_iso,
+            "buffered_remaining": buf_cnt,
+            "_needs_generation": False,
+            "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
+        }
 
+    conn.execute(
+        """
+        INSERT INTO srs_rewards (
+            id, child_id, session_id, prompt, caption, words_json, image_url, status, reward_source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)
+        """,
+        (reward_id, child_id, clean_session, prompt, caption, json.dumps(clean_words), reward_source, now_iso),
+    )
+    buf_cnt = _count_buffered_rewards(conn, child_id)
     return {
         "reward_id": reward_id,
         "status": "pending",
@@ -1511,6 +1646,32 @@ def start_srs_reward(child_id: str, session_id: str, words: list[str]) -> dict[s
         "_needs_generation": True,
         "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
     }
+
+
+def claim_buffered_reward_for_source(
+    child_id: str,
+    session_id: str,
+    words: list[str] | None = None,
+    *,
+    reward_source: str = "srs_round",
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """Claim an instant pre-generated buffered reward tagged with `reward_source`."""
+    if conn is not None:
+        return _claim_buffered_reward_on_conn(
+            conn, child_id, session_id, words=words, reward_source=reward_source
+        )
+    with db_session() as own_conn:
+        return _claim_buffered_reward_on_conn(
+            own_conn, child_id, session_id, words=words, reward_source=reward_source
+        )
+
+
+def start_srs_reward(child_id: str, session_id: str, words: list[str]) -> dict[str, Any]:
+    """Claim an instant pre-generated buffered reward if available, else create one and flag buffer refill."""
+    return claim_buffered_reward_for_source(
+        child_id, session_id, words=words, reward_source="srs_round"
+    )
 
 
 def refill_srs_reward_buffer(child_id: str, target: int = REWARD_BUFFER_TARGET) -> dict[str, Any]:
@@ -1591,7 +1752,7 @@ def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
         words = json.loads(row["words_json"] or "[]")
         created_at = str(row["created_at"])
 
-    fallback_url = "/api/media/art/books/b1_p5.png"
+    fallback_url = "/api/media/art/books/book_u1_p5.png"
     if os.environ.get("READTEACH_DISABLE_REWARD_ART") == "1" or not load_gemini_api_key():
         with db_session() as conn:
             conn.execute(
