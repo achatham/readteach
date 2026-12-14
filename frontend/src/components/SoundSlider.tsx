@@ -191,14 +191,37 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
         }}
         className="relative flex h-14 w-full cursor-pointer select-none items-center px-7"
       >
-        <div className="relative h-5 w-full overflow-hidden rounded-full border-2 border-white bg-gradient-to-r from-pink-100 via-amber-100 to-teal-100 shadow-inner">
-          <div
-            style={{ width: `${Math.round(progress * 100)}%` }}
-            className={`h-full rounded-full bg-gradient-to-r from-[#ff7eb6] via-[#ffd166] to-[#4ecdc4] transition-[width] ${
-              isSliding ? "duration-0" : "duration-200"
-            }`}
-          />
-        </div>
+        {mode === "sentence" && safeSteps > 1 ? (
+          <div className="flex h-5 w-full items-center gap-1.5">
+            {Array.from({ length: safeSteps }, (_, idx) => {
+              const passed = completed || (activeIdx !== null && idx < activeIdx);
+              const current = activeIdx === idx;
+              return (
+                <div
+                  key={`word-seg-${idx}`}
+                  className={`h-full flex-1 rounded-full border-2 border-white shadow-inner transition-colors ${
+                    isSliding ? "duration-0" : "duration-200"
+                  } ${
+                    passed
+                      ? "bg-gradient-to-r from-[#ff7eb6] via-[#ffd166] to-[#4ecdc4]"
+                      : current
+                        ? "bg-gradient-to-r from-[#ff7eb6] to-[#ffd166]"
+                        : "bg-gradient-to-r from-pink-100 via-amber-100 to-teal-100"
+                  }`}
+                />
+              );
+            })}
+          </div>
+        ) : (
+          <div className="relative h-5 w-full overflow-hidden rounded-full border-2 border-white bg-gradient-to-r from-pink-100 via-amber-100 to-teal-100 shadow-inner">
+            <div
+              style={{ width: `${Math.round(progress * 100)}%` }}
+              className={`h-full rounded-full bg-gradient-to-r from-[#ff7eb6] via-[#ffd166] to-[#4ecdc4] transition-[width] ${
+                isSliding ? "duration-0" : "duration-200"
+              }`}
+            />
+          </div>
+        )}
 
         <div className="pointer-events-none absolute inset-y-0 inset-x-7">
           {Array.from({ length: safeSteps }, (_, idx) => {

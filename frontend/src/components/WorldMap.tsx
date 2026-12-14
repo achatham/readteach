@@ -8,16 +8,20 @@ import {
   Lock,
   Mic,
   MicOff,
+  Music,
   Play,
+  SkipForward,
   SlidersHorizontal,
   Sparkles,
   Star,
   Theater,
   UserCheck,
+  VolumeX,
   X,
 } from "lucide-react";
 import { updateCompanion } from "../api";
 import { recorder, type MicPermissionState } from "../audio/recorder";
+import { mapMusic } from "../audio/mapMusic";
 import { soundFx } from "../audio/soundFx";
 import type { DanceStyle, MapNode, MapResponse, VideoItem } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
@@ -32,6 +36,7 @@ interface WorldMapProps {
   onOpenSmartReview: () => void;
   onOpenParentLab: () => void;
   onRefreshMap: () => void;
+  musicActive?: boolean;
 }
 
 // 12 stepping-stone positions (% x, % y) curving playfully across the 3 realms
@@ -65,8 +70,11 @@ export const WorldMap: React.FC<WorldMapProps> = ({
   onOpenSmartReview,
   onOpenParentLab,
   onRefreshMap,
+  musicActive = true,
 }) => {
   const [micState, setMicState] = useState<MicPermissionState>(recorder.getState());
+  const [musicMuted, setMusicMuted] = useState<boolean>(mapMusic.isMuted());
+  const [trackName, setTrackName] = useState<string>(mapMusic.getTrackName());
   const [closetOpen, setClosetOpen] = useState(false);
   const [theaterOpen, setTheaterOpen] = useState(false);
   const [savingCloset, setSavingCloset] = useState(false);
@@ -88,6 +96,22 @@ export const WorldMap: React.FC<WorldMapProps> = ({
   useEffect(() => {
     return recorder.subscribe(setMicState);
   }, []);
+
+  useEffect(() => {
+    const unsub = mapMusic.subscribe(() => {
+      setMusicMuted(mapMusic.isMuted());
+      setTrackName(mapMusic.getTrackName());
+    });
+    if (musicActive) {
+      mapMusic.start();
+    } else {
+      mapMusic.stop();
+    }
+    return () => {
+      unsub();
+      mapMusic.stop();
+    };
+  }, [musicActive]);
 
   useEffect(() => {
     return () => {
@@ -315,6 +339,40 @@ export const WorldMap: React.FC<WorldMapProps> = ({
           >
             <UserCheck className="h-4 w-4 text-pink-500" />
             <span>{mapData.profile.name}</span>
+          </div>
+
+          {/* Compact Map Music Toggle & Track Switcher */}
+          <div className="flex h-12 items-center rounded-full border-2 border-white/80 bg-white/85 px-1.5 shadow-md backdrop-blur-sm">
+            <button
+              type="button"
+              onClick={() => {
+                mapMusic.toggleMute();
+              }}
+              aria-label={musicMuted ? "Unmute map music" : "Mute map music"}
+              title={musicMuted ? "Turn on map music" : `Playing: ${trackName} (tap to mute)`}
+              className={`tactile-btn flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-bold transition-colors ${
+                musicMuted
+                  ? "text-[#7a6b8e] hover:bg-purple-100/70"
+                  : "bg-violet-500 text-white shadow-sm"
+              }`}
+            >
+              {musicMuted ? <VolumeX className="h-4 w-4" /> : <Music className="h-4 w-4" />}
+              <span className="hidden md:inline">{musicMuted ? "Music Off" : trackName}</span>
+            </button>
+            {!musicMuted && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFx.playTileTap();
+                  mapMusic.nextTrack();
+                }}
+                aria-label="Next music track"
+                title="Next whimsical track"
+                className="tactile-btn ml-1 flex h-8 w-8 items-center justify-center rounded-full text-violet-600 hover:bg-violet-100"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           {/* Compact Mic Status Badge (Parent grants mic permission once on tablet) */}

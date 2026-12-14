@@ -93,7 +93,7 @@ PHONEME_SPECS: dict[str, PhonemeSpec] = {
     # Short vowels + Magic-e long A
     "a": PhonemeSpec("cat.\n...\naaah.\n...\naaah.", mode="last_burst", max_dur_s=0.30),
     "e": PhonemeSpec("bed, red, pen.\n...\neeh.\n...\neeh.", mode="last_burst", max_dur_s=0.34),
-    "i": PhonemeSpec("fish, sit, pin.\n...\niih.\n...\niih.", mode="last_burst", max_dur_s=0.26),
+    "i": PhonemeSpec("itch, igloo, sit.\n...\nih.\n...\nih.", mode="last_burst", max_dur_s=0.30),
     "o": PhonemeSpec("octopus.\n...\naww.\n...\naww.", mode="last_burst", max_dur_s=0.32),
     "u": PhonemeSpec("cup.\n...\nuhh.\n...\nuhh.", mode="last_burst", max_dur_s=0.28),
     "a_e": PhonemeSpec("A", mode="direct", max_dur_s=0.45),
