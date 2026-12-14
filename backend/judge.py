@@ -17,7 +17,7 @@ from backend.db import INITIAL_SKILLS, db_session, get_clips_dir, utc_now_iso
 
 logger = logging.getLogger(__name__)
 
-JUDGE_MODEL = "gemini-4-hydrogen"
+JUDGE_MODEL = "gemini-4-neon"
 DEFAULT_GEMINI_ENV_PATH = Path("/home/chatham/.secrets/gemini.env")
 VALID_SKILL_IDS = frozenset(s[0] for s in INITIAL_SKILLS)
 CURRICULUM_WORDS_SET = frozenset(get_all_curriculum_words())
@@ -347,7 +347,7 @@ def _call_gemini_judge(
         response_mime_type="application/json",
         response_schema=JudgeOutputSchema,
         temperature=0.2,
-        thinking_config=types.ThinkingConfig(thinking_level="low"),
+        thinking_config=types.ThinkingConfig(thinking_level="high"),
     )
 
     response = client.models.generate_content(

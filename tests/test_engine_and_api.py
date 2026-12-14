@@ -578,7 +578,7 @@ def test_judge_safety_guards_fallback_and_concurrency(api_env, monkeypatch: pyte
     fb_res = client.post("/api/profiles/iris/lab/judge")
     assert fb_res.status_code == 200
     fb_data = fb_res.json()
-    assert fb_data["model_id"] == "gemini-4-hydrogen"
+    assert fb_data["model_id"] == "gemini-4-neon"
     assert list(fb_data["skill_adjustments"].keys()) == ["sh"]
     assert "s_u1_1" not in fb_data["summary_text"]
     assert "s_u1_1" not in fb_data["recommended_words"]
@@ -633,7 +633,7 @@ def test_judge_safety_guards_fallback_and_concurrency(api_env, monkeypatch: pyte
     res = client.post("/api/profiles/iris/lab/judge")
     assert res.status_code == 200
     data = res.json()
-    assert captured_calls[0]["model"] == "gemini-4-hydrogen"
+    assert captured_calls[0]["model"] == "gemini-4-neon"
     assert "4.5-year-old" in captured_calls[0]["contents"][0]
     assert "s_u1_1" not in captured_calls[0]["contents"][0]
     assert "A big fish is in a shop!" in captured_calls[0]["contents"][0]
@@ -679,7 +679,7 @@ def test_judge_safety_guards_fallback_and_concurrency(api_env, monkeypatch: pyte
 
 
 def test_judge_live_gemini_smoke_if_key_present(api_env) -> None:
-    """Optional live smoke test hitting gemini-4-hydrogen when GEMINI_API_KEY is configured."""
+    """Optional live smoke test hitting gemini-4-neon when GEMINI_API_KEY is configured."""
     if not judge.load_gemini_api_key():
         pytest.skip("No GEMINI_API_KEY configured")
 
@@ -719,7 +719,7 @@ def test_judge_live_gemini_smoke_if_key_present(api_env) -> None:
     res = client.post("/api/profiles/sandbox/lab/judge")
     assert res.status_code == 200
     body = res.json()
-    assert body["model_id"] == "gemini-4-hydrogen"
+    assert body["model_id"] == "gemini-4-neon"
     assert isinstance(body["summary_text"], str) and len(body["summary_text"]) > 10
     assert isinstance(body["skill_adjustments"], dict)
     assert isinstance(body["recommended_words"], list)
@@ -861,7 +861,7 @@ def test_auto_transcribe_on_upload_and_manual_retranscribe(
     overview = client.get("/api/profiles/sandbox/lab/overview").json()
     clip = next(c for c in overview["clips"] if c["id"] == clip_id)
     assert clip["transcript_status"] == "done"
-    assert clip["transcript_model"] == "gemini-4-hydrogen"
+    assert clip["transcript_model"] == "gemini-4-neon"
     assert clip["reading_check"]["items"][0]["status"] == "matched"
     assert clip["reading_check"]["items"][1]["status"] == "mismatch"
 
@@ -883,11 +883,11 @@ def test_auto_transcribe_on_upload_and_manual_retranscribe(
     re_tr = client.post(f"/api/profiles/sandbox/lab/clips/{clip_id}/transcribe")
     assert re_tr.status_code == 200
     assert re_tr.json()["reading_check"] == updated
-    assert re_tr.json()["transcript_model"] == "gemini-4-hydrogen"
+    assert re_tr.json()["transcript_model"] == "gemini-4-neon"
 
     # 4) Verify JSONL export carries reading_check and transcript_model
     exported = client.get("/api/profiles/sandbox/lab/export.jsonl").text.strip().splitlines()
     records = [json.loads(line) for line in exported]
     rec = next(r for r in records if r["id"] == clip_id)
     assert rec["reading_check"] == updated
-    assert rec["transcript_model"] == "gemini-4-hydrogen"
+    assert rec["transcript_model"] == "gemini-4-neon"
