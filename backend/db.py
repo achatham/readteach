@@ -440,6 +440,7 @@ CREATE TABLE IF NOT EXISTS profiles (
     avatar_id TEXT NOT NULL,
     equipped_props TEXT NOT NULL DEFAULT '[]',
     stars INTEGER NOT NULL DEFAULT 0,
+    solo_stars INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -635,6 +636,87 @@ CREATE TABLE IF NOT EXISTS srs_rewards (
     words_json TEXT NOT NULL DEFAULT '[]',
     image_url TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
+    reward_source TEXT NOT NULL DEFAULT 'srs_round',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ui_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'together',
+    node_id TEXT NOT NULL DEFAULT '',
+    screen TEXT NOT NULL DEFAULT '',
+    event_type TEXT NOT NULL,
+    target_id TEXT NOT NULL DEFAULT '',
+    client_seq INTEGER NOT NULL DEFAULT 0,
+    client_ts_ms INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE(child_id, session_id, client_seq)
+);
+
+CREATE TABLE IF NOT EXISTS learner_signals (
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    signal_key TEXT NOT NULL,
+    category TEXT NOT NULL,
+    error_score REAL NOT NULL DEFAULT 0.0,
+    severity REAL NOT NULL DEFAULT 0.0,
+    evidence_count INTEGER NOT NULL DEFAULT 0,
+    solo_attempts INTEGER NOT NULL DEFAULT 0,
+    solo_correct INTEGER NOT NULL DEFAULT 0,
+    solo_non_hasty_attempts INTEGER NOT NULL DEFAULT 0,
+    solo_non_hasty_correct INTEGER NOT NULL DEFAULT 0,
+    readiness_state TEXT NOT NULL DEFAULT 'needs_practice',
+    last_evidence_source TEXT NOT NULL DEFAULT '',
+    contrast_pairs_json TEXT NOT NULL DEFAULT '[]',
+    evidence_words_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (child_id, signal_key)
+);
+
+CREATE TABLE IF NOT EXISTS solo_playlists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    game_type TEXT NOT NULL,
+    focus_signal TEXT NOT NULL DEFAULT '',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    source_summary TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ready',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS solo_sessions (
+    session_id TEXT PRIMARY KEY,
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    playlist_id INTEGER,
+    game_type TEXT NOT NULL,
+    focus_signal TEXT NOT NULL DEFAULT '',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    items_total INTEGER NOT NULL DEFAULT 0,
+    items_completed INTEGER NOT NULL DEFAULT 0,
+    correct_count INTEGER NOT NULL DEFAULT 0,
+    hasty_count INTEGER NOT NULL DEFAULT 0,
+    abandoned INTEGER NOT NULL DEFAULT 0,
+    solo_stars_earned INTEGER NOT NULL DEFAULT 0,
+    reward_id TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    started_at TEXT NOT NULL,
+    completed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS srs_sessions (
+    session_id TEXT PRIMARY KEY,
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    plan_id INTEGER,
+    completion_mode TEXT NOT NULL DEFAULT 'full',
+    cards_completed INTEGER NOT NULL DEFAULT 0,
+    stars_earned INTEGER NOT NULL DEFAULT 0,
+    solo_stars_earned INTEGER NOT NULL DEFAULT 0,
+    reward_id TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -649,6 +731,216 @@ CREATE INDEX IF NOT EXISTS idx_srs_plans_child_status ON srs_plans(child_id, sta
 CREATE INDEX IF NOT EXISTS idx_srs_rewards_child_created ON srs_rewards(child_id, created_at DESC);
 """
 
+_MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "profiles": (
+        ("solo_stars", "INTEGER NOT NULL DEFAULT 0"),
+    ),
+    "node_progress": (
+        ("resume_index", "INTEGER NOT NULL DEFAULT 0"),
+        ("resume_state_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ),
+    "lesson_sessions": (
+        ("status", "TEXT NOT NULL DEFAULT 'active'"),
+        ("ended_at", "TEXT"),
+        ("completion_mode", "TEXT NOT NULL DEFAULT ''"),
+        ("resume_index", "INTEGER NOT NULL DEFAULT 0"),
+        ("items_completed", "INTEGER NOT NULL DEFAULT 0"),
+        ("items_total", "INTEGER NOT NULL DEFAULT 0"),
+        ("parent_note", "TEXT NOT NULL DEFAULT ''"),
+    ),
+    "trials": (
+        ("mode", "TEXT NOT NULL DEFAULT 'together'"),
+        ("solo_game_type", "TEXT NOT NULL DEFAULT ''"),
+        ("signal_key", "TEXT NOT NULL DEFAULT ''"),
+    ),
+    "showtime_pages": (
+        ("turn_role", "TEXT NOT NULL DEFAULT 'child'"),
+        ("skipped", "INTEGER NOT NULL DEFAULT 0"),
+    ),
+    "audio_clips": (
+        ("auto_transcript", "TEXT NOT NULL DEFAULT ''"),
+        ("transcript_status", "TEXT NOT NULL DEFAULT ''"),
+        ("transcript_model", "TEXT NOT NULL DEFAULT ''"),
+        ("chunk_index", "INTEGER NOT NULL DEFAULT 0"),
+        ("is_final", "INTEGER NOT NULL DEFAULT 1"),
+        ("segment_start_ms", "INTEGER NOT NULL DEFAULT 0"),
+        ("segment_end_ms", "INTEGER NOT NULL DEFAULT 0"),
+        ("mode", "TEXT NOT NULL DEFAULT 'together'"),
+        ("client_clip_key", "TEXT NOT NULL DEFAULT ''"),
+    ),
+    "llm_judgments": (
+        ("phonetic_signals_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("word_observations_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("ready_to_advance", "INTEGER"),
+        ("mastery_rationale", "TEXT NOT NULL DEFAULT ''"),
+    ),
+    "srs_rewards": (
+        ("reward_source", "TEXT NOT NULL DEFAULT 'srs_round'"),
+    ),
+    "srs_reviews": (
+        ("mode", "TEXT NOT NULL DEFAULT 'card_adult'"),
+    ),
+}
+
+_POST_MIGRATION_INDEXES: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_trials_child_mode ON trials(child_id, mode, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_clips_session_chunk ON audio_clips(child_id, session_id, chunk_index ASC)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_clips_dedup_key ON audio_clips(child_id, client_clip_key) WHERE client_clip_key != ''",
+    "CREATE INDEX IF NOT EXISTS idx_ui_events_child_session ON ui_events(child_id, session_id, client_seq)",
+    "CREATE INDEX IF NOT EXISTS idx_ui_events_child_created ON ui_events(child_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_learner_signals_child_sev ON learner_signals(child_id, severity DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_solo_playlists_child_game ON solo_playlists(child_id, game_type, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_solo_sessions_child_started ON solo_sessions(child_id, started_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_srs_sessions_child_created ON srs_sessions(child_id, created_at DESC)",
+)
+
+
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently add new columns to existing SQLite tables."""
+    for table_name, cols in _MIGRATION_COLUMNS.items():
+        existing = {
+            r["name"] for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+        }
+        for col_name, col_def in cols:
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
+
+
+def _ensure_indexes(conn: sqlite3.Connection) -> None:
+    """Create indexes that depend on migrated columns."""
+    for stmt in _POST_MIGRATION_INDEXES:
+        conn.execute(stmt)
+
+
+def seed_initial_signals_for_iris(conn: sqlite3.Connection) -> int:
+    """Seed Reader's baseline empirical phonetic & sight-leech signals ONLY if she has 0 signals."""
+    existing_cnt = int(
+        conn.execute(
+            "SELECT COUNT(*) AS cnt FROM learner_signals WHERE child_id = 'reader'"
+        ).fetchone()["cnt"]
+    )
+    if existing_cnt > 0:
+        return 0
+
+    now = utc_now_iso()
+    baseline_signals: list[tuple[str, str, float, list[str], list[list[str]], str]] = [
+        (
+            "letter_discrim:b_d_g",
+            "letter_discrim",
+            0.85,
+            ["big", "dig", "bed"],
+            [["big", "dig"], ["big", "bag"], ["bed", "bad"], ["bug", "dug"]],
+            "Initial b/d/g onset confusion observed on 'big' across audio clips and RepRead.",
+        ),
+        (
+            "short_vowel:i_a_swap",
+            "short_vowel",
+            0.82,
+            ["dish", "dash", "big", "bag"],
+            [["dish", "dash"], ["big", "bag"], ["fit", "fat"], ["sip", "sap"]],
+            "Short /i/ <-> /ae/ vowel swaps on dish/dash.",
+        ),
+        (
+            "short_vowel:a",
+            "short_vowel",
+            0.78,
+            ["has", "taps", "dash"],
+            [["cap", "cape"], ["tap", "tape"], ["hat", "hot"], ["bag", "big"]],
+            "Short 'a' letter-name /eI/ interference on CVC words (has, taps).",
+        ),
+        (
+            "short_vs_long:a_e",
+            "short_vs_long",
+            0.74,
+            ["has", "taps", "cap", "cape"],
+            [["cap", "cape"], ["tap", "tape"], ["mad", "made"]],
+            "Bidirectional short 'a' vs Magic-e a_e contrast guardrail for Unit 2.",
+        ),
+        (
+            "short_vowel:o",
+            "short_vowel",
+            0.70,
+            ["hop", "shop"],
+            [["shop", "ship"], ["hop", "hip"], ["top", "tap"]],
+            "Short 'o' letter-name /oU/ interference and o/i discrimination.",
+        ),
+        (
+            "short_vowel:e",
+            "short_vowel",
+            0.65,
+            ["red", "bed"],
+            [["bed", "bad"], ["red", "rid"], ["fed", "fat"]],
+            "Short 'e' vs 'i'/'a' discrimination on CVC words.",
+        ),
+        (
+            "coda_attention",
+            "coda_attention",
+            0.62,
+            ["hop", "has", "cap"],
+            [["hop", "hot"], ["cap", "cat"], ["fish", "fit"]],
+            "Final consonant dropping under connected-text load.",
+        ),
+    ]
+
+    inserted = 0
+    for sig_key, cat, sev, ev_words, contrast_pairs, notes in baseline_signals:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO learner_signals (
+                child_id, signal_key, category, error_score, severity, evidence_count,
+                solo_attempts, solo_correct, solo_non_hasty_attempts, solo_non_hasty_correct,
+                readiness_state, last_evidence_source, contrast_pairs_json, evidence_words_json,
+                notes, updated_at
+            ) VALUES ('reader', ?, ?, ?, ?, 1, 0, 0, 0, 0, 'needs_practice', 'empirical_seed', ?, ?, ?, ?)
+            """,
+            (
+                sig_key,
+                cat,
+                round(sev * 2.0, 3),
+                sev,
+                json.dumps(contrast_pairs),
+                json.dumps(ev_words),
+                notes,
+                now,
+            ),
+        )
+        inserted += 1
+
+    # Add top Pre-K sight leeches from Reader's SRS cards (lapse_count >= 2)
+    leech_rows = conn.execute(
+        """
+        SELECT word, lapse_count FROM srs_cards
+        WHERE child_id = 'reader' AND active = 1 AND card_type = 'sight' AND lapse_count >= 2
+        ORDER BY lapse_count DESC, word ASC
+        LIMIT 12
+        """
+    ).fetchall()
+    for row in leech_rows:
+        w = str(row["word"]).strip().lower()
+        lapses = int(row["lapse_count"])
+        sev = round(min(0.95, 0.50 + lapses * 0.025), 3)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO learner_signals (
+                child_id, signal_key, category, error_score, severity, evidence_count,
+                solo_attempts, solo_correct, solo_non_hasty_attempts, solo_non_hasty_correct,
+                readiness_state, last_evidence_source, contrast_pairs_json, evidence_words_json,
+                notes, updated_at
+            ) VALUES ('reader', ?, 'sight_leech', ?, ?, 1, 0, 0, 0, 0, 'needs_practice', 'repread_seed', '[]', ?, ?, ?)
+            """,
+            (
+                f"sight_leech:{w}",
+                round(sev * 2.0, 3),
+                sev,
+                json.dumps([w]),
+                f"Pre-K sight word leech ({lapses} RepRead lapses).",
+                now,
+            ),
+        )
+        inserted += 1
+
+    return inserted
+
 
 def init_db(db_path: Path | None = None) -> Path:
     """Create schema tables if missing and idempotently seed Reader & Sandbox profiles."""
@@ -657,24 +949,14 @@ def init_db(db_path: Path | None = None) -> Path:
 
     with db_session(resolved) as conn:
         conn.executescript(SCHEMA_SQL)
-
-        # Idempotent schema migrations for existing DBs
-        clip_cols = {
-            r["name"] for r in conn.execute("PRAGMA table_info(audio_clips)").fetchall()
-        }
-        for col_name, col_def in (
-            ("auto_transcript", "TEXT NOT NULL DEFAULT ''"),
-            ("transcript_status", "TEXT NOT NULL DEFAULT ''"),
-            ("transcript_model", "TEXT NOT NULL DEFAULT ''"),
-        ):
-            if col_name not in clip_cols:
-                conn.execute(f"ALTER TABLE audio_clips ADD COLUMN {col_name} {col_def}")
+        _ensure_columns(conn)
+        _ensure_indexes(conn)
 
         for profile_id, name, avatar_id in SEED_PROFILES:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO profiles (id, name, avatar_id, equipped_props, stars, created_at)
-                VALUES (?, ?, ?, ?, 0, ?)
+                INSERT OR IGNORE INTO profiles (id, name, avatar_id, equipped_props, stars, solo_stars, created_at)
+                VALUES (?, ?, ?, ?, 0, 0, ?)
                 """,
                 (profile_id, name, avatar_id, json.dumps([]), now),
             )
@@ -747,6 +1029,8 @@ def init_db(db_path: Path | None = None) -> Path:
                         _seed_srs_sample_deck(conn, pid, now_dt)
                 else:
                     _seed_srs_sample_deck(conn, pid, now_dt)
+
+        seed_initial_signals_for_iris(conn)
 
     return resolved
 

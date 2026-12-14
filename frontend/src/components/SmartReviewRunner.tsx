@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Brain,
   CheckCircle2,
+  Gem,
   Heart,
   HelpCircle,
   Image as ImageIcon,
@@ -26,6 +27,7 @@ import {
 import { player } from "../audio/player";
 import { recorder } from "../audio/recorder";
 import { soundFx } from "../audio/soundFx";
+import { telemetry } from "../telemetry/events";
 import type {
   Profile,
   SrsCompleteResponse,
@@ -119,6 +121,7 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
   const [roundReward, setRoundReward] = useState<SrsRewardRecord | null>(null);
   const [rewardRevealed, setRewardRevealed] = useState(false);
   const [rewardGallery, setRewardGallery] = useState<SrsRewardRecord[]>([]);
+  const [hearCuePulse, setHearCuePulse] = useState(false);
 
   const cardShownAtRef = useRef<number>(performance.now());
   const pendingReviewsRef = useRef<Promise<unknown>[]>([]);
@@ -227,6 +230,7 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
     if (!deck || !currentCard || completion) return;
     setUsedSlider(false);
     setUsedAudioHint(false);
+    setHearCuePulse(false);
     cardShownAtRef.current = performance.now();
 
     const label = `Card ${cardIdx + 1}: ${currentCard.word}`;
@@ -237,11 +241,21 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
         sessionId: deck.session_id || `srs-${deck.plan_id}`,
         nodeId: `srs_plan_${deck.plan_id}`,
         contextType: "srs_session",
+        mode: "srs",
         initialLabel: label,
       });
     } else {
       recorder.markEvent(label);
     }
+
+    const cueTimer = window.setTimeout(() => {
+      if (currentCard.word_token?.audio_url) {
+        setHearCuePulse(true);
+      }
+    }, 6000);
+    return () => {
+      window.clearTimeout(cueTimer);
+    };
   }, [deck, currentCard, cardIdx, completion, childId]);
 
   const sliderSteps = useMemo(
@@ -261,12 +275,73 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
   const handleHearWord = () => {
     if (!currentCard?.word_token?.audio_url) return;
     setUsedAudioHint(true);
+    setHearCuePulse(false);
     void player.playUrl(currentCard.word_token.audio_url);
+    if (deck) {
+      telemetry.track(childId, {
+        session_id: deck.session_id || `srs-${deck.plan_id}`,
+        mode: "srs",
+        screen: "smart_review",
+        event_type: "srs_hear_word_tap",
+        target_id: currentCard.word,
+      });
+    }
+  };
+
+  const finishRoundWithMode = async (
+    mode: "full" | "effort_reward",
+    cardsDoneCount: number
+  ) => {
+    if (!deck || finishingRound) return;
+    player.stop();
+    setFinishingRound(true);
+    try {
+      if (srsRecStartedRef.current) {
+        srsRecStartedRef.current = false;
+        await recorder.finishSessionRecording();
+      }
+      await Promise.allSettled(pendingReviewsRef.current);
+      if (mode === "effort_reward") {
+        telemetry.track(childId, {
+          session_id: deck.session_id || `srs-${deck.plan_id}`,
+          mode: "srs",
+          screen: "smart_review",
+          event_type: "srs_effort_reward_exit",
+          payload: { cards_completed: cardsDoneCount, cards_total: cards.length },
+        });
+      }
+      const res = await completeSrsRound(childId, {
+        plan_id: deck.plan_id,
+        session_id: deck.session_id,
+        completion_mode: mode,
+        cards_completed: cardsDoneCount,
+      });
+      if (res.scratch_reward && res.scratch_reward.image_url) {
+        setRoundReward(res.scratch_reward);
+      }
+      soundFx.playSuccessChime();
+      setCompletion(res);
+      onRoundCompleted?.();
+    } catch {
+      soundFx.playSuccessChime();
+      setCompletion({
+        ok: true,
+        stars_earned: mode === "effort_reward" ? 0 : 1,
+        total_stars: (profile.stars ?? 0) + (mode === "effort_reward" ? 0 : 1),
+        solo_stars_earned: mode === "effort_reward" ? 1 : 0,
+        effort_reward: mode === "effort_reward",
+        next_plan_queued: true,
+      });
+    } finally {
+      setFinishingRound(false);
+      setAdvancing(false);
+    }
   };
 
   const handleRate = async (rating: SrsRating) => {
     if (!deck || !currentCard || advancing || finishingRound) return;
     setAdvancing(true);
+    setHearCuePulse(false);
     player.stop();
 
     if (rating === "got_it") {
@@ -277,6 +352,15 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
 
     const rtMs = Math.max(0, Math.round(performance.now() - cardShownAtRef.current));
     recorder.markEvent(`Rated Card ${cardIdx + 1} (${currentCard.word}): ${rating}`);
+    telemetry.track(childId, {
+      session_id: deck.session_id || `srs-${deck.plan_id}`,
+      mode: "srs",
+      screen: "smart_review",
+      event_type: "srs_card_rated",
+      target_id: currentCard.word,
+      duration_ms: rtMs,
+      payload: { rating, used_slider: usedSlider, used_audio_hint: usedAudioHint },
+    });
 
     const savePromise = submitSrsReview(childId, {
       card_id: currentCard.card_id,
@@ -290,7 +374,8 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
     }).catch(() => undefined);
 
     pendingReviewsRef.current.push(savePromise);
-    setRoundRatings((prev) => [...prev, rating]);
+    const nextRatings = [...roundRatings, rating];
+    setRoundRatings(nextRatings);
 
     const isLast = cardIdx >= cards.length - 1;
     if (!isLast) {
@@ -299,34 +384,7 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
       return;
     }
 
-    // Finish round
-    setFinishingRound(true);
-    try {
-      if (srsRecStartedRef.current) {
-        srsRecStartedRef.current = false;
-        await recorder.finishSessionRecording();
-      }
-      await Promise.allSettled(pendingReviewsRef.current);
-      const res = await completeSrsRound(childId, {
-        plan_id: deck.plan_id,
-        session_id: deck.session_id,
-      });
-      soundFx.playSuccessChime();
-      setCompletion(res);
-      onRoundCompleted?.();
-    } catch {
-      // Still show celebration even if completion network call had a hiccup
-      soundFx.playSuccessChime();
-      setCompletion({
-        ok: true,
-        stars_earned: 1,
-        total_stars: (profile.stars ?? 0) + 1,
-        next_plan_queued: true,
-      });
-    } finally {
-      setFinishingRound(false);
-      setAdvancing(false);
-    }
+    await finishRoundWithMode("full", nextRatings.length);
   };
 
   const handleSeeGeminiConclusion = async () => {
@@ -415,10 +473,17 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
               <span>Back to Map</span>
             </button>
 
-            <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-amber-400 px-4 py-1.5 text-base font-bold text-[#2a2138] shadow">
-              <Star className="h-5 w-5 fill-white text-white" />
-              <span>+{completion.stars_earned} Star Earned!</span>
-            </span>
+            {completion.effort_reward ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-gradient-to-r from-fuchsia-500 to-amber-400 px-4 py-1.5 text-base font-bold text-white shadow">
+                <Gem className="h-5 w-5" />
+                <span>+{completion.solo_stars_earned ?? 1} Rainbow Gem!</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-white bg-amber-400 px-4 py-1.5 text-base font-bold text-[#2a2138] shadow">
+                <Star className="h-5 w-5 fill-white text-white" />
+                <span>+{completion.stars_earned} Star Earned!</span>
+              </span>
+            )}
           </div>
 
           {/* Main Celebration Card */}
@@ -433,7 +498,11 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
               <div className="flex-1">
                 <div className="inline-flex items-center gap-1.5 rounded-full bg-pink-100 px-3 py-1 text-xs font-bold uppercase tracking-wide text-pink-700">
                   <Sparkles className="h-3.5 w-3.5" />
-                  <span>Word Cards Complete!</span>
+                  <span>
+                    {completion.effort_reward
+                      ? "Great Effort on Word Cards!"
+                      : "Word Cards Complete!"}
+                  </span>
                 </div>
                 <h1 className="mt-1.5 text-2xl font-bold text-[#2a2138] sm:text-3xl">
                   Way to go, {profile.name}!
@@ -729,7 +798,7 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
           </span>
         </div>
 
-        {/* Right: REC badge + Role pill */}
+        {/* Right: REC badge + Role pill + Quiet Finish & Celebrate */}
         <div className="flex items-center justify-end gap-2">
           {isRecording && (
             <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-1 text-xs font-bold text-rose-700 shadow-sm">
@@ -742,6 +811,17 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
           >
             {roleMeta.label}
           </span>
+          <button
+            type="button"
+            data-testid="finish-celebrate-btn"
+            disabled={finishingRound || advancing}
+            onClick={() => void finishRoundWithMode("effort_reward", roundRatings.length)}
+            title="Parent: Wrap up and reveal surprise picture now"
+            className="tactile-btn flex h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white/85 px-3 text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-60"
+          >
+            <Star className="h-3.5 w-3.5 text-amber-500" />
+            <span>{finishingRound ? "Saving..." : "Finish & Celebrate"}</span>
+          </button>
         </div>
       </header>
 
@@ -759,6 +839,12 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
               scaffoldOverride={currentCard.target_scaffold}
               size="xl"
               disableWordTap={true}
+              telemetryContext={{
+                childId,
+                sessionId: deck.session_id || `srs-${deck.plan_id}`,
+                mode: "srs",
+                screen: "smart_review",
+              }}
               className="text-6xl sm:text-7xl lg:text-8xl"
             />
           </div>
@@ -797,7 +883,11 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
                 data-testid="srs-hear-word-btn"
                 onClick={handleHearWord}
                 aria-label="Hear Word"
-                className="tactile-btn flex h-11 items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 text-xs font-bold text-sky-700 shadow-sm hover:bg-sky-100"
+                className={`tactile-btn flex h-11 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold shadow-sm transition-all ${
+                  hearCuePulse
+                    ? "animate-pulse border-amber-300 bg-amber-50 text-amber-800 ring-2 ring-amber-300"
+                    : "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                }`}
               >
                 <Volume2 className="h-4 w-4" />
                 <span>Hear Word</span>

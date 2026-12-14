@@ -8,6 +8,7 @@ import statistics
 import uuid
 from typing import Any
 
+from backend import signals, srs
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANIONS,
@@ -19,7 +20,6 @@ from backend.curriculum import (
     NODES,
     PROPS,
     SILLY_BY_ID,
-    SILLY_SENTENCES,
     STICKERS,
     VIDEOS,
     WORD_DOORS_BY_NODE,
@@ -49,7 +49,11 @@ SOLO_REWARD_SCHEDULE: list[tuple[str, dict[str, str]]] = [
 
 def _median_rt_for_skill(conn, child_id: str, skill_id: str) -> int | None:
     rows = conn.execute(
-        "SELECT rt_ms FROM trials WHERE child_id = ? AND skill_id = ? AND rt_ms IS NOT NULL",
+        """
+        SELECT rt_ms FROM trials
+        WHERE child_id = ? AND skill_id = ? AND rt_ms IS NOT NULL
+          AND COALESCE(mode, 'together') = 'together'
+        """,
         (child_id, skill_id),
     ).fetchall()
     values = [int(r["rt_ms"]) for r in rows if r["rt_ms"] is not None]
@@ -85,7 +89,7 @@ def get_skills_summary(conn, child_id: str) -> list[dict[str, Any]]:
 
 
 def get_map_payload(child_id: str) -> dict[str, Any]:
-    """Assemble the World Map payload matching CONTRACT.md §5."""
+    """Assemble the World Map payload matching CONTRACT.md §5 plus solo_stars & resume_index."""
     with db_session() as conn:
         prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (child_id,)).fetchone()
         if not prof:
@@ -120,6 +124,7 @@ def get_map_payload(child_id: str) -> dict[str, Any]:
                 "stars": int(pr["stars"]) if pr else 0,
                 "intro_video_url": node["intro_video_url"],
                 "book_id": node["book_id"],
+                "resume_index": int(pr["resume_index"] or 0) if pr else 0,
             })
 
         status_by_node = {n["node_id"]: n["status"] for n in nodes_payload}
@@ -170,6 +175,7 @@ def get_map_payload(child_id: str) -> dict[str, Any]:
 
         equipped_props = json.loads(prof["equipped_props"] or "[]")
         skills_payload = get_skills_summary(conn, child_id)
+        solo_stars = int(prof["solo_stars"] or 0)
 
         return {
             "profile": {
@@ -178,6 +184,7 @@ def get_map_payload(child_id: str) -> dict[str, Any]:
                 "avatar_id": prof["avatar_id"],
                 "equipped_props": equipped_props,
                 "stars": int(prof["stars"]),
+                "solo_stars": solo_stars,
             },
             "companions": COMPANIONS,
             "nodes": nodes_payload,
@@ -187,11 +194,106 @@ def get_map_payload(child_id: str) -> dict[str, Any]:
             "stickers": stickers_payload,
             "props": props_payload,
             "total_stars": int(prof["stars"]),
+            "solo_stars": solo_stars,
         }
 
 
-def start_lesson(child_id: str, node_id: str) -> dict[str, Any]:
-    """Build a randomized, adaptive 8-10 item solo lesson or Showtime book session."""
+def _build_adaptive_lesson_items(
+    node_id: str,
+    node: dict[str, Any],
+    skill_id: str,
+    skill_rows: dict[str, Any],
+    recommended_words: set[str],
+) -> list[dict[str, Any]]:
+    primary_skill = skill_rows[skill_id]
+    scaffold_level = int(primary_skill["scaffold_level"])
+    extra_rep_weight = float(primary_skill["extra_rep_weight"])
+    mastery_score = float(primary_skill["mastery_score"])
+
+    items: list[dict[str, Any]] = []
+    # 1. Switch-It chain (5-6 items)
+    switch_items = build_switch_it_chain(node_id, scaffold_level=scaffold_level)
+    items.extend(switch_items)
+
+    # Budget total solo lesson strictly to 8-10 items
+    if extra_rep_weight >= 1.3 or mastery_score < 0.35:
+        desired_total = 10
+    elif extra_rep_weight < 0.85 and mastery_score > 0.7:
+        desired_total = 8
+    else:
+        desired_total = 9
+
+    target_total = max(len(switch_items) + 3, desired_total)
+    target_total = max(8, min(10, target_total))
+
+    silly_budget = 2 if (target_total - len(switch_items)) >= 4 else 1
+    door_budget = target_total - len(switch_items) - silly_budget
+
+    # 2. Word Doors adapted by skill mastery, extra_rep_weight, and LLM recommended_words
+    node_doors = list(WORD_DOORS_BY_NODE[node_id])
+    skill_doors = [d for d in node_doors if d.skill_id == skill_id]
+    bd_doors = [d for d in node_doors if d.skill_id == "cvc_bd"]
+
+    if recommended_words:
+        skill_doors.sort(
+            key=lambda d: (
+                0
+                if (
+                    d.target.lower() in recommended_words
+                    or any(w.lower() in recommended_words for w, _ in d.distractors)
+                )
+                else 1
+            )
+        )
+
+    bd_state = skill_rows.get("cvc_bd")
+    include_bd = bool(
+        bd_doors
+        and bd_state
+        and door_budget >= 2
+        and (float(bd_state["extra_rep_weight"]) > 1.15 or float(bd_state["mastery_score"]) < 0.75)
+    )
+    primary_door_count = door_budget - (1 if include_bd else 0)
+    selected_doors = list(skill_doors[:primary_door_count])
+
+    if len(selected_doors) < primary_door_count:
+        seen_targets = {d.target for d in selected_doors}
+        unit = node["unit"]
+        for sib_id, sib_specs in WORD_DOORS_BY_NODE.items():
+            if NODE_BY_ID[sib_id]["unit"] != unit or sib_id == node_id:
+                continue
+            for spec in sib_specs:
+                if spec.skill_id == skill_id and spec.target not in seen_targets:
+                    selected_doors.append(spec)
+                    seen_targets.add(spec.target)
+                    if len(selected_doors) >= primary_door_count:
+                        break
+            if len(selected_doors) >= primary_door_count:
+                break
+
+    for spec in selected_doors:
+        items.append(build_word_door_item(spec, scaffold_level=scaffold_level))
+    if include_bd:
+        items.append(build_word_door_item(bd_doors[0], scaffold_level=int(bd_state["scaffold_level"])))
+
+    # 3. Silly Sentence match
+    silly_ids = list(NODE_SILLY_IDS[node_id])[:silly_budget]
+    for sid in silly_ids:
+        items.append(build_silly_match_item(sid, scaffold_level=scaffold_level))
+
+    # P0-2: Shuffle tile_bank and choices so index 0 is never deterministically the answer
+    for idx, item in enumerate(items, start=1):
+        item["item_id"] = f"item_{idx}"
+        if item["activity_type"] == "switch_it":
+            random.shuffle(item["tile_bank"])
+        elif item["activity_type"] in ("word_doors", "silly_match"):
+            random.shuffle(item["choices"])
+
+    return items
+
+
+def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[str, Any]:
+    """Build or resume an adaptive 8-10 item Together lesson or Showtime book session."""
     if node_id not in NODE_BY_ID:
         raise KeyError(f"Unknown node_id: {node_id}")
 
@@ -220,8 +322,6 @@ def start_lesson(child_id: str, node_id: str) -> dict[str, Any]:
         }
         primary_skill = skill_rows[skill_id]
         scaffold_level = int(primary_skill["scaffold_level"])
-        extra_rep_weight = float(primary_skill["extra_rep_weight"])
-        mastery_score = float(primary_skill["mastery_score"])
         skill_scaffolds = {sid: int(r["scaffold_level"]) for sid, r in skill_rows.items()}
 
         latest_judgment = conn.execute(
@@ -243,8 +343,28 @@ def start_lesson(child_id: str, node_id: str) -> dict[str, Any]:
                 (child_id, node_id),
             )
 
+        node_resume_idx = int(prog["resume_index"] or 0)
+        if not resume and node_resume_idx > 0:
+            conn.execute(
+                "UPDATE node_progress SET resume_index = 0 WHERE child_id = ? AND node_id = ?",
+                (child_id, node_id),
+            )
+            node_resume_idx = 0
+
+        latest_unfinished = conn.execute(
+            """
+            SELECT * FROM lesson_sessions
+            WHERE child_id = ? AND node_id = ? AND status != 'completed'
+            ORDER BY started_at DESC, rowid DESC
+            LIMIT 1
+            """,
+            (child_id, node_id),
+        ).fetchone()
+
         items: list[dict[str, Any]] = []
         book_payload: dict[str, Any] | None = None
+        resume_index = 0
+        has_bookmark = False
 
         if node["node_type"] == "showtime":
             book_id = node["book_id"]
@@ -258,92 +378,63 @@ def start_lesson(child_id: str, node_id: str) -> dict[str, Any]:
                 unlocked=bool(b_row and b_row["unlocked"]),
                 skill_scaffolds=skill_scaffolds,
             )
+            items_total = len(book_payload["pages"])
+            if (
+                resume
+                and node_resume_idx > 0
+                and latest_unfinished
+                and int(latest_unfinished["resume_index"] or 0) > 0
+            ):
+                sess_res = int(latest_unfinished["resume_index"])
+                resume_index = max(0, min(items_total - 1, sess_res))
+                has_bookmark = resume_index > 0
         else:
-            # 1. Switch-It chain (5-6 items)
-            switch_items = build_switch_it_chain(node_id, scaffold_level=scaffold_level)
-            items.extend(switch_items)
+            reused_items: list[dict[str, Any]] | None = None
+            if (
+                resume
+                and node_resume_idx > 0
+                and latest_unfinished
+                and int(latest_unfinished["resume_index"] or 0) > 0
+            ):
+                try:
+                    candidate = json.loads(latest_unfinished["items_json"] or "[]")
+                    if (
+                        isinstance(candidate, list)
+                        and len(candidate) >= 1
+                        and 0 < int(latest_unfinished["resume_index"]) < len(candidate)
+                    ):
+                        reused_items = candidate
+                except (ValueError, TypeError):
+                    reused_items = None
 
-            # Budget total solo lesson strictly to 8-10 items
-            if extra_rep_weight >= 1.3 or mastery_score < 0.35:
-                desired_total = 10
-            elif extra_rep_weight < 0.85 and mastery_score > 0.7:
-                desired_total = 8
+            if reused_items is not None:
+                items = reused_items
+                resume_index = int(latest_unfinished["resume_index"])
+                has_bookmark = True
             else:
-                desired_total = 9
-
-            target_total = max(len(switch_items) + 3, desired_total)
-            target_total = max(8, min(10, target_total))
-
-            silly_budget = 2 if (target_total - len(switch_items)) >= 4 else 1
-            door_budget = target_total - len(switch_items) - silly_budget
-
-            # 2. Word Doors adapted by skill mastery, extra_rep_weight, and LLM recommended_words
-            node_doors = list(WORD_DOORS_BY_NODE[node_id])
-            skill_doors = [d for d in node_doors if d.skill_id == skill_id]
-            bd_doors = [d for d in node_doors if d.skill_id == "cvc_bd"]
-
-            if recommended_words:
-                skill_doors.sort(
-                    key=lambda d: (
-                        0
-                        if (
-                            d.target.lower() in recommended_words
-                            or any(w.lower() in recommended_words for w, _ in d.distractors)
-                        )
-                        else 1
-                    )
+                items = _build_adaptive_lesson_items(
+                    node_id, node, skill_id, skill_rows, recommended_words
                 )
-
-            bd_state = skill_rows.get("cvc_bd")
-            include_bd = bool(
-                bd_doors
-                and bd_state
-                and door_budget >= 2
-                and (float(bd_state["extra_rep_weight"]) > 1.15 or float(bd_state["mastery_score"]) < 0.75)
-            )
-            primary_door_count = door_budget - (1 if include_bd else 0)
-            selected_doors = list(skill_doors[:primary_door_count])
-
-            if len(selected_doors) < primary_door_count:
-                seen_targets = {d.target for d in selected_doors}
-                unit = node["unit"]
-                for sib_id, sib_specs in WORD_DOORS_BY_NODE.items():
-                    if NODE_BY_ID[sib_id]["unit"] != unit or sib_id == node_id:
-                        continue
-                    for spec in sib_specs:
-                        if spec.skill_id == skill_id and spec.target not in seen_targets:
-                            selected_doors.append(spec)
-                            seen_targets.add(spec.target)
-                            if len(selected_doors) >= primary_door_count:
-                                break
-                    if len(selected_doors) >= primary_door_count:
-                        break
-
-            for spec in selected_doors:
-                items.append(build_word_door_item(spec, scaffold_level=scaffold_level))
-            if include_bd:
-                items.append(build_word_door_item(bd_doors[0], scaffold_level=int(bd_state["scaffold_level"])))
-
-            # 3. Silly Sentence match
-            silly_ids = list(NODE_SILLY_IDS[node_id])[:silly_budget]
-            for sid in silly_ids:
-                items.append(build_silly_match_item(sid, scaffold_level=scaffold_level))
-
-            # P0-2: Shuffle tile_bank and choices so index 0 is never deterministically the answer
-            for idx, item in enumerate(items, start=1):
-                item["item_id"] = f"item_{idx}"
-                if item["activity_type"] == "switch_it":
-                    random.shuffle(item["tile_bank"])
-                elif item["activity_type"] in ("word_doors", "silly_match"):
-                    random.shuffle(item["choices"])
+            items_total = len(items)
 
         session_id = str(uuid.uuid4())
         conn.execute(
             """
-            INSERT INTO lesson_sessions (session_id, child_id, node_id, skill_id, started_at, items_json)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO lesson_sessions (
+                session_id, child_id, node_id, skill_id, started_at, items_json,
+                status, resume_index, items_total
+            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
             """,
-            (session_id, child_id, node_id, skill_id, utc_now_iso(), json.dumps(items)),
+            (
+                session_id,
+                child_id,
+                node_id,
+                skill_id,
+                utc_now_iso(),
+                json.dumps(items),
+                resume_index,
+                items_total,
+            ),
         )
 
         return {
@@ -356,11 +447,14 @@ def start_lesson(child_id: str, node_id: str) -> dict[str, Any]:
             "scaffold_level": scaffold_level,
             "items": items,
             "book": book_payload,
+            "resume_index": resume_index,
+            "has_bookmark": has_bookmark,
+            "items_total": items_total,
         }
 
 
 def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Persist a single trial, update adaptive mastery & scaffold fading/bumping, and flag hasty taps."""
+    """Persist a single trial (mode='together'|'solo'), isolating solo trials from skill_state."""
     session_id = str(payload["session_id"])
     node_id = str(payload["node_id"])
     skill_id = str(payload["skill_id"])
@@ -375,7 +469,21 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     distractor_chosen = payload.get("distractor_chosen")
     audio_clip_id = payload.get("audio_clip_id")
 
-    hasty_tap = first_tap_ms is not None and first_tap_ms < 1200 and not correct
+    mode = str(payload.get("mode") or "together").strip().lower()
+    if mode not in {"together", "solo"}:
+        raise ValueError("mode must be 'together' or 'solo'")
+    solo_game_type = str(payload.get("solo_game_type") or "").strip()
+    signal_key = str(payload.get("signal_key") or "").strip()
+
+    explicit_hasty = payload.get("hasty_tap")
+    if explicit_hasty is None and isinstance(response_json, dict):
+        explicit_hasty = response_json.get("hasty_tap")
+
+    if mode == "solo":
+        hasty_tap = bool(explicit_hasty) or (first_tap_ms is not None and first_tap_ms < 1200)
+    else:
+        hasty_tap = bool(explicit_hasty) or (first_tap_ms is not None and first_tap_ms < 1200 and not correct)
+
     assisted = bool(
         response_json.get("assisted") is True
         or response_json.get("hint_used") is True
@@ -406,7 +514,7 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             "SELECT * FROM skill_state WHERE child_id = ? AND skill_id = ?",
             (child_id, skill_id),
         ).fetchone()
-        if not skill_row:
+        if mode == "together" and not skill_row:
             raise KeyError(f"Unknown skill_id: {skill_id} for {child_id}")
 
         cur = conn.execute(
@@ -415,8 +523,8 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                 child_id, session_id, node_id, skill_id, activity_type,
                 target_word, prompt_text, scaffold_level, response_json,
                 correct, rt_ms, first_tap_ms, hasty_tap, distractor_chosen,
-                confusion_tag, audio_clip_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                confusion_tag, audio_clip_id, mode, solo_game_type, signal_key, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 child_id,
@@ -435,11 +543,51 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                 distractor_chosen,
                 confusion_tag,
                 audio_clip_id,
+                mode,
+                solo_game_type,
+                signal_key,
                 now,
             ),
         )
         trial_id = int(cur.lastrowid)
 
+        if mode == "solo":
+            sig_state = signals.record_solo_trial_signal(
+                conn,
+                child_id,
+                signal_key=signal_key,
+                target_word=target_word,
+                correct=correct,
+                hasty_tap=hasty_tap,
+                solo_game_type=solo_game_type,
+                now_iso=now,
+            )
+            unchanged_skill = (
+                {
+                    "skill_id": skill_id,
+                    "mastery_score": float(skill_row["mastery_score"]),
+                    "scaffold_level": int(skill_row["scaffold_level"]),
+                    "streak": int(skill_row["streak"]),
+                }
+                if skill_row
+                else {
+                    "skill_id": skill_id,
+                    "mastery_score": 0.0,
+                    "scaffold_level": trial_scaffold,
+                    "streak": 0,
+                }
+            )
+            return {
+                "trial_id": trial_id,
+                "skill_state": unchanged_skill,
+                "scaffold_changed": None,
+                "queue_retry": not correct,
+                "hasty_tap": hasty_tap,
+                "hasty_audio_url": "/api/media/audio/prompts/hasty_slow.mp3",
+                "signal_state": sig_state,
+            }
+
+        assert skill_row is not None
         old_scaffold = int(skill_row["scaffold_level"])
         new_scaffold = old_scaffold
         streak = int(skill_row["streak"])
@@ -496,7 +644,7 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                 conn.execute(
                     """
                     SELECT COUNT(*) AS cnt FROM trials
-                    WHERE child_id = ? AND session_id = ? AND skill_id = ? AND correct = 0
+                    WHERE child_id = ? AND session_id = ? AND skill_id = ? AND correct = 0 AND COALESCE(mode, 'together') = 'together'
                     """,
                     (child_id, session_id, skill_id),
                 ).fetchone()["cnt"]
@@ -505,6 +653,18 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                 new_scaffold = old_scaffold + 1
                 scaffold_changed = f"S{old_scaffold}->S{new_scaffold}"
             queue_retry = True
+
+        if not correct or hasty_tap:
+            signals.record_together_trial_signal(
+                conn,
+                child_id,
+                target_word=target_word,
+                distractor_chosen=distractor_chosen,
+                confusion_tag=confusion_tag,
+                hasty_tap=hasty_tap,
+                skill_id=skill_id,
+                now_iso=now,
+            )
 
         conn.execute(
             """
@@ -531,12 +691,114 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         }
 
 
-def complete_lesson(child_id: str, node_id: str, session_id: str | None = None) -> dict[str, Any]:
-    """Mark a node completed, unlock next node / Showtime book, and award deterministic Present (no duplicates on replay)."""
+def _evaluate_solo_mastery(
+    sess_trials: list[Any],
+    items_completed: int | None,
+    items_total: int | None,
+) -> bool:
+    """Evaluate mastery for a solo-type lesson session: >=75% first-try OR >=80% total (with >=80% completion if items_total > 0)."""
+    total = len(sess_trials)
+    correct_total = sum(1 for r in sess_trials if int(r["correct"]) == 1)
+
+    groups: list[list[tuple[bool, bool]]] = []
+    current_key: str | None = None
+    last_was_correct = True
+
+    for row in sess_trials:
+        try:
+            resp = json.loads(row["response_json"] or "{}")
+            if not isinstance(resp, dict):
+                resp = {}
+        except (ValueError, TypeError):
+            resp = {}
+
+        is_correct = int(row["correct"]) == 1
+        attempts = int(resp.get("attempts", 1) or 1)
+        assisted = bool(resp.get("assisted") is True or resp.get("hint_used") is True)
+        first_try_ok = is_correct and attempts <= 1 and not assisted
+
+        raw_item_id = str(resp.get("item_id") or "").strip()
+        if raw_item_id:
+            item_key = f"id:{raw_item_id.removesuffix('_retry')}"
+            if item_key != current_key:
+                groups.append([])
+                current_key = item_key
+            groups[-1].append((is_correct, first_try_ok))
+        else:
+            fallback_key = f"{row['activity_type']}:{row['target_word']}"
+            if fallback_key != current_key or last_was_correct:
+                groups.append([])
+                current_key = fallback_key
+            groups[-1].append((is_correct, first_try_ok))
+        last_was_correct = is_correct
+
+    unique_items = len(groups)
+    first_try_correct = sum(1 for g in groups if g and g[0][1])
+    unique_solved = sum(1 for g in groups if any(ok for ok, _ in g))
+
+    if items_total is not None and items_total > 0:
+        completed_cnt = items_completed if items_completed is not None else unique_solved
+        if (completed_cnt / items_total) < 0.80:
+            return False
+
+    if unique_items > 0 and (first_try_correct / unique_items) >= 0.75:
+        return True
+    if total > 0 and (correct_total / total) >= 0.80:
+        return True
+    return False
+
+
+def _evaluate_showtime_mastery(conn, child_id: str, book_id: str) -> bool:
+    """Evaluate Showtime mastery: all 5 distinct non-skipped pages graded, <=1 tricky, >=60% got_it."""
+    total_book_pages = len(BOOK_BY_ID[book_id]["pages"])
+    rows = conn.execute(
+        """
+        SELECT page_num, adult_rating, COALESCE(skipped, 0) AS skipped
+        FROM showtime_pages
+        WHERE child_id = ? AND book_id = ?
+        ORDER BY id ASC
+        """,
+        (child_id, book_id),
+    ).fetchall()
+
+    latest_by_page: dict[int, str] = {}
+    for r in rows:
+        if int(r["skipped"] or 0) == 1:
+            continue
+        latest_by_page[int(r["page_num"])] = str(r["adult_rating"])
+
+    total_graded = len(latest_by_page)
+    if total_graded < total_book_pages or total_graded == 0:
+        return False
+
+    tricky_count = sum(1 for rating in latest_by_page.values() if rating == "tricky")
+    got_it_count = sum(1 for rating in latest_by_page.values() if rating == "got_it")
+    return tricky_count <= 1 and (got_it_count / total_graded) >= 0.60
+
+
+def complete_lesson(
+    child_id: str,
+    node_id: str,
+    session_id: str | None = None,
+    *,
+    completion_mode: str = "auto",
+    resume_index: int = 0,
+    items_completed: int | None = None,
+    items_total: int | None = None,
+    parent_note: str = "",
+) -> dict[str, Any]:
+    """Complete a lesson/Showtime with mastery gating or effort_reward celebration without advancing."""
     if node_id not in NODE_BY_ID:
         raise KeyError(f"Unknown node_id: {node_id}")
+    mode = (completion_mode or "auto").strip().lower()
+    if mode not in {"auto", "effort_reward", "mastered"}:
+        raise ValueError("completion_mode must be 'auto', 'effort_reward', or 'mastered'")
+
     node = NODE_BY_ID[node_id]
     now = utc_now_iso()
+    clean_resume = max(0, int(resume_index or 0))
+    needs_gen_id: str | None = None
+    needs_refill = False
 
     with db_session() as conn:
         prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (child_id,)).fetchone()
@@ -553,19 +815,197 @@ def complete_lesson(child_id: str, node_id: str, session_id: str | None = None) 
             raise PermissionError(f"Node {node_id} is locked for {child_id}")
 
         was_completed = prog["status"] == "completed"
+
+        sess_trials: list[Any] = []
+        sess_pages_count = 0
+        if session_id:
+            sess_trials = conn.execute(
+                """
+                SELECT * FROM trials
+                WHERE child_id = ? AND session_id = ? AND COALESCE(mode, 'together') = 'together'
+                ORDER BY id ASC
+                """,
+                (child_id, session_id),
+            ).fetchall()
+            sess_pages_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM showtime_pages WHERE child_id = ? AND session_id = ?",
+                    (child_id, session_id),
+                ).fetchone()["cnt"]
+            )
+
+        if mode == "effort_reward":
+            mastered = False
+        elif mode == "mastered":
+            mastered = True
+        else:
+            # auto mode
+            if len(sess_trials) == 0 and sess_pages_count == 0:
+                if (
+                    items_total is not None
+                    and items_total > 0
+                    and items_completed is not None
+                    and (items_completed / items_total) < 0.80
+                ):
+                    mastered = False
+                else:
+                    # Synthetic API completion without logged trials/pages
+                    mastered = True
+            elif node["node_type"] == "showtime":
+                mastered = _evaluate_showtime_mastery(conn, child_id, node["book_id"])
+            else:
+                mastered = _evaluate_solo_mastery(sess_trials, items_completed, items_total)
+
+        activity_count = int(
+            conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM trials WHERE child_id = ?)
+                    + (SELECT COUNT(*) FROM showtime_pages WHERE child_id = ?)
+                    + (SELECT COUNT(*) FROM audio_clips WHERE child_id = ?) AS cnt
+                """,
+                (child_id, child_id, child_id),
+            ).fetchone()["cnt"]
+        )
+
+        if not mastered:
+            # Effort celebration: NEVER advance or unlock next_node_id
+            stars_earned = 0
+            new_total_stars = int(prof["stars"])
+            solo_stars_earned = 1
+            new_total_solo_stars = int(prof["solo_stars"] or 0) + 1
+            conn.execute(
+                "UPDATE profiles SET solo_stars = ? WHERE id = ?",
+                (new_total_solo_stars, child_id),
+            )
+
+            saved_resume = clean_resume if mode == "effort_reward" else 0
+            sess_status = "victory_early" if mode == "effort_reward" else "effort_reward"
+            if not was_completed:
+                conn.execute(
+                    "UPDATE node_progress SET resume_index = ? WHERE child_id = ? AND node_id = ?",
+                    (saved_resume, child_id, node_id),
+                )
+
+            if session_id:
+                conn.execute(
+                    """
+                    UPDATE lesson_sessions
+                    SET completed_at = ?, ended_at = ?, status = ?, completion_mode = ?,
+                        resume_index = ?, items_completed = ?, items_total = ?, parent_note = ?
+                    WHERE session_id = ? AND child_id = ?
+                    """,
+                    (
+                        now,
+                        now,
+                        sess_status,
+                        mode,
+                        saved_resume,
+                        max(0, int(items_completed)) if items_completed is not None else 0,
+                        max(0, int(items_total)) if items_total is not None else 0,
+                        parent_note.strip(),
+                        session_id,
+                        child_id,
+                    ),
+                )
+
+            if node["node_type"] == "showtime" and ((items_completed or 0) >= 2 or saved_resume >= 2):
+                book_id = node["book_id"]
+                conn.execute(
+                    """
+                    UPDATE book_unlocks
+                    SET unlocked = 1, unlocked_at = COALESCE(unlocked_at, ?)
+                    WHERE child_id = ? AND book_id = ?
+                    """,
+                    (now, child_id, book_id),
+                )
+
+            reward_sess = session_id or f"early_{node_id}_{uuid.uuid4().hex[:8]}"
+            scratch_reward = srs.claim_buffered_reward_for_source(
+                child_id,
+                session_id=reward_sess,
+                words=[],
+                reward_source="together_early",
+                conn=conn,
+            )
+            if scratch_reward.pop("_needs_generation", False):
+                needs_gen_id = scratch_reward["reward_id"]
+            needs_refill = bool(scratch_reward.pop("_needs_refill", False))
+            scratch_reward.pop("buffered_remaining", None)
+
+            reward = {
+                "reward_type": "effort_celebration",
+                "item_id": "effort_celebration",
+                "name": "Amazing Effort!",
+                "image_url": None,
+                "dance_style": DANCE_STYLES[new_total_solo_stars % len(DANCE_STYLES)],
+                "scratch_reward": scratch_reward,
+            }
+
+            if mode == "effort_reward":
+                mastery_message = (
+                    "Amazing effort! Your spot is saved — this step unlocks once mastered!"
+                )
+            elif node["node_type"] == "showtime":
+                mastery_message = (
+                    "Great reading! Finish all 5 pages with at most 1 tricky page to unlock the next adventure."
+                )
+            else:
+                mastery_message = (
+                    "Great effort! Let's practice these sounds a little more before moving on."
+                )
+
+            res: dict[str, Any] = {
+                "node_id": node_id,
+                "stars_earned": stars_earned,
+                "total_stars": new_total_stars,
+                "solo_stars_earned": solo_stars_earned,
+                "total_solo_stars": new_total_solo_stars,
+                "next_node_id": None,
+                "advanced": False,
+                "mastered": False,
+                "effort_reward": True,
+                "resume_index": saved_resume,
+                "mastery_message": mastery_message,
+                "reward": reward,
+                "judge_queued": activity_count > 0 or mode == "effort_reward",
+            }
+            if needs_gen_id:
+                res["_reward_needs_generation_id"] = needs_gen_id
+            if needs_refill:
+                res["_reward_needs_refill"] = True
+            return res
+
+        # Mastered (or explicit completion_mode='mastered')
         stars_earned = 0 if was_completed else 1
         new_total_stars = int(prof["stars"]) + stars_earned
+        solo_stars_earned = 0
+        new_total_solo_stars = int(prof["solo_stars"] or 0)
 
         if session_id:
             conn.execute(
-                "UPDATE lesson_sessions SET completed_at = ? WHERE session_id = ? AND child_id = ?",
-                (now, session_id, child_id),
+                """
+                UPDATE lesson_sessions
+                SET completed_at = ?, ended_at = ?, status = 'completed', completion_mode = ?,
+                    resume_index = 0, items_completed = ?, items_total = ?, parent_note = ?
+                WHERE session_id = ? AND child_id = ?
+                """,
+                (
+                    now,
+                    now,
+                    mode,
+                    max(0, int(items_completed)) if items_completed is not None else 0,
+                    max(0, int(items_total)) if items_total is not None else 0,
+                    parent_note.strip(),
+                    session_id,
+                    child_id,
+                ),
             )
 
         conn.execute(
             """
             UPDATE node_progress
-            SET status = 'completed', stars = 1, completed_at = COALESCE(completed_at, ?)
+            SET status = 'completed', stars = 1, resume_index = 0, completed_at = COALESCE(completed_at, ?)
             WHERE child_id = ? AND node_id = ?
             """,
             (now, child_id, node_id),
@@ -588,7 +1028,6 @@ def complete_lesson(child_id: str, node_id: str, session_id: str | None = None) 
                 (child_id, next_node_id),
             )
 
-        # Ensure book unlock on Showtime even on replay
         if node["node_type"] == "showtime":
             book_id = node["book_id"]
             conn.execute(
@@ -601,7 +1040,6 @@ def complete_lesson(child_id: str, node_id: str, session_id: str | None = None) 
             )
 
         if was_completed:
-            # No duplicate rows in `rewards` on replay
             reward = {
                 "reward_type": "dance",
                 "item_id": f"dance_{node_id}",
@@ -612,6 +1050,7 @@ def complete_lesson(child_id: str, node_id: str, session_id: str | None = None) 
                     else None
                 ),
                 "dance_style": DANCE_STYLES[idx % len(DANCE_STYLES)],
+                "scratch_reward": None,
             }
         elif node["node_type"] == "showtime":
             book_id = node["book_id"]
@@ -622,6 +1061,7 @@ def complete_lesson(child_id: str, node_id: str, session_id: str | None = None) 
                 "name": f"Golden Book: {book_info['title']}",
                 "image_url": f"/api/media/art/books/{book_id}_p1.png",
                 "dance_style": "fairy_spin",
+                "scratch_reward": None,
             }
             conn.execute(
                 """
@@ -657,6 +1097,7 @@ def complete_lesson(child_id: str, node_id: str, session_id: str | None = None) 
                 "name": r_item["name"],
                 "image_url": r_item["image_url"],
                 "dance_style": dance_style,
+                "scratch_reward": None,
             }
             conn.execute(
                 """
@@ -675,23 +1116,21 @@ def complete_lesson(child_id: str, node_id: str, session_id: str | None = None) 
                 ),
             )
 
-        activity_count = int(
-            conn.execute(
-                """
-                SELECT
-                    (SELECT COUNT(*) FROM trials WHERE child_id = ?)
-                    + (SELECT COUNT(*) FROM showtime_pages WHERE child_id = ?)
-                    + (SELECT COUNT(*) FROM audio_clips WHERE child_id = ?) AS cnt
-                """,
-                (child_id, child_id, child_id),
-            ).fetchone()["cnt"]
+        mastery_message = (
+            "Awesome replay! Keep shining!" if was_completed else "Mastered! Next step unlocked!"
         )
-
         return {
             "node_id": node_id,
             "stars_earned": stars_earned,
             "total_stars": new_total_stars,
+            "solo_stars_earned": solo_stars_earned,
+            "total_solo_stars": new_total_solo_stars,
             "next_node_id": next_node_id,
+            "advanced": True,
+            "mastered": True,
+            "effort_reward": False,
+            "resume_index": 0,
+            "mastery_message": mastery_message,
             "reward": reward,
             "judge_queued": activity_count > 0,
         }

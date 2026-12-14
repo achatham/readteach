@@ -3,6 +3,7 @@ import { ArrowLeft, Mic, Star } from "lucide-react";
 import { completeLesson } from "../api";
 import { player } from "../audio/player";
 import { recorder } from "../audio/recorder";
+import { telemetry } from "../telemetry/events";
 import type {
   LessonCompleteResponse,
   LessonItem,
@@ -62,11 +63,18 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
   onLessonCompleted,
   onOpenStickerCastle,
 }) => {
+  const initialResumeIdx =
+    lesson.resume_index && lesson.resume_index > 0 && lesson.items.length > 0
+      ? Math.min(lesson.resume_index, lesson.items.length - 1)
+      : 0;
+
   const [showIntro, setShowIntro] = useState<boolean>(
-    Boolean(lesson.show_intro_video && lesson.intro_video_url)
+    Boolean(
+      lesson.show_intro_video && lesson.intro_video_url && initialResumeIdx === 0
+    )
   );
   const [queue, setQueue] = useState<LessonItem[]>(lesson.items);
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(initialResumeIdx);
   const [completion, setCompletion] = useState<LessonCompleteResponse | null>(null);
   const [finishing, setFinishing] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
@@ -103,12 +111,14 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
         sessionId: lesson.session_id,
         nodeId: lesson.node_id,
         contextType: "reading_session",
+        mode: "together",
         initialLabel: label,
       });
     } else {
       recorder.markEvent(label);
     }
   }, [showIntro, finishing, completion, currentItem, childId, lesson.session_id, lesson.node_id]);
+
   const prevItem =
     index > 0 && queue[index - 1]?.activity_type === "switch_it"
       ? (queue[index - 1] as SwitchItItem)
@@ -118,11 +128,56 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
     queue.findIndex((q) => q.prompt_audio_url === currentItem?.prompt_audio_url) ===
       index;
 
+  const finishLessonWithMode = async (
+    mode: "auto" | "effort_reward",
+    resumeIdx: number,
+    itemsCompleted: number,
+    itemsTotal: number
+  ) => {
+    if (finishing) return;
+    player.stop();
+    setFinishing(true);
+    try {
+      if (sessionRecStartedRef.current) {
+        sessionRecStartedRef.current = false;
+        await recorder.finishSessionRecording();
+      }
+      if (mode === "effort_reward") {
+        telemetry.track(childId, {
+          session_id: lesson.session_id,
+          mode: "together",
+          node_id: lesson.node_id,
+          screen: "lesson",
+          event_type: "effort_reward_exit",
+          payload: { resume_index: resumeIdx, items_completed: itemsCompleted, items_total: itemsTotal },
+        });
+      }
+      const done = await completeLesson(childId, lesson.node_id, {
+        session_id: lesson.session_id,
+        completion_mode: mode,
+        resume_index: resumeIdx,
+        items_completed: itemsCompleted,
+        items_total: itemsTotal,
+      });
+      setCompletion(done);
+      onLessonCompleted();
+    } catch (err) {
+      setFinishing(false);
+      throw err;
+    }
+  };
+
   const handleItemComplete = async (result: TrialResponse | null): Promise<void> => {
     const item = queue[index];
     let updatedQueue = queue;
 
-    if (item && result?.queue_retry && !retriedIdsRef.current.has(item.item_id)) {
+    // Cap _retry additions to max 1 per session to avoid fatiguing young learners
+    if (
+      item &&
+      result?.queue_retry &&
+      retriedIdsRef.current.size < 1 &&
+      !retriedIdsRef.current.has(item.item_id)
+    ) {
       retriedIdsRef.current.add(item.item_id);
       const nextScaffold =
         result.skill_state?.scaffold_level ?? item.scaffold_level;
@@ -140,20 +195,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
       return;
     }
 
-    if (finishing) return;
-    setFinishing(true);
-    try {
-      if (sessionRecStartedRef.current) {
-        sessionRecStartedRef.current = false;
-        await recorder.finishSessionRecording();
-      }
-      const done = await completeLesson(childId, lesson.node_id, lesson.session_id);
-      setCompletion(done);
-      onLessonCompleted();
-    } catch (err) {
-      setFinishing(false);
-      throw err;
-    }
+    await finishLessonWithMode("auto", 0, updatedQueue.length, updatedQueue.length);
   };
 
   if (completion) {
@@ -169,7 +211,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
 
   return (
     <div className="safe-area-shell relative flex h-full w-full flex-col overflow-hidden bg-gradient-to-br from-[#fff5e4] via-[#fef2f8] to-[#e0f2fe]">
-      <header className="flex items-center justify-between gap-4 px-4 pt-3 sm:px-6">
+      <header className="flex items-center justify-between gap-3 px-4 pt-3 sm:px-6">
         <button
           type="button"
           onClick={() => {
@@ -204,7 +246,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
           ))}
         </div>
 
-        <div className="flex min-w-[5rem] items-center justify-end gap-2 text-sm font-bold text-slate-500">
+        <div className="flex items-center justify-end gap-2 text-sm font-bold text-slate-500">
           {isRecording && (
             <span
               title="Listening & recording session for Parent Lab"
@@ -217,13 +259,28 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
           <span>
             {Math.min(index + 1, Math.max(1, queue.length))} / {Math.max(1, queue.length)}
           </span>
+          {!showIntro && (
+            <button
+              type="button"
+              data-testid="finish-celebrate-btn"
+              disabled={finishing}
+              onClick={() =>
+                void finishLessonWithMode("effort_reward", index, index, queue.length)
+              }
+              title="Parent: Celebrate effort & save spot without advancing"
+              className="tactile-btn flex h-11 items-center gap-1.5 rounded-xl border border-slate-300 bg-white/85 px-3 text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-60"
+            >
+              <Star className="h-3.5 w-3.5 text-amber-500" />
+              <span>{finishing ? "Saving..." : "Finish & Celebrate"}</span>
+            </button>
+          )}
         </div>
       </header>
 
       <div className="flex-1 overflow-hidden">
         {finishing ? (
           <div className="flex h-full items-center justify-center text-2xl font-bold text-purple-700">
-            Getting your present ready...
+            Getting your surprise ready...
           </div>
         ) : !showIntro && currentItem?.activity_type === "switch_it" ? (
           <SwitchItActivity
@@ -258,6 +315,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
             nodeId={lesson.node_id}
             profile={profile}
             onComplete={handleItemComplete}
+            onSkip={() => void handleItemComplete(null)}
           />
         ) : null}
       </div>

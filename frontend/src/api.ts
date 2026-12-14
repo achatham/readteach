@@ -4,6 +4,7 @@ import type {
   BookSummary,
   JudgmentRecord,
   LabOverviewResponse,
+  LessonCompleteRequest,
   LessonCompleteResponse,
   LessonStartResponse,
   MapResponse,
@@ -11,6 +12,11 @@ import type {
   ReadingCheckResult,
   ShowtimePageRequest,
   SkillState,
+  SoloGameType,
+  SoloHubResponse,
+  SoloSessionCompleteRequest,
+  SoloSessionCompleteResponse,
+  SoloSessionStartResponse,
   SrsCompleteRequest,
   SrsCompleteResponse,
   SrsDeckResponse,
@@ -20,6 +26,7 @@ import type {
   SrsUpsertCardRequest,
   TrialRequest,
   TrialResponse,
+  UiEventPayload,
 } from "./types";
 
 export interface AuthBounceEvent {
@@ -165,11 +172,18 @@ export async function getMap(childId: string): Promise<MapResponse> {
 
 export async function startLesson(
   childId: string,
-  nodeId: string
+  nodeId: string,
+  options?: { resume?: boolean }
 ): Promise<LessonStartResponse> {
   return apiFetch<LessonStartResponse>(
     `/api/profiles/${encodeURIComponent(childId)}/lessons/${encodeURIComponent(nodeId)}/start`,
-    { method: "POST" }
+    options
+      ? {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(options),
+        }
+      : { method: "POST" }
   );
 }
 
@@ -191,14 +205,19 @@ export async function recordTrial(
 export async function completeLesson(
   childId: string,
   nodeId: string,
-  sessionId: string
+  sessionIdOrPayload: string | LessonCompleteRequest,
+  extra?: Omit<LessonCompleteRequest, "session_id">
 ): Promise<LessonCompleteResponse> {
+  const payload: LessonCompleteRequest =
+    typeof sessionIdOrPayload === "string"
+      ? { session_id: sessionIdOrPayload, ...extra }
+      : sessionIdOrPayload;
   return apiFetch<LessonCompleteResponse>(
     `/api/profiles/${encodeURIComponent(childId)}/lessons/${encodeURIComponent(nodeId)}/complete`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId }),
+      body: JSON.stringify(payload),
     }
   );
 }
@@ -437,6 +456,58 @@ export async function listSrsRewards(
   return apiFetch<{ rewards: SrsRewardRecord[] }>(
     `/api/profiles/${encodeURIComponent(childId)}/srs/rewards`,
     {},
+    { reportOffline: false }
+  );
+}
+
+export async function postUiEvents(
+  childId: string,
+  events: UiEventPayload[]
+): Promise<{ ok: boolean; inserted?: number }> {
+  return apiFetch<{ ok: boolean; inserted?: number }>(
+    `/api/profiles/${encodeURIComponent(childId)}/events`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ events }),
+      keepalive: true,
+    },
+    { reportOffline: false }
+  );
+}
+
+export async function getSoloHub(childId: string): Promise<SoloHubResponse> {
+  return apiFetch<SoloHubResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/solo/hub`
+  );
+}
+
+export async function startSoloSession(
+  childId: string,
+  gameType: SoloGameType
+): Promise<SoloSessionStartResponse> {
+  return apiFetch<SoloSessionStartResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/solo/sessions/start`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game_type: gameType }),
+    }
+  );
+}
+
+export async function completeSoloSession(
+  childId: string,
+  sessionId: string,
+  payload: SoloSessionCompleteRequest
+): Promise<SoloSessionCompleteResponse> {
+  return apiFetch<SoloSessionCompleteResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/solo/sessions/${encodeURIComponent(sessionId)}/complete`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
     { reportOffline: false }
   );
 }

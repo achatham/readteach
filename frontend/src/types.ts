@@ -30,6 +30,7 @@ export interface Profile {
   avatar_id: string;
   equipped_props: string[];
   stars?: number;
+  solo_stars?: number;
 }
 
 export interface CompanionInfo {
@@ -49,6 +50,7 @@ export interface MapNode {
   stars: number;
   intro_video_url: string | null;
   book_id: string | null;
+  resume_index?: number;
 }
 
 export interface VideoItem {
@@ -102,6 +104,7 @@ export interface MapResponse {
   stickers: PlacedSticker[];
   props: PropItem[];
   total_stars: number;
+  solo_stars?: number;
 }
 
 export interface TileBankItem {
@@ -208,6 +211,9 @@ export interface LessonStartResponse {
   scaffold_level: number;
   items: LessonItem[];
   book: BookDetail | null;
+  resume_index?: number;
+  has_bookmark?: boolean;
+  items_total?: number;
 }
 
 export interface TrialRequest {
@@ -224,6 +230,9 @@ export interface TrialRequest {
   first_tap_ms: number | null;
   distractor_chosen: string | null;
   audio_clip_id: string | null;
+  mode?: "together" | "solo";
+  solo_game_type?: string;
+  signal_key?: string;
 }
 
 export interface TrialResponse {
@@ -237,12 +246,24 @@ export interface TrialResponse {
 
 export type DanceStyle = "rainbow_twirl" | "muppet_wiggle" | "fairy_spin";
 
+export type LessonCompletionMode = "auto" | "effort_reward" | "mastered";
+
+export interface LessonCompleteRequest {
+  session_id?: string;
+  completion_mode?: LessonCompletionMode;
+  resume_index?: number;
+  items_completed?: number;
+  items_total?: number;
+  parent_note?: string;
+}
+
 export interface LessonReward {
-  reward_type: "sticker" | "prop" | "dance" | "book_trophy" | string;
+  reward_type: "sticker" | "prop" | "dance" | "book_trophy" | "effort_celebration" | string;
   item_id: string;
   name: string;
   image_url: string | null;
   dance_style: DanceStyle | string | null;
+  scratch_reward?: SrsRewardRecord | null;
 }
 
 export interface LessonCompleteResponse {
@@ -252,6 +273,13 @@ export interface LessonCompleteResponse {
   next_node_id: string | null;
   reward: LessonReward;
   judge_queued: boolean;
+  solo_stars_earned?: number;
+  total_solo_stars?: number;
+  advanced?: boolean;
+  mastered?: boolean;
+  effort_reward?: boolean;
+  resume_index?: number;
+  mastery_message?: string;
 }
 
 export interface ShowtimePageRequest {
@@ -262,6 +290,8 @@ export interface ShowtimePageRequest {
   missed_words: string[];
   audio_clip_id: string | null;
   human_transcript: string;
+  turn_role?: "child" | "parent_turn" | "shared";
+  skipped?: boolean;
 }
 
 export interface AudioClipUploadResponse {
@@ -288,6 +318,8 @@ export interface JudgmentRecord {
   summary_text: string;
   skill_adjustments: Record<string, SkillAdjustment>;
   recommended_words: string[];
+  ready_to_advance?: boolean;
+  mastery_rationale?: string;
 }
 
 export interface ReadingCheckItem {
@@ -318,6 +350,24 @@ export interface AudioClipRecord {
   transcript_status?: string;
   transcript_model?: string;
   created_at: string;
+  chunk_index?: number;
+  is_final?: boolean;
+  segment_start_ms?: number;
+  segment_end_ms?: number;
+  mode?: string;
+}
+
+export interface LearnerSignalSummary {
+  signal_key: string;
+  category?: string;
+  severity: number;
+  attempts?: number;
+  correct_count?: number;
+  hasty_count?: number;
+  readiness_state?: string;
+  evidence_words?: string[];
+  contrast_pairs?: string[];
+  updated_at?: string;
 }
 
 export interface LabOverviewResponse {
@@ -328,6 +378,9 @@ export interface LabOverviewResponse {
   hasty_taps_count: number;
   judgments: JudgmentRecord[];
   clips: AudioClipRecord[];
+  learner_signals?: LearnerSignalSummary[];
+  solo_stars?: number;
+  ui_events_count?: number;
 }
 
 export type SrsRating = "got_it" | "helped" | "tricky";
@@ -386,6 +439,8 @@ export interface SrsReviewRequest {
 export interface SrsCompleteRequest {
   plan_id?: number;
   session_id?: string;
+  completion_mode?: "full" | "effort_reward";
+  cards_completed?: number;
 }
 
 export interface SrsCompleteResponse {
@@ -393,6 +448,10 @@ export interface SrsCompleteResponse {
   stars_earned: number;
   total_stars: number;
   next_plan_queued: boolean;
+  solo_stars_earned?: number;
+  total_solo_stars?: number;
+  effort_reward?: boolean;
+  scratch_reward?: SrsRewardRecord | null;
 }
 
 export interface SrsPlanDeckItem {
@@ -459,4 +518,109 @@ export interface SrsRewardRecord {
   image_url: string;
   words: string[];
   created_at: string;
+}
+
+export interface UiEventPayload {
+  session_id: string;
+  mode: string;
+  node_id?: string;
+  screen?: string;
+  event_type: string;
+  target_id?: string;
+  client_seq: number;
+  client_ts_ms: number;
+  duration_ms?: number;
+  payload?: Record<string, unknown>;
+}
+
+export type SoloGameType = "vowel_pop" | "sight_pop" | "sound_builders";
+
+export interface SoloGameMeta {
+  game_type: SoloGameType;
+  title: string;
+  subtitle: string;
+  item_count: number;
+  prompt_audio_url: string | null;
+}
+
+export interface SoloHubResponse {
+  child_id: string;
+  solo_stars: number;
+  buffered_rewards_count: number;
+  focus_signals: LearnerSignalSummary[];
+  games: SoloGameMeta[];
+}
+
+export interface SoloVowelSlotOption {
+  vowel: string;
+  formed_word: string;
+  formed_audio_url: string | null;
+  phoneme_audio_url: string | null;
+  is_target: boolean;
+}
+
+export interface SoloVowelSlotItem {
+  kind: "vowel_slot";
+  item_id: string;
+  role: string;
+  signal_key: string;
+  prefix: string;
+  suffix: string;
+  target_vowel: string;
+  target_word: string;
+  target_audio_url: string | null;
+  options: SoloVowelSlotOption[];
+}
+
+export interface SoloWordChoiceOption {
+  word: string;
+  is_target: boolean;
+  audio_url: string | null;
+  word_token: PhonicsWordData;
+}
+
+export interface SoloWordChoiceItem {
+  kind: "word_choice";
+  item_id: string;
+  role: string;
+  signal_key: string;
+  variant: "vowel_doors" | "sight_treasure" | "bdg_doors";
+  target_word: string;
+  target_audio_url: string | null;
+  choices: SoloWordChoiceOption[];
+}
+
+export type SoloSwitchItItem = SwitchItItem & {
+  kind: "switch_it";
+  role: string;
+  signal_key: string;
+};
+
+export type SoloSessionItem = SoloVowelSlotItem | SoloWordChoiceItem | SoloSwitchItItem;
+
+export interface SoloSessionStartResponse {
+  session_id: string;
+  playlist_id: string;
+  game_type: SoloGameType;
+  focus_signal: string;
+  prompt_audio_url: string | null;
+  audio_lock_ms: number;
+  anti_mash_threshold_ms: number;
+  items: SoloSessionItem[];
+}
+
+export interface SoloSessionCompleteRequest {
+  items_completed: number;
+  correct_count: number;
+  hasty_count: number;
+  abandoned?: boolean;
+}
+
+export interface SoloSessionCompleteResponse {
+  ok: boolean;
+  solo_stars_earned: number;
+  total_solo_stars: number;
+  scratch_reward: SrsRewardRecord | null;
+  dance_style: DanceStyle | string | null;
+  focus_updated: boolean;
 }

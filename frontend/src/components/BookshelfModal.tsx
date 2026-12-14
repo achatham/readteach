@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
   Lock,
+  Search,
   Sparkles,
   Volume2,
   X,
@@ -11,6 +12,7 @@ import {
 import { getBook, getBooks } from "../api";
 import { player } from "../audio/player";
 import { soundFx } from "../audio/soundFx";
+import { telemetry } from "../telemetry/events";
 import type { BookDetail, BookPageToken, BookSummary } from "../types";
 import { PhonicsWord, buildFallbackPhonicsWord } from "./PhonicsWord";
 import { ScratchRevealCanvas } from "./ScratchRevealCanvas";
@@ -20,6 +22,50 @@ interface BookshelfModalProps {
   childId: string;
   initialBooks: BookSummary[];
   onClose: () => void;
+}
+
+const SKIP_HUNT_WORDS = new Set([
+  "a",
+  "an",
+  "the",
+  "is",
+  "in",
+  "on",
+  "at",
+  "to",
+  "and",
+  "of",
+  "it",
+  "up",
+  "has",
+  "pip",
+  "gus",
+  "pam",
+  "mim",
+]);
+
+function cleanWord(raw: string): string {
+  return raw.replace(/[^a-zA-Z'-]/g, "").toLowerCase();
+}
+
+function pickWordHuntTarget(tokens: BookPageToken[]): {
+  word: string;
+  audioUrl: string | null;
+} | null {
+  const candidates = tokens
+    .map((t) => ({
+      clean: cleanWord(t.word),
+      isSight: Boolean(t.word_token?.is_sight_word),
+      audioUrl: t.word_token?.audio_url ?? null,
+    }))
+    .filter((c) => c.clean.length >= 3 && !SKIP_HUNT_WORDS.has(c.clean));
+
+  const preferred =
+    candidates.find((c) => !c.isSight && c.audioUrl) ??
+    candidates.find((c) => c.audioUrl) ??
+    candidates[0];
+  if (!preferred) return null;
+  return { word: preferred.clean, audioUrl: preferred.audioUrl };
 }
 
 export const BookshelfModal: React.FC<BookshelfModalProps> = ({
@@ -33,6 +79,18 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
   const [scratchMode, setScratchMode] = useState(false);
   const [loadingBook, setLoadingBook] = useState(false);
   const [trackedWordIdx, setTrackedWordIdx] = useState<number | null>(null);
+  const [spotlightLineIdx, setSpotlightLineIdx] = useState(0);
+  const [karaokeActive, setKaraokeActive] = useState(false);
+  const [huntFound, setHuntFound] = useState(false);
+  const [lockedNudge, setLockedNudge] = useState<string | null>(null);
+  const [wobbleBookId, setWobbleBookId] = useState<string | null>(null);
+  const [wordStepPositions, setWordStepPositions] = useState<number[] | undefined>(
+    undefined
+  );
+
+  const sessionIdRef = useRef<string>(`bookshelf-${Date.now()}`);
+  const sliderContainerRef = useRef<HTMLDivElement | null>(null);
+  const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
   useEffect(() => {
     void getBooks(childId)
@@ -48,8 +106,23 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
   const handleOpenBook = async (book: BookSummary) => {
     if (!book.unlocked) {
       soundFx.playOopsTone();
+      setWobbleBookId(book.book_id);
+      setLockedNudge(
+        `Play Unit ${book.unit}'s Showtime story together on the trail to unlock "${book.title}"!`
+      );
+      window.setTimeout(() => {
+        setWobbleBookId((prev) => (prev === book.book_id ? null : prev));
+      }, 500);
+      telemetry.track(childId, {
+        session_id: sessionIdRef.current,
+        mode: "bookshelf",
+        screen: "bookshelf",
+        event_type: "bookshelf_locked_tap",
+        target_id: book.book_id,
+      });
       return;
     }
+    setLockedNudge(null);
     soundFx.playTileTap();
     setLoadingBook(true);
     try {
@@ -57,20 +130,156 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
       setActiveBook(detail);
       setPageIdx(0);
       setTrackedWordIdx(null);
+      setSpotlightLineIdx(0);
+      setKaraokeActive(false);
+      setHuntFound(false);
+      telemetry.track(childId, {
+        session_id: sessionIdRef.current,
+        mode: "bookshelf",
+        screen: "bookshelf",
+        event_type: "bookshelf_open_book",
+        target_id: book.book_id,
+      });
     } finally {
       setLoadingBook(false);
     }
   };
 
+  const page = activeBook ? activeBook.pages[pageIdx] ?? null : null;
+
+  const tokens: BookPageToken[] = useMemo(() => {
+    if (!page) return [];
+    return page.tokens && page.tokens.length > 0
+      ? page.tokens
+      : page.text.split(/\s+/).map((w) => ({
+          word: w,
+          word_token: buildFallbackPhonicsWord(w, 2),
+        }));
+  }, [page]);
+
+  const sentenceLines = useMemo(() => {
+    const groups: {
+      lineIndex: number;
+      tokens: { tok: BookPageToken; globalIdx: number }[];
+    }[] = [];
+    let cur: { tok: BookPageToken; globalIdx: number }[] = [];
+    tokens.forEach((tok, idx) => {
+      cur.push({ tok, globalIdx: idx });
+      if (/[.!?]["']?$/.test(tok.word) && idx < tokens.length - 1) {
+        groups.push({ lineIndex: groups.length, tokens: cur });
+        cur = [];
+      }
+    });
+    if (cur.length > 0) {
+      groups.push({ lineIndex: groups.length, tokens: cur });
+    }
+    return groups;
+  }, [tokens]);
+
+  const huntTarget = useMemo(() => pickWordHuntTarget(tokens), [tokens]);
+
+  const tokenTimeBounds = useMemo(() => {
+    const weights = tokens.map((t) => {
+      const len = cleanWord(t.word).length;
+      const pause = /[.!?]["']?$/.test(t.word) ? 3.5 : /,$/.test(t.word) ? 1.5 : 0;
+      return Math.max(2, len + 1.5 + pause);
+    });
+    const total = weights.reduce((acc, w) => acc + w, 0) || 1;
+    let running = 0;
+    return weights.map((w) => {
+      const start = running / total;
+      running += w;
+      const end = running / total;
+      return { start, end };
+    });
+  }, [tokens]);
+
+  useEffect(() => {
+    setTrackedWordIdx(null);
+    setSpotlightLineIdx(0);
+    setKaraokeActive(false);
+    setHuntFound(false);
+  }, [activeBook?.book_id, pageIdx]);
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const container = sliderContainerRef.current;
+      if (!container || tokens.length === 0) return;
+      const box = container.getBoundingClientRect();
+      const railInset = 28;
+      const usableWidth = box.width - railInset * 2;
+      if (usableWidth <= 40) {
+        setWordStepPositions(undefined);
+        return;
+      }
+      const rects: DOMRect[] = [];
+      for (let i = 0; i < tokens.length; i += 1) {
+        const el = wordRefs.current[i];
+        if (!el) {
+          setWordStepPositions(undefined);
+          return;
+        }
+        rects.push(el.getBoundingClientRect());
+      }
+      const firstTop = rects[0].top;
+      const isSingleLine = rects.every((r) => Math.abs(r.top - firstTop) < 16);
+      if (!isSingleLine) {
+        setWordStepPositions(undefined);
+        return;
+      }
+      const positions = rects.map((r) => {
+        const centerX = (r.left + r.right) / 2;
+        return Math.max(
+          0,
+          Math.min(1, (centerX - (box.left + railInset)) / usableWidth)
+        );
+      });
+      setWordStepPositions(positions);
+    };
+
+    measure();
+    const container = sliderContainerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [activeBook?.book_id, pageIdx, tokens.length]);
+
+  const handleReadAlong = () => {
+    if (!page?.audio_url || !activeBook) return;
+    setKaraokeActive(true);
+    telemetry.track(childId, {
+      session_id: sessionIdRef.current,
+      mode: "bookshelf",
+      screen: "bookshelf_reader",
+      event_type: "bookshelf_read_along",
+      target_id: `${activeBook.book_id}_p${page.page_num}`,
+    });
+
+    void player
+      .playUrl(page.audio_url, {
+        onProgress: (frac) => {
+          const idx = tokenTimeBounds.findIndex(
+            (b) => frac >= b.start && frac <= b.end
+          );
+          if (idx >= 0) {
+            setTrackedWordIdx(idx);
+          }
+        },
+      })
+      .finally(() => {
+        setKaraokeActive(false);
+        setTrackedWordIdx(null);
+      });
+  };
+
   if (activeBook) {
-    const page = activeBook.pages[pageIdx];
-    const tokens: BookPageToken[] =
-      page?.tokens && page.tokens.length > 0
-        ? page.tokens
-        : (page?.text ?? "").split(/\s+/).map((w) => ({
-            word: w,
-            word_token: buildFallbackPhonicsWord(w, 2),
-          }));
+    const activeLineFromTracking =
+      trackedWordIdx !== null
+        ? sentenceLines.find((line) =>
+            line.tokens.some((item) => item.globalIdx === trackedWordIdx)
+          )?.lineIndex ?? spotlightLineIdx
+        : spotlightLineIdx;
 
     return (
       <div
@@ -98,9 +307,7 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
             type="button"
             onClick={() => setScratchMode((v) => !v)}
             className={`tactile-btn kid-target flex h-14 items-center gap-2 rounded-2xl border-2 border-white px-4 text-sm font-bold shadow ${
-              scratchMode
-                ? "bg-pink-500 text-white"
-                : "bg-white text-purple-700"
+              scratchMode ? "bg-pink-500 text-white" : "bg-white text-purple-700"
             }`}
           >
             <Sparkles className="h-5 w-5" />
@@ -111,29 +318,130 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
         {page && (
           <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden md:grid-cols-12 lg:gap-5">
             <div className="flex min-h-0 flex-col justify-between overflow-hidden rounded-[2rem] border-4 border-white bg-white/95 p-4 shadow-xl md:col-span-6 lg:p-6">
-              <div className="scroll-contain flex min-h-0 flex-1 flex-wrap content-center items-baseline gap-x-2 gap-y-1 overflow-y-auto py-1">
-                {tokens.map((tok, i) => (
-                  <PhonicsWord
-                    key={`${page.page_num}-${i}-${tok.word}`}
-                    wordData={tok.word_token}
-                    size="lg"
-                    className={
-                      trackedWordIdx === i
-                        ? "scale-[1.06] rounded-2xl bg-amber-100/95 ring-4 ring-amber-300/90 transition-all duration-150"
-                        : "transition-all duration-150"
-                    }
-                  />
-                ))}
-              </div>
+              {/* Optional playful Word Hunt pill */}
+              {huntTarget && (
+                <div className="mb-2 flex shrink-0 items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (huntTarget.audioUrl) {
+                        void player.playUrl(huntTarget.audioUrl);
+                      }
+                    }}
+                    className={`tactile-btn flex items-center gap-2 rounded-full border-2 px-4 py-1 text-sm font-bold shadow-sm transition-all ${
+                      huntFound
+                        ? "border-emerald-300 bg-emerald-100 text-emerald-800"
+                        : "border-amber-200 bg-amber-50 text-amber-900"
+                    }`}
+                  >
+                    {huntFound ? (
+                      <>
+                        <Sparkles className="h-4 w-4 text-emerald-600" />
+                        <span>Found &lsquo;{huntTarget.word}&rsquo;!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Search className="h-4 w-4 text-amber-600" />
+                        <span>Word Hunt: Find &lsquo;{huntTarget.word}&rsquo;!</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
-              <div className="shrink-0 pb-1.5">
-                <SoundSlider
-                  steps={tokens.length}
-                  mode="sentence"
-                  resetKey={`${activeBook.book_id}-${page.page_num}`}
-                  onProgress={(idx) => setTrackedWordIdx(idx)}
-                  onComplete={() => setTrackedWordIdx(null)}
-                />
+              <div className="scroll-contain flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-1">
+                <div ref={sliderContainerRef} className="flex w-full flex-col gap-2">
+                  <div className="flex flex-col gap-2">
+                    {sentenceLines.map((line) => {
+                      const isSpotlight =
+                        sentenceLines.length === 1 ||
+                        activeLineFromTracking === line.lineIndex;
+                      const longLine = line.tokens.length >= 7;
+
+                      return (
+                        <div
+                          key={`bline-${page.page_num}-${line.lineIndex}`}
+                          onClick={() => setSpotlightLineIdx(line.lineIndex)}
+                          className={`flex flex-wrap items-baseline gap-x-2 gap-y-1.5 rounded-2xl px-2 py-1 transition-all duration-200 ${
+                            sentenceLines.length > 1
+                              ? isSpotlight
+                                ? "bg-amber-50/80 opacity-100 ring-2 ring-amber-200/80"
+                                : "cursor-pointer opacity-45 hover:opacity-80"
+                              : ""
+                          }`}
+                        >
+                          {line.tokens.map(({ tok, globalIdx }) => {
+                            const isTracked = trackedWordIdx === globalIdx;
+                            const isFoundHunt =
+                              huntFound &&
+                              huntTarget &&
+                              cleanWord(tok.word) === huntTarget.word;
+
+                            return (
+                              <span
+                                key={`${page.page_num}-${globalIdx}-${tok.word}`}
+                                ref={(el) => {
+                                  wordRefs.current[globalIdx] = el;
+                                }}
+                                className="inline-flex"
+                              >
+                                <PhonicsWord
+                                  wordData={tok.word_token}
+                                  telemetryContext={{
+                                    childId,
+                                    sessionId: sessionIdRef.current,
+                                    mode: "bookshelf",
+                                    screen: "bookshelf_reader",
+                                  }}
+                                  onWordTap={(w) => {
+                                    if (
+                                      huntTarget &&
+                                      !huntFound &&
+                                      cleanWord(w.word) === huntTarget.word
+                                    ) {
+                                      setHuntFound(true);
+                                      soundFx.playSuccessChime();
+                                      telemetry.track(childId, {
+                                        session_id: sessionIdRef.current,
+                                        mode: "bookshelf",
+                                        screen: "bookshelf_reader",
+                                        event_type: "bookshelf_word_hunt_found",
+                                        target_id: huntTarget.word,
+                                      });
+                                    }
+                                  }}
+                                  size={longLine ? "md" : "lg"}
+                                  className={`${
+                                    longLine
+                                      ? "!text-xl sm:!text-2xl lg:!text-[30px]"
+                                      : ""
+                                  } ${
+                                    isTracked
+                                      ? "scale-[1.06] rounded-2xl bg-amber-100/95 ring-4 ring-amber-300/90 transition-all duration-150"
+                                      : isFoundHunt
+                                        ? "rounded-2xl bg-emerald-100 ring-2 ring-emerald-300 transition-all duration-150"
+                                        : "transition-all duration-150"
+                                  }`}
+                                />
+                              </span>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="shrink-0 pb-1.5">
+                    <SoundSlider
+                      steps={tokens.length}
+                      stepPositions={wordStepPositions}
+                      mode="sentence"
+                      resetKey={`${activeBook.book_id}-${page.page_num}`}
+                      onProgress={(idx) => setTrackedWordIdx(idx)}
+                      onComplete={() => setTrackedWordIdx(null)}
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="flex shrink-0 items-center justify-between gap-3 border-t-2 border-amber-100 pt-2.5">
@@ -153,11 +461,15 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
                 {page.audio_url && (
                   <button
                     type="button"
-                    onClick={() => void player.playUrl(page.audio_url)}
-                    className="tactile-btn kid-target flex h-16 items-center gap-2 rounded-2xl bg-sky-500 px-6 font-bold text-white shadow"
+                    onClick={handleReadAlong}
+                    className={`tactile-btn kid-target flex h-16 items-center gap-2 rounded-2xl px-6 font-bold text-white shadow transition-all ${
+                      karaokeActive
+                        ? "bg-gradient-to-r from-sky-500 to-indigo-500 ring-4 ring-sky-200"
+                        : "bg-sky-500"
+                    }`}
                   >
                     <Volume2 className="h-6 w-6" />
-                    <span>Read</span>
+                    <span>{karaokeActive ? "Reading..." : "Read"}</span>
                   </button>
                 )}
 
@@ -226,6 +538,13 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
           </button>
         </div>
 
+        {lockedNudge && (
+          <div className="mb-4 flex items-center gap-2.5 rounded-2xl border-2 border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-bold text-amber-900 shadow-sm">
+            <Sparkles className="h-5 w-5 shrink-0 text-amber-500" />
+            <span>{lockedNudge}</span>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
           {books.map((book) => (
             <button
@@ -234,9 +553,11 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
               disabled={loadingBook}
               onClick={() => void handleOpenBook(book)}
               className={`tactile-btn kid-target relative flex flex-col overflow-hidden rounded-3xl border-4 p-3 text-left shadow-lg ${
+                wobbleBookId === book.book_id ? "animate-wobble" : ""
+              } ${
                 book.unlocked
                   ? "border-amber-300 bg-white"
-                  : "border-slate-200 bg-slate-100 opacity-75"
+                  : "border-slate-200 bg-slate-100 opacity-80"
               }`}
             >
               <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl bg-amber-50">
@@ -248,8 +569,11 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
                   }`}
                 />
                 {!book.unlocked && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/30 text-white">
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/35 text-white">
                     <Lock className="h-10 w-10" />
+                    <span className="rounded-full bg-black/45 px-2.5 py-0.5 text-xs font-bold">
+                      Together Story
+                    </span>
                   </div>
                 )}
               </div>

@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import re
+import sqlite3
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend import engine, judge, srs, transcribe
+from backend import engine, judge, signals, solo, srs, transcribe
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANION_IDS,
@@ -131,10 +132,23 @@ class TrialCreateRequest(BaseModel):
     first_tap_ms: int | None = None
     distractor_chosen: str | None = None
     audio_clip_id: str | None = None
+    mode: str = "together"
+    solo_game_type: str = ""
+    signal_key: str = ""
+    hasty_tap: bool | None = None
+
+
+class LessonStartRequest(BaseModel):
+    resume: bool = True
 
 
 class LessonCompleteRequest(BaseModel):
     session_id: str | None = None
+    completion_mode: str = "auto"
+    resume_index: int = Field(default=0, ge=0)
+    items_completed: int | None = Field(default=None, ge=0)
+    items_total: int | None = Field(default=None, ge=0)
+    parent_note: str = ""
 
 
 class ShowtimePageRequest(BaseModel):
@@ -145,6 +159,36 @@ class ShowtimePageRequest(BaseModel):
     missed_words: list[str] | None = Field(default_factory=list)
     audio_clip_id: str | None = None
     human_transcript: str = ""
+    turn_role: str = "child"
+    skipped: bool = False
+
+
+class UiEventItem(BaseModel):
+    session_id: str = ""
+    mode: str = "together"
+    node_id: str = ""
+    screen: str = ""
+    event_type: str
+    target_id: str = ""
+    client_seq: int = 0
+    client_ts_ms: int = 0
+    duration_ms: int | None = None
+    payload: dict[str, Any] | None = Field(default_factory=dict)
+
+
+class UiEventsBatchRequest(BaseModel):
+    events: list[UiEventItem] = Field(default_factory=list, max_length=200)
+
+
+class SoloSessionStartRequest(BaseModel):
+    game_type: str
+
+
+class SoloSessionCompleteRequest(BaseModel):
+    items_completed: int = Field(default=0, ge=0)
+    correct_count: int = Field(default=0, ge=0)
+    hasty_count: int = Field(default=0, ge=0)
+    abandoned: bool = False
 
 
 class StickerPlaceRequest(BaseModel):
@@ -183,6 +227,8 @@ class SrsReviewRequest(BaseModel):
 class SrsCompleteRequest(BaseModel):
     plan_id: int | None = None
     session_id: str | None = None
+    completion_mode: str = "full"
+    cards_completed: int | None = Field(default=None, ge=0)
 
 
 class SrsCardUpsertRequest(BaseModel):
@@ -307,7 +353,7 @@ def get_health() -> dict[str, Any]:
 def list_profiles() -> dict[str, Any]:
     with db_session() as conn:
         rows = conn.execute(
-            "SELECT id, name, avatar_id, equipped_props, stars FROM profiles ORDER BY CASE id WHEN 'reader' THEN 0 ELSE 1 END, id"
+            "SELECT id, name, avatar_id, equipped_props, stars, COALESCE(solo_stars, 0) AS solo_stars FROM profiles ORDER BY CASE id WHEN 'reader' THEN 0 ELSE 1 END, id"
         ).fetchall()
         profiles = [
             {
@@ -316,6 +362,7 @@ def list_profiles() -> dict[str, Any]:
                 "avatar_id": r["avatar_id"],
                 "equipped_props": json.loads(r["equipped_props"] or "[]"),
                 "stars": int(r["stars"]),
+                "solo_stars": int(r["solo_stars"]),
             }
             for r in rows
         ]
@@ -364,9 +411,14 @@ def get_profile_map(child_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/profiles/{child_id}/lessons/{node_id}/start")
-def start_profile_lesson(child_id: str, node_id: str) -> dict[str, Any]:
+def start_profile_lesson(
+    child_id: str,
+    node_id: str,
+    body: LessonStartRequest | None = None,
+) -> dict[str, Any]:
     try:
-        return engine.start_lesson(child_id, node_id)
+        resume = body.resume if body is not None else True
+        return engine.start_lesson(child_id, node_id, resume=resume)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -379,6 +431,8 @@ def create_trial(child_id: str, body: TrialCreateRequest) -> dict[str, Any]:
         return engine.record_trial(child_id, body.model_dump())
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/profiles/{child_id}/lessons/{node_id}/complete")
@@ -393,12 +447,25 @@ def complete_profile_lesson(
             child_id,
             node_id,
             session_id=body.session_id if body else None,
+            completion_mode=body.completion_mode if body else "auto",
+            resume_index=body.resume_index if body else 0,
+            items_completed=body.items_completed if body else None,
+            items_total=body.items_total if body else None,
+            parent_note=body.parent_note if body else "",
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    gen_reward_id = result.pop("_reward_needs_generation_id", None)
+    needs_refill = bool(result.pop("_reward_needs_refill", False))
+    if gen_reward_id:
+        background_tasks.add_task(srs.generate_srs_reward_image_background, gen_reward_id, child_id)
+    if needs_refill:
+        background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id)
     if result.get("judge_queued"):
         background_tasks.add_task(judge.run_judgment, child_id)
     return result
@@ -410,6 +477,8 @@ def log_showtime_page(child_id: str, book_id: str, body: ShowtimePageRequest) ->
         raise HTTPException(status_code=404, detail=f"Unknown book_id '{book_id}'")
     if body.adult_rating not in {"got_it", "helped", "tricky"}:
         raise HTTPException(status_code=400, detail="adult_rating must be 'got_it', 'helped', or 'tricky'")
+    if body.turn_role not in {"child", "parent_turn", "shared"}:
+        raise HTTPException(status_code=400, detail="turn_role must be 'child', 'parent_turn', or 'shared'")
 
     now = utc_now_iso()
     with db_session() as conn:
@@ -421,8 +490,9 @@ def log_showtime_page(child_id: str, book_id: str, body: ShowtimePageRequest) ->
             """
             INSERT INTO showtime_pages (
                 child_id, session_id, book_id, page_num, page_text,
-                adult_rating, missed_words_json, audio_clip_id, human_transcript, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                adult_rating, missed_words_json, audio_clip_id, human_transcript,
+                turn_role, skipped, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 child_id,
@@ -434,6 +504,8 @@ def log_showtime_page(child_id: str, book_id: str, body: ShowtimePageRequest) ->
                 json.dumps(body.missed_words or []),
                 body.audio_clip_id,
                 body.human_transcript,
+                body.turn_role,
+                1 if body.skipped else 0,
                 now,
             ),
         )
@@ -457,7 +529,54 @@ def log_showtime_page(child_id: str, book_id: str, body: ShowtimePageRequest) ->
         "book_id": book_id,
         "page_num": body.page_num,
         "adult_rating": body.adult_rating,
+        "turn_role": body.turn_role,
+        "skipped": body.skipped,
     }
+
+
+@app.post("/api/profiles/{child_id}/events")
+def ingest_ui_events(child_id: str, body: UiEventsBatchRequest) -> dict[str, Any]:
+    if len(body.events) > 200:
+        raise HTTPException(status_code=400, detail="Maximum 200 events per batch")
+    now = utc_now_iso()
+    with db_session() as conn:
+        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+        if not prof:
+            raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
+
+        if not body.events:
+            return {"ok": True, "inserted": 0}
+
+        rows = [
+            (
+                child_id,
+                str(ev.session_id or ""),
+                str(ev.mode or "together"),
+                str(ev.node_id or ""),
+                str(ev.screen or ""),
+                str(ev.event_type),
+                str(ev.target_id or ""),
+                int(ev.client_seq),
+                int(ev.client_ts_ms),
+                int(ev.duration_ms) if ev.duration_ms is not None else None,
+                json.dumps(ev.payload or {}),
+                now,
+            )
+            for ev in body.events
+        ]
+        before = conn.total_changes
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO ui_events (
+                child_id, session_id, mode, node_id, screen, event_type,
+                target_id, client_seq, client_ts_ms, duration_ms, payload_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        inserted = conn.total_changes - before
+
+    return {"ok": True, "inserted": inserted}
 
 
 @app.post("/api/profiles/{child_id}/audio/clips")
@@ -470,16 +589,40 @@ async def upload_audio_clip(
     context_type: str = Form("qa_trial"),
     expected_text: str = Form(""),
     duration_ms: int = Form(0),
+    chunk_index: int = Form(0),
+    is_final: int = Form(1),
+    segment_start_ms: int = Form(0),
+    segment_end_ms: int = Form(0),
+    mode: str = Form("together"),
+    client_clip_key: str = Form(""),
 ) -> dict[str, Any]:
     if not SAFE_ID_RE.match(child_id):
         raise HTTPException(status_code=400, detail="Invalid child_id")
-    if context_type not in {"qa_trial", "showtime_page", "reading_session", "showtime_session", "srs_session"}:
+    if context_type not in {"qa_trial", "showtime_page", "reading_session", "showtime_session", "srs_session", "solo_session"}:
         raise HTTPException(status_code=400, detail="Invalid context_type")
+
+    clean_mode = (mode or "together").strip().lower()
+    if clean_mode not in {"together", "solo"}:
+        clean_mode = "together"
+    clean_clip_key = (client_clip_key or "").strip()[:128]
 
     with db_session() as conn:
         prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
         if not prof:
             raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
+        if clean_clip_key:
+            existing = conn.execute(
+                "SELECT id, file_path, playback_url FROM audio_clips WHERE child_id = ? AND client_clip_key = ? LIMIT 1",
+                (child_id, clean_clip_key),
+            ).fetchone()
+            if existing:
+                return {
+                    "clip_id": existing["id"],
+                    "file_path": existing["file_path"],
+                    "playback_url": existing["playback_url"],
+                    "transcript_queued": False,
+                    "deduplicated": True,
+                }
 
     chunks: list[bytes] = []
     total_bytes = 0
@@ -520,29 +663,55 @@ async def upload_audio_clip(
     transcript_status = "pending" if will_transcribe else ""
     now = utc_now_iso()
 
-    with db_session() as conn:
-        conn.execute(
-            """
-            INSERT INTO audio_clips (
-                id, child_id, session_id, node_id, context_type, expected_text,
-                file_path, playback_url, mime_type, duration_ms, transcript_status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                clip_id,
-                child_id,
-                session_id,
-                node_id,
-                context_type,
-                expected_text,
-                rel_file_path,
-                playback_url,
-                mime_type,
-                clean_duration_ms,
-                transcript_status,
-                now,
-            ),
-        )
+    try:
+        with db_session() as conn:
+            conn.execute(
+                """
+                INSERT INTO audio_clips (
+                    id, child_id, session_id, node_id, context_type, expected_text,
+                    file_path, playback_url, mime_type, duration_ms, transcript_status,
+                    chunk_index, is_final, segment_start_ms, segment_end_ms, mode, client_clip_key,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clip_id,
+                    child_id,
+                    session_id,
+                    node_id,
+                    context_type,
+                    expected_text,
+                    rel_file_path,
+                    playback_url,
+                    mime_type,
+                    clean_duration_ms,
+                    transcript_status,
+                    max(0, int(chunk_index)),
+                    1 if int(is_final) else 0,
+                    max(0, int(segment_start_ms)),
+                    max(0, int(segment_end_ms)),
+                    clean_mode,
+                    clean_clip_key,
+                    now,
+                ),
+            )
+    except sqlite3.IntegrityError:
+        dest_path.unlink(missing_ok=True)
+        if clean_clip_key:
+            with db_session() as conn:
+                existing = conn.execute(
+                    "SELECT id, file_path, playback_url FROM audio_clips WHERE child_id = ? AND client_clip_key = ? LIMIT 1",
+                    (child_id, clean_clip_key),
+                ).fetchone()
+                if existing:
+                    return {
+                        "clip_id": existing["id"],
+                        "file_path": existing["file_path"],
+                        "playback_url": existing["playback_url"],
+                        "transcript_queued": False,
+                        "deduplicated": True,
+                    }
+        raise
 
     if will_transcribe:
         background_tasks.add_task(transcribe.transcribe_clip_background, clip_id, child_id)
@@ -675,7 +844,11 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
 
         judgment_rows = conn.execute(
             """
-            SELECT id, created_at, model_id, summary_text, skill_adjustments_json, recommended_words_json
+            SELECT id, created_at, model_id, summary_text, skill_adjustments_json, recommended_words_json,
+                   COALESCE(phonetic_signals_json, '[]') AS phonetic_signals_json,
+                   COALESCE(word_observations_json, '[]') AS word_observations_json,
+                   ready_to_advance,
+                   COALESCE(mastery_rationale, '') AS mastery_rationale
             FROM llm_judgments
             WHERE child_id = ?
             ORDER BY id DESC
@@ -691,6 +864,10 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
                 "summary_text": r["summary_text"],
                 "skill_adjustments": json.loads(r["skill_adjustments_json"] or "{}"),
                 "recommended_words": json.loads(r["recommended_words_json"] or "[]"),
+                "phonetic_signals": json.loads(r["phonetic_signals_json"] or "[]"),
+                "word_observations": json.loads(r["word_observations_json"] or "[]"),
+                "ready_to_advance": None if r["ready_to_advance"] is None else bool(r["ready_to_advance"]),
+                "mastery_rationale": str(r["mastery_rationale"] or ""),
             }
             for r in judgment_rows
         ]
@@ -699,7 +876,13 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
             """
             SELECT id, node_id, context_type, expected_text, playback_url,
                    duration_ms, human_label_text, adult_verdict,
-                   auto_transcript, transcript_status, transcript_model, created_at
+                   auto_transcript, transcript_status, transcript_model,
+                   COALESCE(chunk_index, 0) AS chunk_index,
+                   COALESCE(is_final, 1) AS is_final,
+                   COALESCE(segment_start_ms, 0) AS segment_start_ms,
+                   COALESCE(segment_end_ms, 0) AS segment_end_ms,
+                   COALESCE(mode, 'together') AS mode,
+                   created_at
             FROM audio_clips
             WHERE child_id = ?
             ORDER BY created_at DESC
@@ -721,10 +904,24 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
                 "reading_check": transcribe.parse_reading_check(r["auto_transcript"]),
                 "transcript_status": r["transcript_status"],
                 "transcript_model": r["transcript_model"],
+                "chunk_index": int(r["chunk_index"]),
+                "is_final": bool(r["is_final"]),
+                "segment_start_ms": int(r["segment_start_ms"]),
+                "segment_end_ms": int(r["segment_end_ms"]),
+                "mode": r["mode"],
                 "created_at": r["created_at"],
             }
             for r in clip_rows
         ]
+
+        learner_signals = signals.get_signals_summary(conn, child_id, limit=25)
+        ui_events_count = int(
+            conn.execute(
+                "SELECT COUNT(*) AS cnt FROM ui_events WHERE child_id = ?",
+                (child_id,),
+            ).fetchone()["cnt"]
+        )
+        solo_stars = int(prof["solo_stars"] or 0)
 
         return {
             "profile": {
@@ -733,6 +930,7 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
                 "avatar_id": prof["avatar_id"],
                 "equipped_props": json.loads(prof["equipped_props"] or "[]"),
                 "stars": int(prof["stars"]),
+                "solo_stars": solo_stars,
             },
             "skills": skills,
             "confusions": confusions,
@@ -740,6 +938,9 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
             "hasty_taps_count": int(trial_counts["hasty_cnt"]),
             "judgments": judgments,
             "clips": clips,
+            "learner_signals": learner_signals,
+            "solo_stars": solo_stars,
+            "ui_events_count": ui_events_count,
         }
 
 
@@ -881,6 +1082,11 @@ def export_lab_jsonl(child_id: str) -> StreamingResponse:
                 "file_path": c["file_path"],
                 "playback_url": c["playback_url"],
                 "duration_ms": int(c["duration_ms"]),
+                "chunk_index": int(c["chunk_index"]) if "chunk_index" in c.keys() else 0,
+                "is_final": bool(c["is_final"]) if "is_final" in c.keys() else True,
+                "segment_start_ms": int(c["segment_start_ms"]) if "segment_start_ms" in c.keys() else 0,
+                "segment_end_ms": int(c["segment_end_ms"]) if "segment_end_ms" in c.keys() else 0,
+                "mode": c["mode"] if "mode" in c.keys() else "together",
                 "created_at": c["created_at"],
             }
             if cid in trials_by_clip:
@@ -948,11 +1154,73 @@ def post_srs_complete(
             child_id,
             plan_id=body.plan_id if body else None,
             session_id=body.session_id if body else None,
+            completion_mode=body.completion_mode if body else "full",
+            cards_completed=body.cards_completed if body else None,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    gen_reward_id = result.pop("_reward_needs_generation_id", None)
+    needs_refill = bool(result.pop("_reward_needs_refill", False))
+    if gen_reward_id:
+        background_tasks.add_task(srs.generate_srs_reward_image_background, gen_reward_id, child_id)
+    if needs_refill:
+        background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id)
     background_tasks.add_task(srs.generate_srs_plan, child_id, True)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Solo Play Endpoints ($0 LLM at play time)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/profiles/{child_id}/solo/hub")
+def get_profile_solo_hub(child_id: str) -> dict[str, Any]:
+    try:
+        return solo.get_solo_hub(child_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/profiles/{child_id}/solo/sessions/start")
+def post_solo_session_start(child_id: str, body: SoloSessionStartRequest) -> dict[str, Any]:
+    try:
+        return solo.start_solo_session(child_id, body.game_type)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/profiles/{child_id}/solo/sessions/{session_id}/complete")
+def post_solo_session_complete(
+    child_id: str,
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    body: SoloSessionCompleteRequest,
+) -> dict[str, Any]:
+    try:
+        result = solo.complete_solo_session(
+            child_id,
+            session_id,
+            items_completed=body.items_completed,
+            correct_count=body.correct_count,
+            hasty_count=body.hasty_count,
+            abandoned=body.abandoned,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    gen_reward_id = result.pop("_reward_needs_generation_id", None)
+    needs_refill = bool(result.pop("_reward_needs_refill", False))
+    if gen_reward_id:
+        background_tasks.add_task(srs.generate_srs_reward_image_background, gen_reward_id, child_id)
+    if needs_refill:
+        background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id)
     return result
 
 

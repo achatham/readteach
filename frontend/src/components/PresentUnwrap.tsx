@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Castle, Home, Sparkles, Star, Trophy } from "lucide-react";
+import { BookmarkCheck, Castle, Gem, Home, Sparkles, Star, Trophy } from "lucide-react";
+import { getSrsReward } from "../api";
 import { player } from "../audio/player";
 import { soundFx } from "../audio/soundFx";
 import type { DanceStyle, LessonCompleteResponse, Profile } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
+import { ScratchRevealCanvas } from "./ScratchRevealCanvas";
 
 interface PresentUnwrapProps {
   completion: LessonCompleteResponse;
@@ -27,11 +29,47 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
   onDoneToMap,
   onOpenStickerCastle,
 }) => {
+  const reward = completion.reward;
+  const isEffortCelebration =
+    reward.reward_type === "effort_celebration" || Boolean(completion.effort_reward);
+
   const [tapCount, setTapCount] = useState(0);
   const [wiggleKey, setWiggleKey] = useState(0);
-  const [dancing, setDancing] = useState<DanceStyle | string | null>(null);
+  const [dancing, setDancing] = useState<DanceStyle | string | null>(
+    isEffortCelebration ? reward.dance_style || "rainbow_twirl" : null
+  );
+  const [scratchRevealed, setScratchRevealed] = useState(false);
+  const [polledScratch, setPolledScratch] = useState(reward.scratch_reward ?? null);
 
-  const reward = completion.reward;
+  useEffect(() => {
+    setPolledScratch(reward.scratch_reward ?? null);
+  }, [reward.scratch_reward]);
+
+  useEffect(() => {
+    if (!polledScratch || polledScratch.status !== "pending") return;
+    let cancelled = false;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      void getSrsReward(profile.id, polledScratch.reward_id)
+        .then((fresh) => {
+          if (cancelled) return;
+          if (fresh.status !== "pending") {
+            setPolledScratch(fresh);
+            window.clearInterval(timer);
+          } else if (attempts >= 20) {
+            window.clearInterval(timer);
+          }
+        })
+        .catch(() => {
+          if (attempts >= 20) window.clearInterval(timer);
+        });
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [profile.id, polledScratch]);
 
   const confettiPieces = useMemo(
     () =>
@@ -51,10 +89,13 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
 
   useEffect(() => {
     void player.playUrl("/api/media/audio/prompts/present_yay.mp3");
+    if (isEffortCelebration) {
+      soundFx.playConfettiPop();
+    }
     return () => {
       player.stop();
     };
-  }, []);
+  }, [isEffortCelebration]);
 
   const handleTapPresent = () => {
     if (tapCount >= 3) return;
@@ -74,6 +115,109 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
       }, 3000);
     }
   };
+
+  if (isEffortCelebration) {
+    const scratch = polledScratch;
+    const gemsEarned = completion.solo_stars_earned ?? 1;
+    const totalGems = completion.total_solo_stars;
+    const message =
+      completion.mastery_message || "Spot saved — advances when mastered!";
+
+    return (
+      <div className="safe-area-shell relative flex h-full w-full flex-col items-center justify-between overflow-y-auto scroll-contain bg-gradient-to-br from-[#ffe6f2] via-[#fff5d6] to-[#d9f7ff] p-4 sm:p-6">
+        {/* Rainbow Gem Effort Banner */}
+        <div className="flex flex-wrap items-center justify-center gap-3 rounded-full border-4 border-white bg-white/95 px-6 py-2.5 shadow-lg">
+          <Gem className="h-7 w-7 text-fuchsia-500" />
+          <span className="text-xl font-bold text-[#2a2138]">
+            +{gemsEarned} Rainbow Gem!
+            {totalGems !== undefined ? ` (${totalGems} Total)` : ""}
+          </span>
+        </div>
+
+        {/* Center Stage: Dancing Companion + Instant Scratch-Reveal Surprise Picture */}
+        <div className="relative my-2 flex w-full max-w-4xl flex-1 flex-col items-center justify-center gap-6 md:flex-row md:gap-10">
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden">
+            {confettiPieces.map((p) => (
+              <span
+                key={p.id}
+                style={
+                  {
+                    backgroundColor: p.color,
+                    "--tx": `${p.tx * 1.25}px`,
+                    "--ty": `${p.ty * 1.25}px`,
+                    "--rot": `${p.rot}deg`,
+                  } as React.CSSProperties
+                }
+                className="animate-confetti absolute h-3.5 w-3.5 rounded-full"
+              />
+            ))}
+          </div>
+
+          <div className="flex flex-col items-center gap-3">
+            <CompanionAvatar
+              avatarId={profile.avatar_id}
+              equippedProps={profile.equipped_props}
+              danceStyle={dancing}
+              size="xl"
+              onClick={() => {
+                soundFx.playConfettiPop();
+                setDancing(reward.dance_style || "rainbow_twirl");
+              }}
+              speechText={`Amazing effort, ${profile.name}!`}
+            />
+
+            <div className="inline-flex items-center gap-2 rounded-full border-2 border-sky-200 bg-white/95 px-4 py-1.5 text-sm font-bold text-sky-900 shadow-sm">
+              <BookmarkCheck className="h-4 w-4 text-sky-500" />
+              <span>{message}</span>
+            </div>
+          </div>
+
+          <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-[2rem] border-4 border-amber-300 bg-white/95 p-4 text-center shadow-2xl">
+            <h2 className="text-xl font-bold text-[#2a2138] sm:text-2xl">
+              {reward.name || "Amazing Effort!"}
+            </h2>
+            {scratch?.image_url ? (
+              <>
+                <ScratchRevealCanvas
+                  key={scratch.reward_id}
+                  imageUrl={scratch.image_url}
+                  alt={scratch.caption || "Surprise picture"}
+                  locked={false}
+                  onRevealed={() => setScratchRevealed(true)}
+                  className="aspect-[4/3] w-full shadow-lg"
+                />
+                <p className="text-sm font-bold text-purple-700">
+                  {scratchRevealed && scratch.caption
+                    ? scratch.caption
+                    : "Rub the rainbow to reveal your surprise picture!"}
+                </p>
+              </>
+            ) : (
+              <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 rounded-3xl bg-gradient-to-br from-pink-100 via-amber-100 to-cyan-100 p-6">
+                <div className="flex h-28 w-28 items-center justify-center rounded-full bg-gradient-to-br from-fuchsia-400 via-amber-400 to-cyan-400 text-white shadow-xl">
+                  <Gem className="h-16 w-16" />
+                </div>
+                <p className="text-base font-bold text-[#2a2138]">
+                  Rainbow Gem earned!
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex min-h-[68px] items-center justify-center gap-4">
+          <button
+            type="button"
+            onClick={onDoneToMap}
+            className="tactile-btn kid-target flex h-16 items-center gap-2.5 rounded-2xl border-4 border-white bg-gradient-to-r from-emerald-400 to-teal-500 px-8 text-xl font-bold text-white shadow-xl"
+          >
+            <Home className="h-6 w-6" />
+            <span>Back to Map</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const isSticker = reward.reward_type === "sticker";
   const isGoldenBook =

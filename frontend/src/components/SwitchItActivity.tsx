@@ -4,6 +4,7 @@ import { recordTrial } from "../api";
 import { player } from "../audio/player";
 import { recorder } from "../audio/recorder";
 import { soundFx } from "../audio/soundFx";
+import { telemetry } from "../telemetry/events";
 import type {
   Profile,
   SwitchItItem,
@@ -21,6 +22,11 @@ interface SwitchItActivityProps {
   sessionId: string;
   nodeId: string;
   profile: Profile;
+  mode?: "together" | "solo";
+  soloGameType?: string;
+  signalKey?: string;
+  listenLockMs?: number;
+  onAttemptResult?: (res: { correctFirstTry: boolean; hasty: boolean }) => void;
   onComplete: (result: TrialResponse | null) => void | Promise<void>;
 }
 
@@ -48,6 +54,11 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
   sessionId,
   nodeId,
   profile,
+  mode = "together",
+  soloGameType,
+  signalKey,
+  listenLockMs = 0,
+  onAttemptResult,
   onComplete,
 }) => {
   const isMutationStep = useMemo(() => {
@@ -92,6 +103,9 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
   const [wobble, setWobble] = useState(false);
   const [hintRevealed, setHintRevealed] = useState(false);
   const [speechBubble, setSpeechBubble] = useState<string | null>(null);
+  const [listenLocked, setListenLocked] = useState<boolean>(
+    mode === "solo" && listenLockMs > 0
+  );
   const [magicArc, setMagicArc] = useState<{ x1: number; x2: number; width: number } | null>(
     null
   );
@@ -108,6 +122,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
   const hadRetryRef = useRef<boolean>(false);
   const hintUsedRef = useRef<boolean>(false);
   const hasAdvancedRef = useRef<boolean>(false);
+  const hastyBlockedCountRef = useRef<number>(0);
 
   const magicIndices = useMemo(() => {
     const segs = item.word_token?.segments ?? [];
@@ -147,21 +162,44 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
     hadRetryRef.current = false;
     hintUsedRef.current = false;
     hasAdvancedRef.current = false;
+    hastyBlockedCountRef.current = 0;
 
-    // Play target word FIRST so a fast child tap never truncates it before hearing the word;
-    // play the instructional prompt only once per session when playPromptAudio is true.
-    if (playPromptAudio && item.prompt_audio_url) {
-      void player.playSequence([item.target_audio_url, item.prompt_audio_url]);
-    } else {
-      void player.playUrl(item.target_audio_url);
+    let cancelled = false;
+    let safetyTimer: number | null = null;
+    const shouldLock = mode === "solo" && listenLockMs > 0;
+    setListenLocked(shouldLock);
+
+    const audioPromise =
+      playPromptAudio && item.prompt_audio_url
+        ? player.playSequence([item.target_audio_url, item.prompt_audio_url])
+        : player.playUrl(item.target_audio_url);
+
+    if (shouldLock) {
+      const minLock = Math.min(1000, Math.max(600, listenLockMs));
+      const minPromise = new Promise<void>((resolve) => {
+        window.setTimeout(resolve, minLock);
+      });
+      const safetyPromise = new Promise<void>((resolve) => {
+        safetyTimer = window.setTimeout(resolve, 1200);
+      });
+      void Promise.race([
+        safetyPromise,
+        Promise.all([minPromise, audioPromise]),
+      ]).then(() => {
+        if (!cancelled) setListenLocked(false);
+      });
     }
 
     return () => {
+      cancelled = true;
+      if (safetyTimer !== null) {
+        window.clearTimeout(safetyTimer);
+      }
       if (advanceTimerRef.current !== null) {
         window.clearTimeout(advanceTimerRef.current);
       }
     };
-  }, [item, buildInitialSlots, isMutationStep, playPromptAudio]);
+  }, [item, buildInitialSlots, isMutationStep, playPromptAudio, mode, listenLockMs]);
 
   // Measure Magic-e SVG arc over the solved Elkonin boxes when an a_e word is solved
   useLayoutEffect(() => {
@@ -223,10 +261,18 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
     if (advanceTimerRef.current !== null) {
       window.clearTimeout(advanceTimerRef.current);
     }
+    telemetry.track(childId, {
+      session_id: sessionId,
+      mode,
+      node_id: nodeId,
+      screen: "switch_it",
+      event_type: "sound_slider_complete",
+      target_id: item.target_word,
+    });
     advanceTimerRef.current = window.setTimeout(() => {
       void finishAndAdvance();
     }, 1150);
-  }, [finishAndAdvance, item.target_audio_url]);
+  }, [finishAndAdvance, item.target_audio_url, item.target_word, childId, sessionId, mode, nodeId]);
 
   const playTileAudio = (tile: TileBankItem) => {
     if (tile.grapheme_id === "magic_e" || tile.audio_url === null) {
@@ -256,7 +302,23 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
         setSpeechBubble(null);
         setSolved(true);
         soundFx.playSuccessChime();
-        recorder.markEvent(`Solved Switch-It: ${item.target_word}`);
+        if (mode !== "solo") {
+          recorder.markEvent(`Solved Switch-It: ${item.target_word}`);
+        }
+        telemetry.track(childId, {
+          session_id: sessionId,
+          mode,
+          node_id: nodeId,
+          screen: "switch_it",
+          event_type: "switch_it_solve",
+          target_id: item.target_word,
+          duration_ms: rtMs,
+          payload: { attempts: attemptNum, assisted, signal_key: signalKey },
+        });
+        onAttemptResult?.({
+          correctFirstTry: attemptNum === 1,
+          hasty: hastyBlockedCountRef.current > 0,
+        });
 
         const trialPromise = (async () => {
           const res = await recordTrial(childId, {
@@ -277,6 +339,9 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
             first_tap_ms: firstTap,
             distractor_chosen: null,
             audio_clip_id: null,
+            mode,
+            solo_game_type: soloGameType,
+            signal_key: signalKey,
           }).catch(() => null);
           if (res?.queue_retry) hadRetryRef.current = true;
           latestResultRef.current = res;
@@ -285,9 +350,24 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
 
         pendingTrialsRef.current.push(trialPromise);
       } else {
-        soundFx.playOopsTone();
+        if (mode === "solo") {
+          soundFx.playTileTap();
+          void player.playUrl(item.target_audio_url);
+        } else {
+          soundFx.playOopsTone();
+          recorder.markEvent(`Switch-It miss on ${item.target_word}: ${placedTexts.join("")}`);
+        }
         setWobble(true);
-        recorder.markEvent(`Switch-It miss on ${item.target_word}: ${placedTexts.join("")}`);
+        telemetry.track(childId, {
+          session_id: sessionId,
+          mode,
+          node_id: nodeId,
+          screen: "switch_it",
+          event_type: "switch_it_miss",
+          target_id: item.target_word,
+          duration_ms: rtMs,
+          payload: { placed: placedTexts.join(""), attempts: attemptNum, signal_key: signalKey },
+        });
 
         const trialPromise = (async () => {
           const res = await recordTrial(childId, {
@@ -308,9 +388,12 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
             first_tap_ms: firstTap,
             distractor_chosen: placedTexts.join(""),
             audio_clip_id: null,
+            mode,
+            solo_game_type: soloGameType,
+            signal_key: signalKey,
           }).catch(() => null);
           if (res?.queue_retry) hadRetryRef.current = true;
-          if (res?.hasty_tap) {
+          if (res?.hasty_tap && mode !== "solo") {
             setSpeechBubble("Whoa speedy! Let's look at every sound.");
             void player.playUrl(res.hasty_audio_url);
           }
@@ -331,7 +414,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
         }, 480);
       }
     },
-    [childId, item, nodeId, sessionId]
+    [childId, item, nodeId, sessionId, mode, soloGameType, signalKey, onAttemptResult]
   );
 
   const placeTileInSlot = useCallback(
@@ -412,6 +495,19 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
     e: React.PointerEvent<HTMLButtonElement>,
     tile: TileBankItem
   ) => {
+    if (listenLocked) {
+      hastyBlockedCountRef.current += 1;
+      telemetry.track(childId, {
+        session_id: sessionId,
+        mode,
+        node_id: nodeId,
+        screen: "switch_it",
+        event_type: "hasty_tap_blocked",
+        target_id: tile.text,
+        payload: { target_word: item.target_word, signal_key: signalKey },
+      });
+      return;
+    }
     if (submittingRef.current || solved || wobble || dragging !== null) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     if (firstTapMsRef.current === null) {
@@ -457,6 +553,16 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
     if (current.moved) {
       if (dropIdx !== null) {
         placeTileInSlot(current.tile, dropIdx);
+      } else {
+        telemetry.track(childId, {
+          session_id: sessionId,
+          mode,
+          node_id: nodeId,
+          screen: "switch_it",
+          event_type: "switch_it_stray_drop",
+          target_id: current.tile.text,
+          payload: { target_word: item.target_word },
+        });
       }
     } else {
       placeTileInSlot(current.tile, null);
@@ -530,6 +636,14 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
             onClick={() => {
               soundFx.playTileTap();
               void player.playUrl(item.target_audio_url);
+              telemetry.track(childId, {
+                session_id: sessionId,
+                mode,
+                node_id: nodeId,
+                screen: "switch_it",
+                event_type: "hear_word_tap",
+                target_id: item.target_word,
+              });
             }}
             aria-label="Hear target word"
             className="tactile-btn kid-target flex h-16 items-center gap-2.5 rounded-3xl border-4 border-white bg-gradient-to-r from-sky-400 to-indigo-500 px-6 text-lg font-bold text-white shadow-lg"
@@ -682,7 +796,11 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
       </div>
 
       {/* Bottom Grapheme Tile Bank */}
-      <div className="flex w-full max-w-4xl flex-wrap items-center justify-center gap-3 rounded-[2rem] border-4 border-white/90 bg-white/85 px-5 py-4 shadow-xl backdrop-blur-sm sm:gap-4">
+      <div
+        className={`flex w-full max-w-4xl flex-wrap items-center justify-center gap-3 rounded-[2rem] border-4 border-white/90 bg-white/85 px-5 py-4 shadow-xl backdrop-blur-sm transition-opacity sm:gap-4 ${
+          listenLocked ? "animate-pulse opacity-75 ring-4 ring-amber-300/70" : ""
+        }`}
+      >
         {item.tile_bank.map((tile) => {
           const isDigraph = tile.text.length > 1;
           const isMagicE =

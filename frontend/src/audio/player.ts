@@ -7,6 +7,7 @@ const SILENT_WAV_DATA_URI =
 class AudioPlayer {
   private audioEl: HTMLAudioElement | null = null;
   private currentResolve: (() => void) | null = null;
+  private progressTimer: number | null = null;
   private generation = 0;
   private unlocked = false;
   private unlockListenerAttached = false;
@@ -57,10 +58,15 @@ class AudioPlayer {
 
   stop(): void {
     this.generation += 1;
+    if (this.progressTimer !== null) {
+      window.clearInterval(this.progressTimer);
+      this.progressTimer = null;
+    }
     if (this.audioEl) {
       try {
         this.audioEl.onended = null;
         this.audioEl.onerror = null;
+        this.audioEl.ontimeupdate = null;
         this.audioEl.pause();
         this.audioEl.currentTime = 0;
       } catch {
@@ -74,7 +80,10 @@ class AudioPlayer {
     }
   }
 
-  playUrl(url: string | null | undefined, options: { interrupt?: boolean } = {}): Promise<void> {
+  playUrl(
+    url: string | null | undefined,
+    options: { interrupt?: boolean; onProgress?: (fraction: number) => void } = {}
+  ): Promise<void> {
     if (!url) return Promise.resolve();
     const interrupt = options.interrupt ?? true;
     if (interrupt) {
@@ -86,12 +95,25 @@ class AudioPlayer {
 
     return new Promise<void>((resolve) => {
       let settled = false;
+      const emitProgress = () => {
+        if (!options.onProgress || this.generation !== gen) return;
+        const dur = audio.duration;
+        if (dur && Number.isFinite(dur) && dur > 0) {
+          options.onProgress(Math.max(0, Math.min(1, audio.currentTime / dur)));
+        }
+      };
+
       const finish = () => {
         if (settled) return;
         settled = true;
+        if (this.progressTimer !== null) {
+          window.clearInterval(this.progressTimer);
+          this.progressTimer = null;
+        }
         if (this.generation === gen) {
           audio.onended = null;
           audio.onerror = null;
+          audio.ontimeupdate = null;
         }
         if (this.currentResolve === finish) {
           this.currentResolve = null;
@@ -102,6 +124,12 @@ class AudioPlayer {
       this.currentResolve = finish;
       audio.onended = finish;
       audio.onerror = finish;
+      if (options.onProgress) {
+        audio.ontimeupdate = emitProgress;
+        this.progressTimer = window.setInterval(emitProgress, 90);
+      } else {
+        audio.ontimeupdate = null;
+      }
 
       try {
         audio.pause();
