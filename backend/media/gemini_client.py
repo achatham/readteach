@@ -17,7 +17,7 @@ MODEL_ART = "gemini-nano-banana-3"
 MODEL_TTS = "gemini-3.8-flash-lite-tts"
 MODEL_TTS_FALLBACK = "gemini-3.8-flash-tts"
 MODEL_TTS_FALLBACK_2 = "gemini-2.5-flash-preview-tts"
-MODEL_JUDGE = "gemini-4-hydrogen"
+MODEL_JUDGE = "gemini-helium"
 
 ALLOWED_MODELS = frozenset(
     {MODEL_ART, MODEL_TTS, MODEL_TTS_FALLBACK, MODEL_TTS_FALLBACK_2, MODEL_JUDGE}

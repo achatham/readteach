@@ -1,4 +1,4 @@
-"""LLM-Driven Spaced Repetition ("Smart Review / Word Cards") powered by gemini-4-hydrogen."""
+"""LLM-Driven Spaced Repetition ("Smart Review / Word Cards") powered by gemini-helium."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from backend.media.gemini_client import MODEL_ART, create_client, generate_image
 
 logger = logging.getLogger(__name__)
 
-SRS_MODEL = "gemini-4-hydrogen"
+SRS_MODEL = "gemini-helium"
 VALID_RATINGS = frozenset({"got_it", "helped", "tricky"})
 VALID_ROLES = frozenset({
     "warmup", "target", "minimal_pair", "sight_drill", "interleave", "anchor", "cooldown",
@@ -766,7 +766,7 @@ def _apply_deck_guardrails(
 # ---------------------------------------------------------------------------
 
 def _call_gemini_srs_planner(api_key: str, prompt_payload: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    """Call gemini-4-hydrogen (thinking_level='low') to plan the next 8-10 card SRS round."""
+    """Call gemini-helium (thinking_level='low') to plan the next 8-10 card SRS round."""
     if SRS_MODEL.startswith("gemini-3.1"):
         raise RuntimeError(f"Forbidden model ID: {SRS_MODEL}")
 

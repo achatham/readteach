@@ -190,7 +190,7 @@ def test_build_llm_prompt_payload_zero_iso_timestamps(srs_env) -> None:
 
 
 def test_guardrails_on_mocked_llm_output(srs_env, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert srs.SRS_MODEL == "gemini-4-hydrogen"
+    assert srs.SRS_MODEL == "gemini-helium"
     assert not srs.SRS_MODEL.startswith("gemini-3.1")
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key")
@@ -239,9 +239,9 @@ def test_guardrails_on_mocked_llm_output(srs_env, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(srs.genai, "Client", FakeClient)
 
     plan = srs.generate_srs_plan("sandbox", use_llm=True)
-    assert plan["model_id"] == "gemini-4-hydrogen"
+    assert plan["model_id"] == "gemini-helium"
     assert len(captured_calls) == 1
-    assert captured_calls[0]["model"] == "gemini-4-hydrogen"
+    assert captured_calls[0]["model"] == "gemini-helium"
     tl = captured_calls[0]["config"].thinking_config.thinking_level
     assert str(getattr(tl, "value", tl)).lower() == "low"
     # Verify ZERO ISO dates in the actual prompt text sent to Gemini
