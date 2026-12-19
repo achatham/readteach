@@ -274,3 +274,32 @@ def test_word_doors_silly_sentences_and_books_integrity() -> None:
     all_words = get_all_curriculum_words()
     assert {"fish", "ship", "cake", "chip", "makes", "waves", "shush"}.issubset(set(all_words))
     assert len(PHONEME_IDS) == 32
+
+
+def test_switch_it_replay_variation_windows_all_nodes() -> None:
+    assert len(RAW_SWITCH_IT_CHAINS) == 9
+    for node_id in RAW_SWITCH_IT_CHAINS:
+        base = build_switch_it_chain(node_id, scaffold_level=3, max_steps=3, variation_index=0)
+        base_words = tuple(s["target_word"] for s in base)
+        alt = build_switch_it_chain(
+            node_id,
+            scaffold_level=3,
+            max_steps=3,
+            variation_index=1,
+            avoid_words=base_words,
+        )
+        alt_words = tuple(s["target_word"] for s in alt)
+        assert len(alt) == 3
+        assert alt_words != base_words, f"{node_id} replay returned identical Switch-It words: {alt_words}"
+        assert alt[0]["changed_index"] is None
+        assert any(
+            infer_word_skill_id(s["target_word"]) == s["skill_id"]
+            for s in alt
+        ), f"{node_id} replay dropped target skill {alt[0]['skill_id']}: {alt_words}"
+        for step in alt:
+            bank_texts = {t["text"] for t in step["tile_bank"]}
+            assert set(step["target_graphemes"]).issubset(bank_texts)
+            if infer_word_skill_id(step["target_word"]) == "a_e":
+                assert any(t["grapheme_id"] == "magic_e" for t in step["tile_bank"])
+            else:
+                assert all(t["grapheme_id"] != "magic_e" for t in step["tile_bank"])

@@ -879,3 +879,82 @@ def test_audio_clip_boolean_is_final_and_remedial_retry_mastery_merge(isolated_e
     ).json()
     assert comp["mastered"] is True
     assert comp["advanced"] is True
+
+
+def test_lesson_replay_varies_switch_it_doors_and_silly_match(isolated_env) -> None:
+    client: TestClient = isolated_env["client"]
+
+    # Unlock u2_l1 on sandbox
+    client.post("/api/profiles/sandbox/lab/skills/a_e", json={"unlock_node_id": "u2_l1"})
+
+    # Run 1: canonical u2_l1 slice
+    run1 = client.post("/api/profiles/sandbox/lessons/u2_l1/start", json={"resume": False}).json()
+    assert run1["has_bookmark"] is False
+    r1_switch = [it["target_word"] for it in run1["items"] if it["activity_type"] == "switch_it"]
+    r1_doors = {it["target_word"] for it in run1["items"] if it["activity_type"] == "word_doors"}
+    r1_silly = {it["sentence_id"] for it in run1["items"] if it["activity_type"] == "silly_match"}
+    assert r1_switch == ["cap", "cape", "tape"]
+    assert r1_silly == {"s_u2_1", "s_u2_2"}
+
+    # Record a miss on word_doors:cape and finish Run 1 as effort_reward (no bookmark)
+    client.post(
+        "/api/profiles/sandbox/trials",
+        json={
+            "session_id": run1["session_id"],
+            "node_id": "u2_l1",
+            "skill_id": "a_e",
+            "activity_type": "word_doors",
+            "target_word": "cape",
+            "prompt_text": "cape",
+            "scaffold_level": 3,
+            "response_json": {"item_id": "item_4", "chosen": "cap", "attempts": 1},
+            "correct": False,
+            "rt_ms": 4200,
+            "first_tap_ms": 4200,
+            "distractor_chosen": "cap",
+            "confusion_tag": "a_e->a",
+        },
+    )
+    comp1 = client.post(
+        "/api/profiles/sandbox/lessons/u2_l1/complete",
+        json={
+            "session_id": run1["session_id"],
+            "completion_mode": "effort_reward",
+            "resume_index": 0,
+            "items_completed": len(run1["items"]),
+            "items_total": len(run1["items"]),
+        },
+    ).json()
+    assert comp1["effort_reward"] is True
+
+    # Run 2: fresh Switch-It window, fresh Silly Match sentences, fresh Word Doors + 1 missed door
+    run2 = client.post("/api/profiles/sandbox/lessons/u2_l1/start", json={"resume": True}).json()
+    assert run2["has_bookmark"] is False
+    assert 8 <= len(run2["items"]) <= 9
+    r2_switch = [it["target_word"] for it in run2["items"] if it["activity_type"] == "switch_it"]
+    r2_doors = {it["target_word"] for it in run2["items"] if it["activity_type"] == "word_doors"}
+    r2_silly = {it["sentence_id"] for it in run2["items"] if it["activity_type"] == "silly_match"}
+
+    assert r2_switch == ["tame", "game", "gate"]
+    assert r2_silly == {"s_u2_3", "s_u2_4"}
+    assert r2_silly.isdisjoint(r1_silly)
+    assert "cape" in r2_doors
+    assert len(r2_doors - r1_doors) >= 2
+    assert any(it["skill_id"] == "a_e" for it in run2["items"] if it["activity_type"] == "word_doors")
+
+    # Complete Run 2 as effort_reward and verify Run 3 rotates again
+    client.post(
+        "/api/profiles/sandbox/lessons/u2_l1/complete",
+        json={
+            "session_id": run2["session_id"],
+            "completion_mode": "effort_reward",
+            "resume_index": 0,
+            "items_completed": len(run2["items"]),
+            "items_total": len(run2["items"]),
+        },
+    )
+    run3 = client.post("/api/profiles/sandbox/lessons/u2_l1/start", json={"resume": True}).json()
+    r3_switch = [it["target_word"] for it in run3["items"] if it["activity_type"] == "switch_it"]
+    r3_silly = {it["sentence_id"] for it in run3["items"] if it["activity_type"] == "silly_match"}
+    assert r3_switch != r2_switch
+    assert r3_silly.isdisjoint(r2_silly)

@@ -22,6 +22,7 @@ from backend.curriculum import (
     REWARD_VIDEO_BY_ID,
     REWARD_VIDEOS,
     SILLY_BY_ID,
+    SILLY_SENTENCES,
     STICKERS,
     VIDEOS,
     WORD_DOORS_BY_NODE,
@@ -320,15 +321,31 @@ def _build_adaptive_lesson_items(
     skill_id: str,
     skill_rows: dict[str, Any],
     recommended_words: set[str],
+    *,
+    attempt_index: int = 0,
+    last_switch_words: tuple[str, ...] = (),
+    last_door_targets: set[str] | None = None,
+    last_silly_ids: set[str] | None = None,
+    recent_missed_doors: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     primary_skill = skill_rows[skill_id]
     scaffold_level = int(primary_skill["scaffold_level"])
     extra_rep_weight = float(primary_skill["extra_rep_weight"])
     mastery_score = float(primary_skill["mastery_score"])
 
+    last_doors = {w.lower() for w in (last_door_targets or set())}
+    last_silly = set(last_silly_ids or set())
+    missed_doors = {w.lower() for w in (recent_missed_doors or set())}
+
     items: list[dict[str, Any]] = []
-    # 1. Switch-It chain (3 items per lesson)
-    switch_items = build_switch_it_chain(node_id, scaffold_level=scaffold_level, max_steps=3)
+    # 1. Switch-It chain (3 items per lesson, rotating valid windows on replays)
+    switch_items = build_switch_it_chain(
+        node_id,
+        scaffold_level=scaffold_level,
+        max_steps=3,
+        variation_index=attempt_index,
+        avoid_words=last_switch_words if attempt_index > 0 else None,
+    )
     items.extend(switch_items)
 
     # Budget total solo lesson strictly to 8-9 items (3 Switch-It + 3-4 Word Doors + 2 Silly Match)
@@ -343,55 +360,168 @@ def _build_adaptive_lesson_items(
     silly_budget = 2 if (target_total - len(switch_items)) >= 4 else 1
     door_budget = target_total - len(switch_items) - silly_budget
 
-    # 2. Word Doors adapted by skill mastery, extra_rep_weight, and LLM recommended_words
+    # 2. Word Doors adapted by skill mastery, extra_rep_weight, LLM recommended_words, and replay history
+    unit = node["unit"]
     node_doors = list(WORD_DOORS_BY_NODE[node_id])
-    skill_doors = [d for d in node_doors if d.skill_id == skill_id]
-    bd_doors = [d for d in node_doors if d.skill_id == "cvc_bd"]
-
-    if recommended_words:
-        skill_doors.sort(
-            key=lambda d: (
-                0
-                if (
-                    d.target.lower() in recommended_words
-                    or any(w.lower() in recommended_words for w, _ in d.distractors)
-                )
-                else 1
-            )
-        )
+    node_skill_doors = [d for d in node_doors if d.skill_id == skill_id]
+    node_bd_doors = [d for d in node_doors if d.skill_id == "cvc_bd"]
 
     bd_state = skill_rows.get("cvc_bd")
     include_bd = bool(
-        bd_doors
+        node_bd_doors
         and bd_state
         and door_budget >= 2
         and (float(bd_state["extra_rep_weight"]) > 1.15 or float(bd_state["mastery_score"]) < 0.75)
     )
     primary_door_count = door_budget - (1 if include_bd else 0)
-    selected_doors = list(skill_doors[:primary_door_count])
 
-    if len(selected_doors) < primary_door_count:
-        seen_targets = {d.target for d in selected_doors}
-        unit = node["unit"]
+    if attempt_index <= 0:
+        skill_doors = list(node_skill_doors)
+        if recommended_words:
+            skill_doors.sort(
+                key=lambda d: (
+                    0
+                    if (
+                        d.target.lower() in recommended_words
+                        or any(w.lower() in recommended_words for w, _ in d.distractors)
+                    )
+                    else 1
+                )
+            )
+        selected_doors = list(skill_doors[:primary_door_count])
+
+        if len(selected_doors) < primary_door_count:
+            seen_targets = {d.target.lower() for d in selected_doors}
+            for sib_id, sib_specs in WORD_DOORS_BY_NODE.items():
+                if NODE_BY_ID[sib_id]["unit"] != unit or sib_id == node_id:
+                    continue
+                for spec in sib_specs:
+                    if spec.skill_id == skill_id and spec.target.lower() not in seen_targets:
+                        selected_doors.append(spec)
+                        seen_targets.add(spec.target.lower())
+                        if len(selected_doors) >= primary_door_count:
+                            break
+                if len(selected_doors) >= primary_door_count:
+                    break
+
+        door_items = [build_word_door_item(spec, scaffold_level=scaffold_level) for spec in selected_doors]
+        if include_bd:
+            door_items.append(
+                build_word_door_item(node_bd_doors[0], scaffold_level=int(bd_state["scaffold_level"]))
+            )
+    else:
+        seen_skill_targets: set[str] = set()
+        dedup_node_skill: list[Any] = []
+        for spec in node_skill_doors:
+            key = spec.target.lower()
+            if key not in seen_skill_targets:
+                seen_skill_targets.add(key)
+                dedup_node_skill.append(spec)
+
+        dedup_sib_skill: list[Any] = []
         for sib_id, sib_specs in WORD_DOORS_BY_NODE.items():
             if NODE_BY_ID[sib_id]["unit"] != unit or sib_id == node_id:
                 continue
             for spec in sib_specs:
-                if spec.skill_id == skill_id and spec.target not in seen_targets:
+                key = spec.target.lower()
+                if spec.skill_id == skill_id and key not in seen_skill_targets:
+                    seen_skill_targets.add(key)
+                    dedup_sib_skill.append(spec)
+
+        all_skill_pool = dedup_node_skill + dedup_sib_skill
+        selected_doors = []
+        chosen_targets: set[str] = set()
+
+        # Keep at most 1 recently missed primary door for spaced reinforcement
+        missed_matches = [d for d in all_skill_pool if d.target.lower() in missed_doors]
+        if missed_matches and primary_door_count > 0:
+            picked = missed_matches[(attempt_index - 1) % len(missed_matches)]
+            selected_doors.append(picked)
+            chosen_targets.add(picked.target.lower())
+
+        tier1 = [d for d in dedup_node_skill if d.target.lower() not in last_doors and d.target.lower() not in chosen_targets]
+        tier2 = [d for d in dedup_sib_skill if d.target.lower() not in last_doors and d.target.lower() not in chosen_targets]
+        random.shuffle(tier1)
+        random.shuffle(tier2)
+
+        tier3 = [d for d in all_skill_pool if d.target.lower() not in chosen_targets]
+        random.shuffle(tier3)
+        if recommended_words:
+            tier3.sort(
+                key=lambda d: (
+                    0
+                    if (
+                        d.target.lower() in recommended_words
+                        or any(w.lower() in recommended_words for w, _ in d.distractors)
+                    )
+                    else 1
+                )
+            )
+
+        for pool in (tier1, tier2, tier3):
+            for spec in pool:
+                if len(selected_doors) >= primary_door_count:
+                    break
+                key = spec.target.lower()
+                if key not in chosen_targets:
                     selected_doors.append(spec)
-                    seen_targets.add(spec.target)
-                    if len(selected_doors) >= primary_door_count:
-                        break
+                    chosen_targets.add(key)
             if len(selected_doors) >= primary_door_count:
                 break
 
-    for spec in selected_doors:
-        items.append(build_word_door_item(spec, scaffold_level=scaffold_level))
-    if include_bd:
-        items.append(build_word_door_item(bd_doors[0], scaffold_level=int(bd_state["scaffold_level"])))
+        door_items = [build_word_door_item(spec, scaffold_level=scaffold_level) for spec in selected_doors]
 
-    # 3. Silly Sentence match
-    silly_ids = list(NODE_SILLY_IDS[node_id])[:silly_budget]
+        if include_bd:
+            seen_bd_targets: set[str] = set()
+            unit_bd_doors: list[Any] = []
+            for spec in node_bd_doors:
+                key = spec.target.lower()
+                if key not in seen_bd_targets:
+                    seen_bd_targets.add(key)
+                    unit_bd_doors.append(spec)
+            for sib_id, sib_specs in WORD_DOORS_BY_NODE.items():
+                if NODE_BY_ID[sib_id]["unit"] != unit or sib_id == node_id:
+                    continue
+                for spec in sib_specs:
+                    key = spec.target.lower()
+                    if spec.skill_id == "cvc_bd" and key not in seen_bd_targets:
+                        seen_bd_targets.add(key)
+                        unit_bd_doors.append(spec)
+            if len(unit_bd_doors) < 2:
+                for sib_id, sib_specs in WORD_DOORS_BY_NODE.items():
+                    if NODE_BY_ID[sib_id]["unit"] > unit:
+                        continue
+                    for spec in sib_specs:
+                        key = spec.target.lower()
+                        if spec.skill_id == "cvc_bd" and key not in seen_bd_targets:
+                            seen_bd_targets.add(key)
+                            unit_bd_doors.append(spec)
+
+            fresh_bd = [d for d in unit_bd_doors if d.target.lower() not in last_doors]
+            if fresh_bd:
+                random.shuffle(fresh_bd)
+                bd_spec = fresh_bd[0]
+            else:
+                bd_spec = unit_bd_doors[attempt_index % len(unit_bd_doors)]
+            door_items.append(
+                build_word_door_item(bd_spec, scaffold_level=int(bd_state["scaffold_level"]))
+            )
+
+        random.shuffle(door_items)
+
+    items.extend(door_items)
+
+    # 3. Silly Sentence match (rotate across full unit pool on replays)
+    if attempt_index <= 0:
+        silly_ids = list(NODE_SILLY_IDS[node_id])[:silly_budget]
+    else:
+        unit_silly_ids = [s["sentence_id"] for s in SILLY_SENTENCES if s["unit"] == unit]
+        fresh_silly = [sid for sid in unit_silly_ids if sid not in last_silly]
+        seen_silly = [sid for sid in unit_silly_ids if sid in last_silly]
+        random.shuffle(fresh_silly)
+        random.shuffle(seen_silly)
+        silly_ids = (fresh_silly + seen_silly)[:silly_budget]
+
     for sid in silly_ids:
         items.append(build_silly_match_item(sid, scaffold_level=scaffold_level))
 
@@ -526,8 +656,72 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
                 resume_index = int(latest_unfinished["resume_index"])
                 has_bookmark = True
             else:
+                prior_sessions = conn.execute(
+                    """
+                    SELECT ls.session_id, ls.items_json
+                    FROM lesson_sessions ls
+                    WHERE ls.child_id = ? AND ls.node_id = ? AND ls.items_json != '[]'
+                      AND (
+                        ls.status IN ('completed', 'effort_reward', 'victory_early')
+                        OR EXISTS (SELECT 1 FROM trials t WHERE t.session_id = ls.session_id)
+                      )
+                    ORDER BY ls.started_at DESC, ls.rowid DESC
+                    LIMIT 20
+                    """,
+                    (child_id, node_id),
+                ).fetchall()
+
+                attempt_index = len(prior_sessions)
+                last_switch_words: tuple[str, ...] = ()
+                last_door_targets: set[str] = set()
+                last_silly_ids: set[str] = set()
+                recent_missed_doors: set[str] = set()
+
+                if prior_sessions:
+                    latest_prior = prior_sessions[0]
+                    try:
+                        prev_items = json.loads(latest_prior["items_json"] or "[]")
+                    except (ValueError, TypeError):
+                        prev_items = []
+                    if isinstance(prev_items, list):
+                        last_switch_words = tuple(
+                            str(it.get("target_word") or "").lower()
+                            for it in prev_items
+                            if isinstance(it, dict) and it.get("activity_type") == "switch_it"
+                        )
+                        last_door_targets = {
+                            str(it.get("target_word") or "").lower()
+                            for it in prev_items
+                            if isinstance(it, dict) and it.get("activity_type") == "word_doors"
+                        }
+                        last_silly_ids = {
+                            str(it.get("sentence_id") or "")
+                            for it in prev_items
+                            if isinstance(it, dict) and it.get("activity_type") == "silly_match"
+                        }
+
+                    missed_rows = conn.execute(
+                        """
+                        SELECT DISTINCT LOWER(target_word) AS w
+                        FROM trials
+                        WHERE child_id = ? AND session_id = ?
+                          AND activity_type = 'word_doors' AND correct = 0
+                        """,
+                        (child_id, latest_prior["session_id"]),
+                    ).fetchall()
+                    recent_missed_doors = {str(r["w"]) for r in missed_rows if r["w"]}
+
                 items = _build_adaptive_lesson_items(
-                    node_id, node, skill_id, skill_rows, recommended_words
+                    node_id,
+                    node,
+                    skill_id,
+                    skill_rows,
+                    recommended_words,
+                    attempt_index=attempt_index,
+                    last_switch_words=last_switch_words,
+                    last_door_targets=last_door_targets,
+                    last_silly_ids=last_silly_ids,
+                    recent_missed_doors=recent_missed_doors,
                 )
             items_total = len(items)
 

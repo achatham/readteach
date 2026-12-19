@@ -486,8 +486,10 @@ def build_switch_it_chain(
     scaffold_level: int = 3,
     *,
     max_steps: int | None = None,
+    variation_index: int = 0,
+    avoid_words: tuple[str, ...] | list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Construct validated Switch-It items for a solo node."""
+    """Construct validated Switch-It items for a solo node, with optional replay rotation."""
     spec = RAW_SWITCH_IT_CHAINS[node_id]
     chain_id = spec["chain_id"]
     skill_id = spec["skill_id"]
@@ -504,8 +506,48 @@ def build_switch_it_chain(
 
     words = full_words
     if max_steps is not None and 0 < max_steps < len(full_words):
-        start = min(int(spec.get("lesson_start", 0)), max(0, len(full_words) - max_steps))
-        words = full_words[start : start + max_steps]
+        canonical_start = min(int(spec.get("lesson_start", 0)), max(0, len(full_words) - max_steps))
+        canonical = full_words[canonical_start : canonical_start + max_steps]
+        if variation_index <= 0 and not avoid_words:
+            words = canonical
+        else:
+            canonical_tuple = tuple(w.lower() for w in canonical)
+            canonical_set = set(canonical_tuple)
+            seen_candidates: set[tuple[str, ...]] = {canonical_tuple}
+            alt_candidates: list[tuple[bool, int, int, list[str]]] = []
+
+            for i in range(0, len(full_words) - max_steps + 1):
+                fwd = full_words[i : i + max_steps]
+                fwd_tuple = tuple(w.lower() for w in fwd)
+                if fwd_tuple not in seen_candidates and any(
+                    infer_word_skill_id(w) == skill_id for w in fwd
+                ):
+                    seen_candidates.add(fwd_tuple)
+                    overlap = len(canonical_set.intersection(fwd_tuple))
+                    alt_candidates.append((False, overlap, -i, fwd))
+
+                rev = list(reversed(fwd))
+                rev_tuple = tuple(w.lower() for w in rev)
+                same_len = len({len(word_grapheme_tiles(w)) for w in rev}) == 1
+                if (
+                    same_len
+                    and rev_tuple not in seen_candidates
+                    and any(infer_word_skill_id(w) == skill_id for w in rev)
+                ):
+                    seen_candidates.add(rev_tuple)
+                    overlap = len(canonical_set.intersection(rev_tuple))
+                    alt_candidates.append((True, overlap, -i, rev))
+
+            alt_candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+            ordered_pool = [entry[3] for entry in alt_candidates] + [canonical]
+
+            avoid_tuple = tuple(w.lower() for w in (avoid_words or ()))
+            if avoid_tuple:
+                filtered = [cand for cand in ordered_pool if tuple(w.lower() for w in cand) != avoid_tuple]
+                if filtered:
+                    ordered_pool = filtered
+
+            words = ordered_pool[(max(1, variation_index) - 1) % len(ordered_pool)]
 
     items: list[dict[str, Any]] = []
     prev_tiles: list[str] | None = None
