@@ -284,26 +284,6 @@ def _build_heuristic_fallback(
         if verdict in ("missed", "tricky") and cl.get("expected_text"):
             for w in _extract_focus_words(str(cl["expected_text"])):
                 rec_words.append(w)
-        auto_tr = str(cl.get("auto_transcript") or "").strip()
-        if auto_tr.startswith("{"):
-            try:
-                rc = json.loads(auto_tr)
-                for item in rc.get("items") or []:
-                    st = str(item.get("status") or "").lower()
-                    exp = str(item.get("expected") or "").strip().lower()
-                    said = str(item.get("child_actually_said") or "").strip().lower()
-                    if st in ("mismatch", "partial") and exp and " " not in exp:
-                        word_observations.append({
-                            "word": exp,
-                            "skill_id": infer_word_skill_id(exp) or "",
-                            "outcome": "substituted" if said else "missed",
-                            "child_said": said,
-                            "note": str(item.get("note") or ""),
-                        })
-                        for sig_k, sev, pairs in signals.infer_signals_from_word_error(exp, said):
-                            _add_signal(sig_k, sev, [exp], pairs, str(item.get("note") or f"Clip read {said or st}"))
-            except (ValueError, TypeError):
-                pass
 
     observed_skills = _observed_skills_from_output(phonetic_signals, word_observations)
 
@@ -505,6 +485,8 @@ def _call_gemini_judge(
     trials: list[dict[str, Any]],
     showtime_pages: list[dict[str, Any]],
     clips: list[dict[str, Any]],
+    *,
+    last_judgment_at: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Invoke gemini-4-neon (thinking_level='high') with telemetry and ordered multi-chunk audio clips."""
     if JUDGE_MODEL.startswith("gemini-3.1"):
@@ -514,6 +496,7 @@ def _call_gemini_judge(
 
     context_payload = {
         "child_name": child_name,
+        "last_judgment_at": last_judgment_at,
         "skills": skills,
         "recent_trials": trials,
         "recent_showtime_pages": showtime_pages,
@@ -530,7 +513,6 @@ def _call_gemini_judge(
                 "expected_text": c["expected_text"],
                 "human_label_text": c["human_label_text"],
                 "adult_verdict": c["adult_verdict"],
-                "auto_transcript": c.get("auto_transcript") or "",
                 "duration_ms": c["duration_ms"],
             }
             for c in clips
@@ -541,20 +523,23 @@ def _call_gemini_judge(
         "You are an encouraging early-literacy pedagogical coach reviewing a 4.5-year-old child's "
         "Chapter 1 phonics session (skills: cvc_bd, sh, a_e, ch; scaffolds 0..3 where 3=full guides, 0=plain print). "
         "Analyze the attached JSON session telemetry (reaction times, hasty taps <1200ms, minimal-pair confusions, "
-        "Showtime parent ratings) AND any attached child voice audio clips (including multi-chunk rolling "
+        "Showtime parent ratings) AND any newly attached unjudged child voice audio clips (including multi-chunk rolling "
         "`reading_session` / `showtime_session` recordings ordered by chunk_index and annotated with `[mm:ss]` timeline markers). "
-        "Listen carefully across the audio for what the child read aloud well, where she hesitated, self-corrected, "
-        "or substituted sounds (short vowels i/e/a/o/u, b/d/g onset confusion, final consonant coda dropping, sh/ch/s, long a_e, sight words). "
-        "If an audio clip includes an auto_transcript / reading_check from gemini-4-neon, use it as an index and cross-check raw audio.\n"
+        "IMPORTANT EVALUATION BOUNDARY: `audio_clips_metadata` contains ONLY newly recorded unjudged clips since the previous judgment. "
+        "If `audio_clips_metadata` is empty, do NOT recall, quote, or invent prior audio observations. "
+        "Emit `word_observations` and `phonetic_signals` ONLY from newly attached unjudged audio clips and trials/pages "
+        "marked `is_new_since_last_judgment: true` (use older trials/pages with `is_new_since_last_judgment: false` ONLY for high-level trend context and `ready_to_advance`). "
+        "Listen carefully across the new audio for what the child read aloud well, where she hesitated, self-corrected, "
+        "or substituted sounds (short vowels i/e/a/o/u, b/d/g onset confusion, final consonant coda dropping, sh/ch/s, long a_e, sight words).\n"
         "Return strict JSON matching the schema with:\n"
         "1) concise parent-friendly summary_text (2-5 sentences),\n"
-        "2) skill_adjustments for skills with total_trials > 0 OR observed in audio/word_observations (including cvc_bd!), "
+        "2) skill_adjustments for skills with total_trials > 0 OR observed in new audio/word_observations (including cvc_bd!), "
         "with extra_rep_weight in [0.5, 2.0], recommended_scaffold within +-1 of current scaffold_level in [0, 3], and brief note,\n"
         "3) 2-6 recommended_words from Chapter 1 phonics,\n"
         "4) phonetic_signals using canonical keys (short_vowel:a|e|i|o|u, short_vowel:i_a_swap, letter_discrim:b_d_g, "
-        "coda_attention, short_vs_long:a_e, digraph:sh|ch, sight_leech:<word>) ONLY when evidenced in telemetry/audio,\n"
-        "5) word_observations listing words actually heard in attached audio clips or missed in Showtime/trials "
-        "(if zero audio clips are attached and missed_words is empty, return word_observations: []),\n"
+        "coda_attention, short_vs_long:a_e, digraph:sh|ch, sight_leech:<word>) ONLY when evidenced in new telemetry/audio,\n"
+        "5) word_observations listing words actually heard in newly attached unjudged audio clips or missed in new Showtime/trials "
+        "(if zero audio clips are attached and no new missed words exist, return word_observations: []),\n"
         "6) ready_to_advance (bool) and brief mastery_rationale.\n\n"
         f"TELEMETRY:\n{json.dumps(context_payload, indent=2)}"
     )
@@ -568,8 +553,6 @@ def _call_gemini_judge(
                 audio_bytes = clip_path.read_bytes()
                 if audio_bytes and (attached_bytes + len(audio_bytes) <= 14 * 1024 * 1024):
                     attached_bytes += len(audio_bytes)
-                    auto_tr = (clip.get("auto_transcript") or "").strip()
-                    auto_tr_block = f"\nreading_check:\n{auto_tr}" if auto_tr else ""
                     chunk_idx = int(clip.get("chunk_index") or 0)
                     seg_start = int(clip.get("segment_start_ms") or 0)
                     seg_end = int(clip.get("segment_end_ms") or 0)
@@ -577,7 +560,7 @@ def _call_gemini_judge(
                         f"Audio clip {clip['id']} (session={clip.get('session_id') or ''}, chunk_index={chunk_idx}, "
                         f"segment_ms={seg_start}..{seg_end}, type={clip['context_type']}, duration_ms={clip['duration_ms']}, "
                         f"timeline_or_expected:\n{clip['expected_text']}\n"
-                        f"adult_verdict='{clip['adult_verdict']}', human_label='{clip['human_label_text']}'{auto_tr_block}):"
+                        f"adult_verdict='{clip['adult_verdict']}', human_label='{clip['human_label_text']}'):"
                     )
                     contents.append(
                         types.Part.from_bytes(
@@ -607,13 +590,12 @@ def _call_gemini_judge(
 
 
 def _select_ordered_clips(conn, child_id: str, limit: int = 8) -> list[dict[str, Any]]:
-    """Select recent/unjudged clips and keep multi-chunk session segments ordered by chunk_index ASC."""
+    """Select unjudged clips only and keep multi-chunk session segments ordered by chunk_index ASC."""
     primary_rows = conn.execute(
         """
         SELECT * FROM audio_clips
-        WHERE child_id = ?
+        WHERE child_id = ? AND judged = 0
         ORDER BY
-            judged ASC,
             CASE WHEN context_type IN ('reading_session', 'showtime_session') THEN 0 ELSE 1 END,
             created_at DESC,
             chunk_index ASC
@@ -637,7 +619,7 @@ def _select_ordered_clips(conn, child_id: str, limit: int = 8) -> list[dict[str,
         chunk_rows = conn.execute(
             """
             SELECT * FROM audio_clips
-            WHERE child_id = ? AND session_id = ?
+            WHERE child_id = ? AND session_id = ? AND judged = 0
             ORDER BY chunk_index ASC, created_at ASC
             """,
             (child_id, sid),
@@ -692,6 +674,19 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         ]
         skills_by_id = {s["skill_id"]: s for s in skills_list}
 
+        last_judgment_row = conn.execute(
+            """
+            SELECT MAX(created_at) AS ts FROM llm_judgments
+            WHERE child_id = ? AND COALESCE(raw_response, '') NOT LIKE '%"fallback_%'
+            """,
+            (child_id,),
+        ).fetchone()
+        last_judgment_at: str | None = (
+            str(last_judgment_row["ts"])
+            if last_judgment_row and last_judgment_row["ts"]
+            else None
+        )
+
         trial_rows = conn.execute(
             """
             SELECT id, node_id, skill_id, activity_type, target_word, prompt_text, scaffold_level,
@@ -725,6 +720,9 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 "confusion_tag": _clean_confusion_tag(r["confusion_tag"]),
                 "mode": r["mode"],
                 "created_at": r["created_at"],
+                "is_new_since_last_judgment": bool(
+                    last_judgment_at is None or str(r["created_at"]) > last_judgment_at
+                ),
             }
             for r in trial_rows
         ]
@@ -751,6 +749,9 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 "turn_role": r["turn_role"],
                 "skipped": bool(r["skipped"]),
                 "created_at": r["created_at"],
+                "is_new_since_last_judgment": bool(
+                    last_judgment_at is None or str(r["created_at"]) > last_judgment_at
+                ),
             }
             for r in page_rows
         ]
@@ -758,6 +759,19 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         clips_list = _select_ordered_clips(conn, child_id, limit=8)
 
     api_key = load_gemini_api_key()
+    service_logger = logging.getLogger("uvicorn.error")
+    new_trials_cnt = sum(1 for t in trials_list if t["is_new_since_last_judgment"])
+    new_pages_cnt = sum(1 for p in pages_list if p["is_new_since_last_judgment"])
+    service_logger.info(
+        "[judge] Starting judgment for child=%s (unjudged_clips=%d, new_trials=%d/%d, new_pages=%d/%d, has_api_key=%s)",
+        child_id,
+        len(clips_list),
+        new_trials_cnt,
+        len(trials_list),
+        new_pages_cnt,
+        len(pages_list),
+        bool(api_key),
+    )
     raw_response = ""
     used_gemini = False
     has_clips = bool(clips_list)
@@ -770,6 +784,7 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 trials=trials_list,
                 showtime_pages=pages_list,
                 clips=clips_list,
+                last_judgment_at=last_judgment_at,
             )
             normalized = _normalize_judge_output(raw_parsed, skills_by_id, has_audio_clips=has_clips)
             used_gemini = True
@@ -864,6 +879,17 @@ def run_judgment(child_id: str) -> dict[str, Any]:
             ),
         )
         judgment_id = int(cur.lastrowid)
+
+    service_logger.info(
+        "[judge] Finished judgment id=%d for child=%s (model=%s, used_gemini=%s, clips_judged=%d, signals=%d, ready_to_advance=%s)",
+        judgment_id,
+        child_id,
+        JUDGE_MODEL,
+        used_gemini,
+        len(clips_list) if used_gemini else 0,
+        len(normalized["phonetic_signals"]),
+        normalized["ready_to_advance"],
+    )
 
     return {
         "id": judgment_id,

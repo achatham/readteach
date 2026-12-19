@@ -1,0 +1,242 @@
+"""Tests for one-time celebratory reward video unlocks, media Range serving, and E2E gallery flow."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from playwright.sync_api import sync_playwright
+
+from backend.curriculum import REWARD_VIDEOS
+from backend.db import PROJECT_ROOT, init_db
+from backend.server import _INITIALIZED_DB_PATHS, app
+from tests.test_playwright_tablet import (
+    NetworkAndErrorRecorder,
+    _find_chromium_executable,
+    _pick_ephemeral_port,
+    _wait_for_health,
+)
+
+
+@pytest.fixture()
+def reward_api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db_path = tmp_path / "readteach_rewards.db"
+    clips_dir = tmp_path / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("READTEACH_DB_PATH", str(db_path))
+    monkeypatch.setenv("READTEACH_CLIPS_DIR", str(clips_dir))
+    monkeypatch.setenv("READTEACH_DISABLE_REWARD_ART", "1")
+    monkeypatch.delenv("READTEACH_MEDIA_DIR", raising=False)
+    monkeypatch.delenv("READTEACH_FRONTEND_DIST", raising=False)
+    _INITIALIZED_DB_PATHS.clear()
+    init_db(db_path)
+
+    with TestClient(app) as client:
+        yield client
+
+
+def test_reward_videos_sequential_unlock_once_and_idempotency(reward_api_client: TestClient) -> None:
+    # 0. Initial state: 0/3 unlocked, locked entries hide media URLs
+    map_resp = reward_api_client.get("/api/profiles/reader/map")
+    assert map_resp.status_code == 200
+    map_rv = map_resp.json()["reward_videos"]
+    assert len(map_rv) == 3
+    assert all(not item["unlocked"] and item["video_url"] is None and item["poster_url"] is None for item in map_rv)
+
+    rv_resp = reward_api_client.get("/api/profiles/reader/reward-videos")
+    assert rv_resp.status_code == 200
+    assert rv_resp.json()["unlocked_count"] == 0
+    assert rv_resp.json()["total_count"] == 3
+
+    # 1. First lesson completion (mastered) unlocks #1
+    s1 = reward_api_client.post("/api/profiles/reader/lessons/u1_l1/start", json={"resume": False}).json()
+    c1 = reward_api_client.post(
+        "/api/profiles/reader/lessons/u1_l1/complete",
+        json={"session_id": s1["session_id"], "completion_mode": "mastered", "items_completed": 4, "items_total": 4},
+    )
+    assert c1.status_code == 200
+    d1 = c1.json()
+    assert d1["reward_video"] is not None
+    assert d1["reward_video"]["video_id"] == REWARD_VIDEOS[0]["video_id"]
+    assert d1["reward_video"]["unlocked"] is True
+    assert d1["reward_video"]["remaining_count"] == 2
+
+    # Idempotent retry with same session_id returns #1 without consuming #2
+    c1_retry = reward_api_client.post(
+        "/api/profiles/reader/lessons/u1_l1/complete",
+        json={"session_id": s1["session_id"], "completion_mode": "mastered", "items_completed": 4, "items_total": 4},
+    )
+    assert c1_retry.status_code == 200
+    assert c1_retry.json()["reward_video"]["video_id"] == REWARD_VIDEOS[0]["video_id"]
+    assert reward_api_client.get("/api/profiles/reader/reward-videos").json()["unlocked_count"] == 1
+
+    # 2. Second lesson completion (effort_reward) unlocks #2
+    s2 = reward_api_client.post("/api/profiles/reader/lessons/u1_l2/start", json={"resume": False}).json()
+    c2 = reward_api_client.post(
+        "/api/profiles/reader/lessons/u1_l2/complete",
+        json={"session_id": s2["session_id"], "completion_mode": "effort_reward", "resume_index": 1, "items_completed": 1, "items_total": 4},
+    )
+    assert c2.status_code == 200
+    d2 = c2.json()
+    assert d2["reward_video"] is not None
+    assert d2["reward_video"]["video_id"] == REWARD_VIDEOS[1]["video_id"]
+    assert d2["reward_video"]["remaining_count"] == 1
+
+    # 3. Third lesson completion (mastered) unlocks #3
+    c3 = reward_api_client.post(
+        "/api/profiles/reader/lessons/u1_l2/complete",
+        json={"session_id": "sess_third_unlock", "completion_mode": "mastered", "items_completed": 4, "items_total": 4},
+    )
+    assert c3.status_code == 200
+    d3 = c3.json()
+    assert d3["reward_video"] is not None
+    assert d3["reward_video"]["video_id"] == REWARD_VIDEOS[2]["video_id"]
+    assert d3["reward_video"]["remaining_count"] == 0
+
+    # 4. Fourth lesson completion returns None (zero repeats!)
+    c4 = reward_api_client.post(
+        "/api/profiles/reader/lessons/u1_l3/complete",
+        json={"session_id": "sess_fourth_none", "completion_mode": "mastered", "items_completed": 4, "items_total": 4},
+    )
+    assert c4.status_code == 200
+    assert c4.json()["reward_video"] is None
+
+    final_rv = reward_api_client.get("/api/profiles/reader/reward-videos").json()
+    assert final_rv["unlocked_count"] == 3
+    assert all(item["unlocked"] and item["video_url"] for item in final_rv["reward_videos"])
+
+
+def test_reward_videos_media_and_range_serving(reward_api_client: TestClient) -> None:
+    for rv in REWARD_VIDEOS:
+        mp4_head = reward_api_client.head(rv["video_url"])
+        assert mp4_head.status_code == 200
+        assert mp4_head.headers.get("accept-ranges") == "bytes"
+
+        mp4_range = reward_api_client.get(rv["video_url"], headers={"Range": "bytes=0-1023"})
+        assert mp4_range.status_code == 206
+        assert len(mp4_range.content) == 1024
+
+        jpg_get = reward_api_client.get(rv["poster_url"])
+        assert jpg_get.status_code == 200
+        assert jpg_get.headers.get("content-type", "").startswith("image/jpeg")
+        assert len(jpg_get.content) > 5000
+
+
+@pytest.fixture(scope="module")
+def reward_e2e_server(tmp_path_factory: pytest.TempPathFactory):
+    tmp_dir = tmp_path_factory.mktemp("readteach_reward_e2e")
+    db_path = tmp_dir / "readteach_reward_e2e.db"
+    clips_dir = tmp_dir / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    port = _pick_ephemeral_port(18099)
+    base_url = f"http://127.0.0.1:{port}"
+
+    env = os.environ.copy()
+    env["READTEACH_DB_PATH"] = str(db_path)
+    env["READTEACH_CLIPS_DIR"] = str(clips_dir)
+    env["READTEACH_DISABLE_AUTO_TRANSCRIBE"] = "1"
+    env["READTEACH_DISABLE_REWARD_ART"] = "1"
+    env.pop("READTEACH_MEDIA_DIR", None)
+    env.pop("READTEACH_FRONTEND_DIST", None)
+
+    proc = subprocess.Popen(
+        [
+            sys.executable, "-m", "uvicorn", "backend.server:app",
+            "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning",
+        ],
+        cwd=str(PROJECT_ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_health(base_url, proc)
+        yield {"base_url": base_url}
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_reward_videos_e2e_unlock_and_gallery(reward_e2e_server: dict[str, str]) -> None:
+    base_url = reward_e2e_server["base_url"]
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            executable_path=_find_chromium_executable(p.chromium.executable_path),
+        )
+        context = browser.new_context(viewport={"width": 1024, "height": 768}, has_touch=True)
+        page = context.new_page()
+        recorder = NetworkAndErrorRecorder()
+        recorder.attach(page)
+        try:
+            page.goto(base_url, wait_until="networkidle")
+            page.locator('button[aria-label="Sound Theater"]').wait_for(state="visible", timeout=8000)
+
+            # Initially 0/3 unlocked in Theater
+            page.locator('button[aria-label="Sound Theater"]').tap()
+            gallery = page.locator('[data-testid="reward-video-gallery"]')
+            gallery.wait_for(state="visible", timeout=5000)
+            assert gallery.get_by_text("0 / 3 Unlocked").is_visible()
+            assert page.locator('[data-testid="reward-video-unlocked"]').count() == 0
+            assert page.locator('[data-testid="reward-video-locked"]').count() == 3
+            page.locator('[role="dialog"][aria-label="Sound Theater"]').get_by_role("button", name="Close").tap()
+
+            # Start u1_l1, skip intro video, then tap Finish & Celebrate (effort_reward)
+            page.locator('button[data-node-id="u1_l1"]').tap()
+            start_quest = page.locator('[role="dialog"]').get_by_role("button", name="Start Quest!")
+            start_quest.wait_for(state="visible", timeout=5000)
+            start_quest.tap()
+
+            finish_btn = page.locator('[data-testid="finish-celebrate-btn"]')
+            finish_btn.wait_for(state="visible", timeout=5000)
+            finish_btn.tap()
+
+            # Celebration video card appears and loads valid video metadata
+            rv_card = page.locator('[data-testid="lesson-reward-video-card"]')
+            rv_card.wait_for(state="visible", timeout=8000)
+            assert rv_card.get_by_text(REWARD_VIDEOS[0]["title"]).is_visible()
+            rv_video = rv_card.locator("video")
+            page.wait_for_function(
+                "el => el && el.readyState >= 1 && el.duration > 3",
+                arg=rv_video.element_handle(),
+                timeout=8000,
+            )
+
+            page.get_by_role("button", name="Back to Map").tap()
+            badge = page.locator('[data-testid="reward-video-badge"]')
+            badge.wait_for(state="visible", timeout=5000)
+            assert badge.inner_text().strip() == "1"
+
+            # Open Theater -> badge clears on open/re-check, shows 1 unlocked + 2 locked
+            page.locator('button[aria-label="Sound Theater"]').tap()
+            gallery.wait_for(state="visible", timeout=5000)
+            assert gallery.get_by_text("1 / 3 Unlocked").is_visible()
+            assert page.locator('[data-testid="reward-video-unlocked"]').count() == 1
+            assert page.locator('[data-testid="reward-video-locked"]').count() == 2
+
+            # Play unlocked celebration movie in SoundVideoModal
+            page.locator('[data-testid="reward-video-unlocked"]').first.tap()
+            modal = page.locator(f'[role="dialog"][aria-label="{REWARD_VIDEOS[0]["title"]}"]')
+            modal.wait_for(state="visible", timeout=5000)
+            modal_video = modal.locator("video")
+            page.wait_for_function(
+                "el => el && el.readyState >= 1 && el.duration > 3",
+                arg=modal_video.element_handle(),
+                timeout=8000,
+            )
+            modal.get_by_role("button", name="Back to Map").tap()
+            assert page.locator('[data-testid="reward-video-badge"]').count() == 0
+
+            recorder.assert_zero_errors()
+        finally:
+            context.close()
+            browser.close()

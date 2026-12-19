@@ -123,6 +123,31 @@ VIDEOS: list[dict[str, Any]] = [
     {"skill_id": "ch", "unit": 3, "first_node_id": "u3_l1", "title": "C + H = Ch!", "video_url": "/api/media/videos/ch.mp4"},
 ]
 
+REWARD_VIDEOS: list[dict[str, str]] = [
+    {
+        "video_id": "reward_muppet_stars",
+        "title": "Way to Go, Reader!",
+        "subtitle": "Fuzzy Muppet Star Party",
+        "video_url": "/api/media/videos/rewards/reward_muppet_stars.mp4",
+        "poster_url": "/api/media/videos/rewards/reward_muppet_stars.jpg",
+    },
+    {
+        "video_id": "reward_zoo_picnic",
+        "title": "Super Reader, Reader!",
+        "subtitle": "Baby Zoo Meadow Picnic",
+        "video_url": "/api/media/videos/rewards/reward_zoo_picnic.mp4",
+        "poster_url": "/api/media/videos/rewards/reward_zoo_picnic.jpg",
+    },
+    {
+        "video_id": "reward_fairy_garden",
+        "title": "You Did It, Reader!",
+        "subtitle": "Fairy Garden Celebration",
+        "video_url": "/api/media/videos/rewards/reward_fairy_garden.mp4",
+        "poster_url": "/api/media/videos/rewards/reward_fairy_garden.jpg",
+    },
+]
+REWARD_VIDEO_BY_ID: dict[str, dict[str, str]] = {v["video_id"]: v for v in REWARD_VIDEOS}
+
 NODES: list[dict[str, Any]] = [
     {"node_id": "u1_l1", "unit": 1, "title": "Ship & Fish", "skill_id": "sh", "node_type": "solo", "intro_video_url": "/api/media/videos/sh.mp4", "book_id": None},
     {"node_id": "u1_l2", "unit": 1, "title": "Wish in a Dish", "skill_id": "sh", "node_type": "solo", "intro_video_url": None, "book_id": None},
@@ -163,7 +188,7 @@ def _segment_prefix(orig_slice: str, lower_slice: str) -> list[dict[str, Any]]:
                 "text": orig_slice[i : i + 2],
                 "grapheme_id": dig,
                 "kind": "digraph",
-                "audio_url": f"/api/media/audio/phonemes/{dig}.mp3?v=2",
+                "audio_url": f"/api/media/audio/phonemes/{dig}.mp3?v=3",
             })
             i += 2
             continue
@@ -175,10 +200,10 @@ def _segment_prefix(orig_slice: str, lower_slice: str) -> list[dict[str, Any]]:
                 "text": ch_orig,
                 "grapheme_id": ch_lower,
                 "kind": "short_vowel",
-                "audio_url": f"/api/media/audio/phonemes/{ch_lower}.mp3?v=2",
+                "audio_url": f"/api/media/audio/phonemes/{ch_lower}.mp3?v=3",
             })
         else:
-            audio = f"/api/media/audio/phonemes/{ch_lower}.mp3?v=2" if ch_lower in SINGLE_CONSONANTS else None
+            audio = f"/api/media/audio/phonemes/{ch_lower}.mp3?v=3" if ch_lower in SINGLE_CONSONANTS else None
             segments.append({
                 "text": ch_orig,
                 "grapheme_id": ch_lower,
@@ -225,14 +250,14 @@ def segment_word(word: str) -> tuple[list[dict[str, Any]], bool]:
                     "kind": "long_vowel_target",
                     "macron": "ā",
                     "link_group": 1,
-                    "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=2",
+                    "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=3",
                 })
                 c_lower = lower[c_idx]
                 segments.append({
                     "text": clean[c_idx],
                     "grapheme_id": c_lower,
                     "kind": "consonant",
-                    "audio_url": f"/api/media/audio/phonemes/{c_lower}.mp3?v=2" if c_lower in SINGLE_CONSONANTS else None,
+                    "audio_url": f"/api/media/audio/phonemes/{c_lower}.mp3?v=3" if c_lower in SINGLE_CONSONANTS else None,
                 })
                 segments.append({
                     "text": clean[e_idx],
@@ -247,7 +272,7 @@ def segment_word(word: str) -> tuple[list[dict[str, Any]], bool]:
                         "text": clean[s_idx],
                         "grapheme_id": "s",
                         "kind": "consonant",
-                        "audio_url": "/api/media/audio/phonemes/s.mp3?v=2",
+                        "audio_url": "/api/media/audio/phonemes/s.mp3?v=3",
                     })
                 return segments, False
 
@@ -346,13 +371,13 @@ def _word_tile_dicts(word: str) -> list[dict[str, Any]]:
         if seg["kind"] == "silent_e":
             tiles.append({"grapheme_id": "magic_e", "text": "e", "audio_url": None})
         elif seg["kind"] == "long_vowel_target":
-            tiles.append({"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=2"})
+            tiles.append({"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=3"})
         else:
             gid = seg["grapheme_id"]
             tiles.append({
                 "grapheme_id": gid,
                 "text": seg["text"].lower(),
-                "audio_url": f"/api/media/audio/phonemes/{gid}.mp3?v=2",
+                "audio_url": f"/api/media/audio/phonemes/{gid}.mp3?v=3",
             })
     return tiles
 
@@ -362,11 +387,11 @@ def _tile_dict_from_id(tile_id: str) -> dict[str, Any]:
     if tile_id == "magic_e":
         return {"grapheme_id": "magic_e", "text": "e", "audio_url": None}
     if tile_id == "a_e":
-        return {"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=2"}
+        return {"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=3"}
     return {
         "grapheme_id": tile_id,
         "text": tile_id,
-        "audio_url": f"/api/media/audio/phonemes/{tile_id}.mp3?v=2",
+        "audio_url": f"/api/media/audio/phonemes/{tile_id}.mp3?v=3",
     }
 
 
@@ -432,6 +457,7 @@ RAW_SWITCH_IT_CHAINS: dict[str, dict[str, Any]] = {
         "skill_id": "a_e",
         "words": ["cat", "cap", "cape", "cave", "wave"],
         "extra_tiles": ["magic_e", "m", "d"],
+        "lesson_start": 1,
     },
     "u3_l1": {
         "chain_id": "u3_chain_1",
@@ -450,25 +476,36 @@ RAW_SWITCH_IT_CHAINS: dict[str, dict[str, Any]] = {
         "skill_id": "ch",
         "words": ["dish", "wish", "fish", "fin", "chin", "chip"],
         "extra_tiles": ["ch", "sh", "s"],
+        "lesson_start": 3,
     },
 }
 
 
-def build_switch_it_chain(node_id: str, scaffold_level: int = 3) -> list[dict[str, Any]]:
+def build_switch_it_chain(
+    node_id: str,
+    scaffold_level: int = 3,
+    *,
+    max_steps: int | None = None,
+) -> list[dict[str, Any]]:
     """Construct validated Switch-It items for a solo node."""
     spec = RAW_SWITCH_IT_CHAINS[node_id]
     chain_id = spec["chain_id"]
     skill_id = spec["skill_id"]
-    words = spec["words"]
+    full_words = list(spec["words"])
     extra_tiles = spec["extra_tiles"]
 
     all_chain_tile_dicts: list[dict[str, Any]] = []
     seen_texts_global: set[str] = set()
-    for w in words:
+    for w in full_words:
         for td in _word_tile_dicts(w):
             if td["text"] not in seen_texts_global:
                 all_chain_tile_dicts.append(td)
                 seen_texts_global.add(td["text"])
+
+    words = full_words
+    if max_steps is not None and 0 < max_steps < len(full_words):
+        start = min(int(spec.get("lesson_start", 0)), max(0, len(full_words) - max_steps))
+        words = full_words[start : start + max_steps]
 
     items: list[dict[str, Any]] = []
     prev_tiles: list[str] | None = None
@@ -478,18 +515,22 @@ def build_switch_it_chain(node_id: str, scaffold_level: int = 3) -> list[dict[st
 
         bank_by_text: dict[str, dict[str, Any]] = {}
         bank_order: list[str] = []
+        word_tiles = _word_tile_dicts(word)
+        word_needs_magic_e = any(td["grapheme_id"] == "magic_e" for td in word_tiles)
 
         def _add_tile(td: dict[str, Any]) -> None:
+            if not word_needs_magic_e and td["grapheme_id"] == "magic_e":
+                return
             txt = td["text"]
             if txt not in bank_by_text:
                 bank_by_text[txt] = td
                 bank_order.append(txt)
 
         # Target word's own tiles determine exact phoneme/magic_e metadata first
-        for td in _word_tile_dicts(word):
+        for td in word_tiles:
             _add_tile(td)
 
-        # Include next step's new tile (e.g. magic_e for cap->cape)
+        # Include next step's new tile (when not leaking silent magic_e into CVC steps)
         if idx + 1 < len(words):
             for td in _word_tile_dicts(words[idx + 1]):
                 _add_tile(td)

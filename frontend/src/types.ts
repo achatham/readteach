@@ -60,6 +60,18 @@ export interface VideoItem {
   unlocked: boolean;
 }
 
+export interface RewardVideoItem {
+  video_id: string;
+  title: string;
+  subtitle: string;
+  video_url: string | null;
+  poster_url: string | null;
+  unlocked: boolean;
+  unlocked_at: string | null;
+  node_id?: string | null;
+  remaining_count?: number;
+}
+
 export interface SkillState {
   skill_id: string;
   mastery_score: number;
@@ -99,6 +111,7 @@ export interface MapResponse {
   companions: CompanionInfo[];
   nodes: MapNode[];
   videos: VideoItem[];
+  reward_videos?: RewardVideoItem[];
   skills: SkillState[];
   books: BookSummary[];
   stickers: PlacedSticker[];
@@ -272,6 +285,7 @@ export interface LessonCompleteResponse {
   total_stars: number;
   next_node_id: string | null;
   reward: LessonReward;
+  reward_video?: RewardVideoItem | null;
   judge_queued: boolean;
   solo_stars_earned?: number;
   total_solo_stars?: number;
@@ -322,20 +336,6 @@ export interface JudgmentRecord {
   mastery_rationale?: string;
 }
 
-export interface ReadingCheckItem {
-  expected: string;
-  status: "matched" | "partial" | "mismatch" | "not_heard";
-  child_actually_said: string;
-  adult_helped: boolean;
-  timestamp: string;
-  note: string;
-}
-
-export interface ReadingCheckResult {
-  overall_summary: string;
-  items: ReadingCheckItem[];
-}
-
 export interface AudioClipRecord {
   id: string;
   node_id: string;
@@ -345,10 +345,6 @@ export interface AudioClipRecord {
   duration_ms: number;
   human_label_text: string;
   adult_verdict: string | null;
-  auto_transcript?: string;
-  reading_check?: ReadingCheckResult | null;
-  transcript_status?: string;
-  transcript_model?: string;
   created_at: string;
   chunk_index?: number;
   is_final?: boolean;

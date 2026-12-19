@@ -16,7 +16,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend import engine, judge, signals, solo, srs, transcribe
+from backend import engine, judge, signals, solo, srs
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANION_IDS,
@@ -410,6 +410,14 @@ def get_profile_map(child_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@app.get("/api/profiles/{child_id}/reward-videos")
+def get_profile_reward_videos(child_id: str) -> dict[str, Any]:
+    try:
+        return engine.get_reward_videos(child_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.post("/api/profiles/{child_id}/lessons/{node_id}/start")
 def start_profile_lesson(
     child_id: str,
@@ -582,7 +590,6 @@ def ingest_ui_events(child_id: str, body: UiEventsBatchRequest) -> dict[str, Any
 @app.post("/api/profiles/{child_id}/audio/clips")
 async def upload_audio_clip(
     child_id: str,
-    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     session_id: str = Form(""),
     node_id: str = Form(""),
@@ -590,7 +597,7 @@ async def upload_audio_clip(
     expected_text: str = Form(""),
     duration_ms: int = Form(0),
     chunk_index: int = Form(0),
-    is_final: int = Form(1),
+    is_final: bool = Form(True),
     segment_start_ms: int = Form(0),
     segment_end_ms: int = Form(0),
     mode: str = Form("together"),
@@ -659,8 +666,6 @@ async def upload_audio_clip(
     playback_url = f"/api/clips/{child_id}/{filename}"
     mime_type = MIME_BY_EXT.get(f".{ext}", content_type or "audio/webm")
     clean_duration_ms = max(0, int(duration_ms))
-    will_transcribe = transcribe.should_auto_transcribe(clean_duration_ms, len(raw_bytes))
-    transcript_status = "pending" if will_transcribe else ""
     now = utc_now_iso()
 
     try:
@@ -685,9 +690,9 @@ async def upload_audio_clip(
                     playback_url,
                     mime_type,
                     clean_duration_ms,
-                    transcript_status,
+                    "",
                     max(0, int(chunk_index)),
-                    1 if int(is_final) else 0,
+                    1 if is_final else 0,
                     max(0, int(segment_start_ms)),
                     max(0, int(segment_end_ms)),
                     clean_mode,
@@ -713,14 +718,11 @@ async def upload_audio_clip(
                     }
         raise
 
-    if will_transcribe:
-        background_tasks.add_task(transcribe.transcribe_clip_background, clip_id, child_id)
-
     return {
         "clip_id": clip_id,
         "file_path": rel_file_path,
         "playback_url": playback_url,
-        "transcript_queued": will_transcribe,
+        "transcript_queued": False,
     }
 
 
@@ -876,7 +878,6 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
             """
             SELECT id, node_id, context_type, expected_text, playback_url,
                    duration_ms, human_label_text, adult_verdict,
-                   auto_transcript, transcript_status, transcript_model,
                    COALESCE(chunk_index, 0) AS chunk_index,
                    COALESCE(is_final, 1) AS is_final,
                    COALESCE(segment_start_ms, 0) AS segment_start_ms,
@@ -900,10 +901,6 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
                 "duration_ms": int(r["duration_ms"]),
                 "human_label_text": r["human_label_text"],
                 "adult_verdict": r["adult_verdict"],
-                "auto_transcript": r["auto_transcript"],
-                "reading_check": transcribe.parse_reading_check(r["auto_transcript"]),
-                "transcript_status": r["transcript_status"],
-                "transcript_model": r["transcript_model"],
                 "chunk_index": int(r["chunk_index"]),
                 "is_final": bool(r["is_final"]),
                 "segment_start_ms": int(r["segment_start_ms"]),
@@ -969,14 +966,6 @@ def patch_lab_clip(child_id: str, clip_id: str, body: ClipPatchRequest) -> dict[
             (human_label, verdict, clip_id, child_id),
         )
     return {"ok": True}
-
-
-@app.post("/api/profiles/{child_id}/lab/clips/{clip_id}/transcribe")
-def transcribe_lab_clip(child_id: str, clip_id: str) -> dict[str, Any]:
-    try:
-        return transcribe.transcribe_clip(clip_id, child_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/profiles/{child_id}/lab/skills/{skill_id}")
@@ -1076,9 +1065,6 @@ def export_lab_jsonl(child_id: str) -> StreamingResponse:
                 "expected_text": c["expected_text"],
                 "human_label_text": c["human_label_text"],
                 "adult_verdict": c["adult_verdict"],
-                "auto_transcript": c["auto_transcript"],
-                "reading_check": transcribe.parse_reading_check(c["auto_transcript"]),
-                "transcript_model": c["transcript_model"],
                 "file_path": c["file_path"],
                 "playback_url": c["playback_url"],
                 "duration_ms": int(c["duration_ms"]),

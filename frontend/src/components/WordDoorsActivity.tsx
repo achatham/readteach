@@ -19,6 +19,9 @@ interface WordDoorsActivityProps {
   onComplete: (result: TrialResponse | null) => void | Promise<void>;
 }
 
+const DOOR_ENABLE_MIN_DELAY_MS = 1500;
+const DOOR_ENABLE_MAX_DELAY_MS = 2200;
+
 const DOOR_PALETTES = [
   "from-sky-100 via-white to-indigo-100 border-sky-400",
   "from-rose-100 via-white to-amber-100 border-rose-400",
@@ -39,6 +42,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
   const [wrongWords, setWrongWords] = useState<Set<string>>(new Set());
   const [hintRevealed, setHintRevealed] = useState(false);
   const [speechBubble, setSpeechBubble] = useState<string | null>(null);
+  const [doorsReady, setDoorsReady] = useState(false);
 
   const mountedAtRef = useRef<number>(performance.now());
   const attemptsRef = useRef<number>(0);
@@ -60,6 +64,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
     setWrongWords(new Set());
     setHintRevealed(false);
     setSpeechBubble(null);
+    setDoorsReady(false);
 
     mountedAtRef.current = performance.now();
     attemptsRef.current = 0;
@@ -71,13 +76,39 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
     hasAdvancedRef.current = false;
 
     // Play target word FIRST so fast taps never skip the target audio
-    if (playPromptAudio && item.prompt_audio_url) {
-      void player.playSequence([item.target_audio_url, item.prompt_audio_url]);
-    } else {
-      void player.playUrl(item.target_audio_url);
-    }
+    const audioDone =
+      playPromptAudio && item.prompt_audio_url
+        ? player.playSequence([item.target_audio_url, item.prompt_audio_url])
+        : player.playUrl(item.target_audio_url);
+
+    let cancelled = false;
+    let minTimer: number | null = null;
+    let safetyTimer: number | null = null;
+
+    const minTimerDone = new Promise<void>((resolve) => {
+      minTimer = window.setTimeout(resolve, DOOR_ENABLE_MIN_DELAY_MS);
+    });
+    const maxSafetyDone = new Promise<void>((resolve) => {
+      safetyTimer = window.setTimeout(resolve, DOOR_ENABLE_MAX_DELAY_MS);
+    });
+
+    void Promise.race([
+      maxSafetyDone,
+      Promise.all([minTimerDone, audioDone]),
+    ]).then(() => {
+      if (!cancelled) {
+        setDoorsReady(true);
+      }
+    });
 
     return () => {
+      cancelled = true;
+      if (minTimer !== null) {
+        window.clearTimeout(minTimer);
+      }
+      if (safetyTimer !== null) {
+        window.clearTimeout(safetyTimer);
+      }
       if (advanceTimerRef.current !== null) {
         window.clearTimeout(advanceTimerRef.current);
       }
@@ -113,7 +144,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
   }, [onComplete]);
 
   const handleChooseDoor = (choice: WordDoorChoice) => {
-    if (submittingRef.current || solvedWord) return;
+    if (!doorsReady || submittingRef.current || solvedWord) return;
     submittingRef.current = true;
 
     const nowMs = Math.round(performance.now() - mountedAtRef.current);
@@ -149,6 +180,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
           prompt_text: item.target_word,
           scaffold_level: item.scaffold_level,
           response_json: {
+            item_id: item.item_id,
             chosen: choice.word,
             attempts: attemptNum,
             assisted,
@@ -197,6 +229,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
           prompt_text: item.target_word,
           scaffold_level: item.scaffold_level,
           response_json: {
+            item_id: item.item_id,
             chosen: choice.word,
             confusion_tag: choice.confusion_tag,
             attempts: attemptNum,
@@ -240,7 +273,7 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
           />
           <div className="rounded-2xl border-2 border-purple-200 bg-white/90 px-4 py-2 shadow-sm">
             <p className="text-base sm:text-lg font-bold text-[#2a2138]">
-              Tap the magic door!
+              {doorsReady ? "Tap the magic door!" : "Listen closely..."}
             </p>
           </div>
         </div>
@@ -249,13 +282,14 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
           {item.scaffold_level === 1 && !hintRevealed && (
             <button
               type="button"
+              disabled={!doorsReady}
               onClick={() => {
                 soundFx.playStarShine();
                 hintUsedRef.current = true;
                 setHintRevealed(true);
               }}
               aria-label="Pip sparkle hint"
-              className="tactile-btn kid-target flex h-16 items-center gap-2 rounded-2xl border-2 border-amber-300 bg-amber-100 px-4 font-bold text-amber-800 shadow"
+              className="tactile-btn kid-target flex h-16 items-center gap-2 rounded-2xl border-2 border-amber-300 bg-amber-100 px-4 font-bold text-amber-800 shadow transition-opacity duration-300 disabled:cursor-default disabled:opacity-50"
             >
               <Wand2 className="h-6 w-6" />
               <span className="hidden sm:inline">Hint</span>
@@ -277,7 +311,9 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
               });
             }}
             aria-label="Hear target word"
-            className="tactile-btn kid-target flex h-18 items-center gap-3 rounded-full border-4 border-white bg-gradient-to-r from-pink-500 to-amber-400 px-7 text-xl font-bold text-white shadow-xl"
+            className={`tactile-btn kid-target flex h-18 items-center gap-3 rounded-full border-4 border-white bg-gradient-to-r from-pink-500 to-amber-400 px-7 text-xl font-bold text-white shadow-xl ${
+              !doorsReady ? "motion-safe:animate-pulse ring-4 ring-amber-300" : ""
+            }`}
           >
             <Volume2 className="h-8 w-8" />
             <span>Listen</span>
@@ -297,16 +333,19 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
               key={choice.word}
               type="button"
               data-door-word={choice.word}
-              disabled={Boolean(solvedWord)}
+              data-doors-ready={doorsReady ? "true" : "false"}
+              disabled={Boolean(solvedWord) || !doorsReady}
               onClick={() => handleChooseDoor(choice)}
-              className={`tactile-btn kid-target relative flex h-56 flex-col items-center justify-center rounded-t-[4.5rem] rounded-b-3xl border-[6px] bg-gradient-to-b px-4 py-6 shadow-xl transition-all sm:h-72 ${palette} ${
+              className={`tactile-btn kid-target relative flex h-56 flex-col items-center justify-center rounded-t-[4.5rem] rounded-b-3xl border-[6px] bg-gradient-to-b px-4 py-6 shadow-xl transition-all duration-300 sm:h-72 ${palette} ${
                 isWobbling ? "animate-wobble" : ""
               } ${
                 isSolved
                   ? "scale-105 border-emerald-400 bg-emerald-50 ring-8 ring-emerald-200"
-                  : wasWrong
-                    ? "opacity-55"
-                    : ""
+                  : !doorsReady
+                    ? "scale-[0.98] cursor-default opacity-65 saturate-75 shadow-md"
+                    : wasWrong
+                      ? "opacity-55"
+                      : ""
               }`}
             >
               <span

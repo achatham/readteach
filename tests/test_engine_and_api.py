@@ -110,7 +110,8 @@ def test_lesson_length_and_choice_randomization(api_env) -> None:
 
     for node_id in ["u1_l1", "u1_l2", "u1_l3", "u2_l1", "u2_l2", "u2_l3", "u3_l1", "u3_l2", "u3_l3"]:
         res = client.post(f"/api/profiles/sandbox/lessons/{node_id}/start").json()
-        assert 8 <= len(res["items"]) <= 10, f"{node_id} had {len(res['items'])} items"
+        assert 8 <= len(res["items"]) <= 9, f"{node_id} had {len(res['items'])} items"
+        assert sum(1 for it in res["items"] if it["activity_type"] == "switch_it") == 3
 
     # P0-2: Across multiple starts, target choice index and tile_bank ordering vary
     target_indices = set()
@@ -785,59 +786,10 @@ def test_pwa_update_manifest_and_cache_headers(api_env, monkeypatch: pytest.Monk
         assert "__READQUEST_BUILD_ID__" not in sw_text
         assert build_id in sw_text
         assert "SKIP_WAITING" in sw_text
-        assert 'MEDIA_CACHE = "readquest-media-v2"' in sw_text
+        assert 'MEDIA_CACHE = "readquest-media-v3"' in sw_text
 
 
-def test_auto_transcribe_on_upload_and_manual_retranscribe(
-    api_env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from backend import transcribe
-
-    # 1) Verify reading_check normalization & JSON parser
-    norm = transcribe.normalize_reading_check(
-        {
-            "overall_summary": "Read 'ship' cleanly; substituted 'sip' on 'shop'.",
-            "items": [
-                {
-                    "expected": "ship",
-                    "status": "matched",
-                    "child_actually_said": "ship",
-                    "adult_helped": False,
-                    "timestamp": "00:02",
-                    "note": "Clear digraph sh.",
-                },
-                {
-                    "expected": "shop",
-                    "status": "mismatch",
-                    "child_actually_said": "sop",
-                    "adult_helped": True,
-                    "timestamp": "00:08",
-                    "note": "Dropped /h/ into /s/.",
-                },
-            ],
-        }
-    )
-    assert len(norm["items"]) == 2
-    assert transcribe.parse_reading_check(json.dumps(norm)) == norm
-    assert transcribe.parse_reading_check("legacy plain text") is None
-
-    # 2) Mock verify_reading_clip_file + API key check so background task runs deterministically
-    calls: list[tuple[str, str]] = []
-
-    def fake_verify(
-        file_path: Path,
-        expected_text: str = "",
-        context_type: str = "reading_session",
-        mime_type: str = "audio/webm",
-        api_key: str | None = None,
-    ) -> dict:
-        calls.append((file_path.name, expected_text))
-        return norm
-
-    monkeypatch.setattr(transcribe, "verify_reading_clip_file", fake_verify)
-    monkeypatch.setattr(transcribe, "load_gemini_api_key", lambda: "fake-key")
-    monkeypatch.delenv("READTEACH_DISABLE_AUTO_TRANSCRIBE", raising=False)
-
+def test_audio_upload_does_not_queue_transcription(api_env) -> None:
     client: TestClient = api_env["client"]
     wav_bytes = _make_minimal_wav_bytes()  # ~3.2 KB
 
@@ -854,41 +806,19 @@ def test_auto_transcribe_on_upload_and_manual_retranscribe(
     )
     assert up.status_code == 200
     body = up.json()
-    assert body["transcript_queued"] is True
+    assert body["transcript_queued"] is False
     clip_id = body["clip_id"]
-    assert len(calls) == 1
-    assert "ship" in calls[0][1]
 
     overview = client.get("/api/profiles/sandbox/lab/overview").json()
     clip = next(c for c in overview["clips"] if c["id"] == clip_id)
-    assert clip["transcript_status"] == "done"
-    assert clip["transcript_model"] == "gemini-4-neon"
-    assert clip["reading_check"]["items"][0]["status"] == "matched"
-    assert clip["reading_check"]["items"][1]["status"] == "mismatch"
+    assert "reading_check" not in clip
+    assert "auto_transcript" not in clip
 
-    # 3) Verify manual re-check endpoint updates reading_check cleanly
-    updated = {
-        "overall_summary": "Matched both words.",
-        "items": [
-            {
-                "expected": "fish",
-                "status": "matched",
-                "child_actually_said": "fish",
-                "adult_helped": False,
-                "timestamp": "00:03",
-                "note": "Spot on.",
-            }
-        ],
-    }
-    monkeypatch.setattr(transcribe, "verify_reading_clip_file", lambda *_a, **_kw: updated)
     re_tr = client.post(f"/api/profiles/sandbox/lab/clips/{clip_id}/transcribe")
-    assert re_tr.status_code == 200
-    assert re_tr.json()["reading_check"] == updated
-    assert re_tr.json()["transcript_model"] == "gemini-4-neon"
+    assert re_tr.status_code in (404, 405)
 
-    # 4) Verify JSONL export carries reading_check and transcript_model
     exported = client.get("/api/profiles/sandbox/lab/export.jsonl").text.strip().splitlines()
     records = [json.loads(line) for line in exported]
     rec = next(r for r in records if r["id"] == clip_id)
-    assert rec["reading_check"] == updated
-    assert rec["transcript_model"] == "gemini-4-neon"
+    assert "reading_check" not in rec
+    assert "auto_transcript" not in rec

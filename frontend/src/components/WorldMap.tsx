@@ -359,6 +359,34 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
   const companionCoords = NODE_COORDS[currentActiveNodeIdx] ?? { x: 12, y: 60 };
 
+  const rewardVideos = mapData.reward_videos ?? [];
+  const unlockedRewardVideos = rewardVideos.filter((v) => v.unlocked && v.video_url);
+  const [, setSeenVideosVersion] = useState(0);
+
+  let unseenRewardVideoCount = 0;
+  try {
+    const key = `readquest_seen_reward_videos_${mapData.profile.id}`;
+    const seen = new Set<string>(JSON.parse(window.localStorage.getItem(key) || "[]") as string[]);
+    unseenRewardVideoCount = unlockedRewardVideos.filter((v) => !seen.has(v.video_id)).length;
+  } catch {
+    unseenRewardVideoCount = unlockedRewardVideos.length;
+  }
+
+  const handleOpenTheater = () => {
+    soundFx.playTileTap();
+    try {
+      const key = `readquest_seen_reward_videos_${mapData.profile.id}`;
+      const existing = JSON.parse(window.localStorage.getItem(key) || "[]") as string[];
+      const merged = new Set(existing);
+      for (const v of unlockedRewardVideos) merged.add(v.video_id);
+      window.localStorage.setItem(key, JSON.stringify(Array.from(merged)));
+      setSeenVideosVersion((n) => n + 1);
+    } catch {
+      // ignore storage errors
+    }
+    setTheaterOpen(true);
+  };
+
   let unseenStickerCount = 0;
   try {
     const key = `readquest_seen_stickers_${mapData.profile.id}`;
@@ -813,15 +841,20 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              soundFx.playTileTap();
-              setTheaterOpen(true);
-            }}
+            onClick={handleOpenTheater}
             aria-label="Sound Theater"
             title="Sound Theater"
-            className="tactile-btn kid-target flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-xl sm:h-[74px] sm:w-[74px]"
+            className="tactile-btn kid-target relative flex h-[68px] w-[68px] items-center justify-center rounded-3xl border-4 border-white bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-xl sm:h-[74px] sm:w-[74px]"
           >
             <Film className="h-8 w-8" />
+            {unseenRewardVideoCount > 0 && (
+              <span
+                data-testid="reward-video-badge"
+                className="absolute -top-2 -right-2 flex h-7 min-w-[28px] items-center justify-center rounded-full border-2 border-white bg-amber-400 px-1.5 text-xs font-bold text-[#2a2138]"
+              >
+                {unseenRewardVideoCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -860,7 +893,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
         </nav>
       </section>
 
-      {/* Sound Theater Picker Modal */}
+      {/* Sound & Celebration Theater Picker Modal */}
       {theaterOpen && (
         <div
           role="dialog"
@@ -868,7 +901,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
           aria-label="Sound Theater"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
         >
-          <div className="w-full max-w-2xl rounded-[2rem] border-4 border-purple-200 bg-[#fffaf2] p-6 shadow-2xl">
+          <div className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto scroll-contain rounded-[2rem] border-4 border-purple-200 bg-[#fffaf2] p-6 shadow-2xl">
             <div className="mb-5 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-purple-600 text-white">
@@ -884,6 +917,78 @@ export const WorldMap: React.FC<WorldMapProps> = ({
               >
                 <X className="h-7 w-7" />
               </button>
+            </div>
+
+            {rewardVideos.length > 0 && (
+              <div data-testid="reward-video-gallery" className="mb-6">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="h-5 w-5 text-pink-500" />
+                    <h3 className="text-lg font-bold text-[#2a2138]">Celebration Movies</h3>
+                  </div>
+                  <span className="rounded-full bg-pink-100 px-3 py-1 text-xs font-bold text-pink-800">
+                    {unlockedRewardVideos.length} / {rewardVideos.length} Unlocked
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  {rewardVideos.map((rv) =>
+                    rv.unlocked && rv.video_url ? (
+                      <button
+                        key={rv.video_id}
+                        type="button"
+                        data-testid="reward-video-unlocked"
+                        data-video-id={rv.video_id}
+                        onClick={() => {
+                          setTheaterOpen(false);
+                          onOpenVideo({
+                            skill_id: rv.video_id,
+                            title: rv.title,
+                            video_url: rv.video_url!,
+                            unlocked: true,
+                          });
+                        }}
+                        className="tactile-btn kid-target group flex flex-col overflow-hidden rounded-3xl border-4 border-amber-300 bg-white text-left shadow-md"
+                      >
+                        <div className="relative aspect-video w-full overflow-hidden bg-slate-900">
+                          {rv.poster_url && (
+                            <img
+                              src={rv.poster_url}
+                              alt={rv.title}
+                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                            />
+                          )}
+                          <span className="absolute inset-0 flex items-center justify-center bg-black/20">
+                            <span className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-white bg-gradient-to-br from-pink-500 to-amber-400 text-white shadow-lg">
+                              <Play className="ml-0.5 h-6 w-6 fill-white" />
+                            </span>
+                          </span>
+                        </div>
+                        <div className="p-3">
+                          <div className="text-base font-bold text-[#2a2138]">{rv.title}</div>
+                          <div className="text-xs font-semibold text-purple-700">{rv.subtitle}</div>
+                        </div>
+                      </button>
+                    ) : (
+                      <div
+                        key={rv.video_id}
+                        data-testid="reward-video-locked"
+                        className="flex flex-col items-center justify-center gap-2 rounded-3xl border-4 border-dashed border-purple-200 bg-purple-50/60 p-5 text-center text-purple-800/75"
+                      >
+                        <span className="flex h-12 w-12 items-center justify-center rounded-full bg-purple-100 text-purple-500">
+                          <Lock className="h-6 w-6" />
+                        </span>
+                        <div className="text-sm font-bold text-[#2a2138]">{rv.title}</div>
+                        <div className="text-xs font-semibold text-purple-700">{rv.subtitle}</div>
+                      </div>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="mb-3 flex items-center gap-2">
+              <Film className="h-5 w-5 text-purple-600" />
+              <h3 className="text-lg font-bold text-[#2a2138]">Sound Movies</h3>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               {(mapData.videos.length > 0

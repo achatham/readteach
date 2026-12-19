@@ -13,6 +13,10 @@ import type {
 } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
 import { SoundSlider } from "./SoundSlider";
+import {
+  measureElementListSliderGeometry,
+  type SliderStepSpan,
+} from "../utils/sliderGeometry";
 
 interface SwitchItActivityProps {
   item: SwitchItItem;
@@ -45,6 +49,9 @@ interface DragState {
   y: number;
   moved: boolean;
 }
+
+const DRAG_THRESHOLD_PX = 24;
+const TAP_RELEASE_FALLBACK_PX = 40;
 
 export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
   item,
@@ -82,7 +89,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
           grapheme_id: bankMatch?.grapheme_id ?? g,
           audio_url:
             bankMatch?.audio_url ??
-            `/api/media/audio/phonemes/${encodeURIComponent(g)}.mp3`,
+            `/api/media/audio/phonemes/${encodeURIComponent(g)}.mp3?v=3`,
         };
       }
       return null;
@@ -109,7 +116,11 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
   const [magicArc, setMagicArc] = useState<{ x1: number; x2: number; width: number } | null>(
     null
   );
+  const [slotSliderSpans, setSlotSliderSpans] = useState<SliderStepSpan[] | undefined>(
+    undefined
+  );
 
+  const solvedCardRef = useRef<HTMLDivElement | null>(null);
   const slotRowRef = useRef<HTMLDivElement | null>(null);
   const slotRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const mountedAtRef = useRef<number>(performance.now());
@@ -225,6 +236,34 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
     return () => ro.disconnect();
   }, [solved, magicIndices]);
 
+  useLayoutEffect(() => {
+    if (!solved) {
+      setSlotSliderSpans(undefined);
+      return;
+    }
+
+    const measure = () => {
+      const card = solvedCardRef.current;
+      if (!card) return;
+      const els = slotRefs.current.slice(0, item.target_graphemes.length);
+      const spans = measureElementListSliderGeometry(card, els);
+      setSlotSliderSpans(spans ?? undefined);
+    };
+
+    measure();
+    const rafId = window.requestAnimationFrame(measure);
+    const card = solvedCardRef.current;
+    const ro =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro && card) ro.observe(card);
+    window.addEventListener("resize", measure);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [solved, item.item_id, item.target_graphemes.length]);
+
   const finishAndAdvance = useCallback(async () => {
     if (hasAdvancedRef.current) return;
     hasAdvancedRef.current = true;
@@ -330,6 +369,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
             prompt_text: item.target_word,
             scaffold_level: item.scaffold_level,
             response_json: {
+              item_id: item.item_id,
               placed: placedTexts,
               attempts: attemptNum,
               assisted,
@@ -379,6 +419,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
             prompt_text: item.target_word,
             scaffold_level: item.scaffold_level,
             response_json: {
+              item_id: item.item_id,
               placed: placedTexts,
               attempts: attemptNum,
               assisted: hintUsedRef.current,
@@ -474,7 +515,9 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
   );
 
   const findSlotAtPoint = (clientX: number, clientY: number): number | null => {
-    const pad = 18;
+    const pad = 28;
+    let bestIdx: number | null = null;
+    let bestDist = Infinity;
     for (let i = 0; i < item.target_graphemes.length; i += 1) {
       const el = slotRefs.current[i];
       if (!el) continue;
@@ -485,10 +528,16 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
         clientY >= r.top - pad &&
         clientY <= r.bottom + pad
       ) {
-        return i;
+        const cx = (r.left + r.right) / 2;
+        const cy = (r.top + r.bottom) / 2;
+        const dist = Math.hypot(clientX - cx, clientY - cy);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
       }
     }
-    return null;
+    return bestIdx;
   };
 
   const handleTilePointerDown = (
@@ -532,7 +581,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
       e.clientX - dragging.startX,
       e.clientY - dragging.startY
     );
-    const moved = dragging.moved || dist > 8;
+    const moved = dragging.moved || dist > DRAG_THRESHOLD_PX;
     setDragging((prev) =>
       prev && prev.pointerId === e.pointerId
         ? { ...prev, x: e.clientX, y: e.clientY, moved }
@@ -547,25 +596,27 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
     if (!dragging || e.pointerId !== dragging.pointerId) return;
     const current = dragging;
     const dropIdx = current.moved ? findSlotAtPoint(e.clientX, e.clientY) : null;
+    const releaseDist = Math.hypot(
+      e.clientX - current.startX,
+      e.clientY - current.startY
+    );
     setDragging(null);
     setHoveredSlotIdx(null);
 
-    if (current.moved) {
-      if (dropIdx !== null) {
-        placeTileInSlot(current.tile, dropIdx);
-      } else {
-        telemetry.track(childId, {
-          session_id: sessionId,
-          mode,
-          node_id: nodeId,
-          screen: "switch_it",
-          event_type: "switch_it_stray_drop",
-          target_id: current.tile.text,
-          payload: { target_word: item.target_word },
-        });
-      }
-    } else {
+    if (dropIdx !== null) {
+      placeTileInSlot(current.tile, dropIdx);
+    } else if (!current.moved || releaseDist < TAP_RELEASE_FALLBACK_PX) {
       placeTileInSlot(current.tile, null);
+    } else {
+      telemetry.track(childId, {
+        session_id: sessionId,
+        mode,
+        node_id: nodeId,
+        screen: "switch_it",
+        event_type: "switch_it_stray_drop",
+        target_id: current.tile.text,
+        payload: { target_word: item.target_word },
+      });
     }
   };
 
@@ -657,6 +708,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
       {/* Center Elkonin Sound Boxes + Post-Build Sound Slider */}
       <div className="flex flex-1 flex-col items-center justify-center gap-5">
         <div
+          ref={solvedCardRef}
           className={`flex flex-col items-center gap-5 ${
             solved
               ? "rounded-[2rem] border-4 border-white/95 bg-white/85 px-8 py-6 shadow-2xl backdrop-blur-sm"
@@ -768,9 +820,10 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
           </div>
 
           {solved && (
-            <div className="flex w-full min-w-[280px] max-w-md flex-col items-center gap-3">
+            <div className="flex w-full min-w-[280px] max-w-xl flex-col items-center gap-3">
               <SoundSlider
                 steps={item.target_graphemes.length}
+                stepSpans={slotSliderSpans}
                 mode="word"
                 resetKey={item.item_id}
                 label="Slide your finger to read it!"

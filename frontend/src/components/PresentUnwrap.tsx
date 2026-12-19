@@ -1,11 +1,24 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { BookmarkCheck, Castle, Gem, Home, Sparkles, Star, Trophy } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  BookmarkCheck,
+  Castle,
+  Film,
+  Gem,
+  Home,
+  Maximize2,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Star,
+  Trophy,
+} from "lucide-react";
 import { getSrsReward } from "../api";
 import { player } from "../audio/player";
 import { soundFx } from "../audio/soundFx";
-import type { DanceStyle, LessonCompleteResponse, Profile } from "../types";
+import type { DanceStyle, LessonCompleteResponse, Profile, RewardVideoItem } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
 import { ScratchRevealCanvas } from "./ScratchRevealCanvas";
+import { SoundVideoModal } from "./SoundVideoModal";
 
 interface PresentUnwrapProps {
   completion: LessonCompleteResponse;
@@ -40,6 +53,12 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
   );
   const [scratchRevealed, setScratchRevealed] = useState(false);
   const [polledScratch, setPolledScratch] = useState(reward.scratch_reward ?? null);
+  const [needsVideoPlay, setNeedsVideoPlay] = useState(false);
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const rewardVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const rewardVideo: RewardVideoItem | null =
+    completion.reward_video?.video_url ? completion.reward_video : null;
 
   useEffect(() => {
     setPolledScratch(reward.scratch_reward ?? null);
@@ -96,6 +115,108 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
       player.stop();
     };
   }, [isEffortCelebration]);
+
+  const startRewardVideo = (restart = false) => {
+    const vid = rewardVideoRef.current;
+    if (!vid) return;
+    player.stop();
+    setNeedsVideoPlay(false);
+    if (restart) {
+      vid.currentTime = 0;
+    }
+    const p = vid.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => setNeedsVideoPlay(true));
+    }
+  };
+
+  useEffect(() => {
+    if (!rewardVideo || isEffortCelebration || tapCount < 3) return;
+    const vid = rewardVideoRef.current;
+    if (!vid) return;
+    player.stop();
+    vid.currentTime = 0;
+    const p = vid.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => setNeedsVideoPlay(true));
+    }
+  }, [rewardVideo, isEffortCelebration, tapCount]);
+
+  const renderRewardVideoCard = () => {
+    if (!rewardVideo || !rewardVideo.video_url) return null;
+    return (
+      <div
+        data-testid="lesson-reward-video-card"
+        className="flex w-full max-w-md flex-col gap-2.5 rounded-[2rem] border-4 border-purple-300 bg-white/95 p-3.5 text-center shadow-2xl"
+      >
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-purple-500 to-pink-500 px-3 py-1 text-xs font-bold text-white shadow-sm">
+            <Film className="h-3.5 w-3.5" />
+            <span>New Celebration Movie!</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => startRewardVideo(true)}
+              aria-label="Replay celebration movie"
+              className="tactile-btn flex h-8 items-center gap-1 rounded-full bg-purple-100 px-2.5 text-xs font-bold text-purple-800"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Replay</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                player.stop();
+                rewardVideoRef.current?.pause();
+                setVideoModalOpen(true);
+              }}
+              aria-label="Big screen celebration movie"
+              className="tactile-btn flex h-8 items-center gap-1 rounded-full bg-amber-100 px-2.5 text-xs font-bold text-amber-900"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              <span>Big Screen</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="relative aspect-video w-full overflow-hidden rounded-2xl border-2 border-purple-200 bg-black shadow-inner">
+          <video
+            ref={rewardVideoRef}
+            src={rewardVideo.video_url}
+            poster={rewardVideo.poster_url ?? undefined}
+            playsInline
+            controls
+            preload="auto"
+            onPlay={() => {
+              player.stop();
+              setNeedsVideoPlay(false);
+            }}
+            className="h-full w-full object-contain"
+          />
+          {needsVideoPlay && (
+            <button
+              type="button"
+              onClick={() => startRewardVideo(false)}
+              aria-label="Play celebration movie"
+              className="tactile-btn absolute inset-0 flex items-center justify-center bg-black/40"
+            >
+              <span className="flex h-16 w-16 items-center justify-center rounded-full border-4 border-white bg-gradient-to-br from-pink-500 to-amber-400 text-white shadow-2xl">
+                <Play className="ml-1 h-8 w-8 fill-white" />
+              </span>
+            </button>
+          )}
+        </div>
+
+        <div className="px-1">
+          <h3 className="text-lg font-bold text-[#2a2138]">{rewardVideo.title}</h3>
+          <p className="text-xs font-semibold text-purple-700">
+            Saved to your Theater Gallery!
+          </p>
+        </div>
+      </div>
+    );
+  };
 
   const handleTapPresent = () => {
     if (tapCount >= 3) return;
@@ -203,6 +324,8 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
               </div>
             )}
           </div>
+
+          {renderRewardVideoCard()}
         </div>
 
         <div className="flex min-h-[68px] items-center justify-center gap-4">
@@ -215,6 +338,16 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
             <span>Back to Map</span>
           </button>
         </div>
+
+        {videoModalOpen && rewardVideo?.video_url && (
+          <SoundVideoModal
+            videoUrl={rewardVideo.video_url}
+            title={rewardVideo.title}
+            doneLabel="Done"
+            onDone={() => setVideoModalOpen(false)}
+            onClose={() => setVideoModalOpen(false)}
+          />
+        )}
       </div>
     );
   }
@@ -324,45 +457,49 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
             </p>
           </div>
         ) : (
-          /* Tap 3: Reward Burst! */
-          <div className="relative flex flex-col items-center gap-4 rounded-[2.5rem] border-4 border-amber-300 bg-white/95 px-8 py-6 text-center shadow-2xl">
-            {/* Confetti burst */}
-            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-visible">
-              {confettiPieces.map((p) => (
-                <span
-                  key={p.id}
-                  style={
-                    {
-                      backgroundColor: p.color,
-                      "--tx": `${p.tx * 1.25}px`,
-                      "--ty": `${p.ty * 1.25}px`,
-                      "--rot": `${p.rot}deg`,
-                    } as React.CSSProperties
-                  }
-                  className="animate-confetti absolute h-3.5 w-3.5 rounded-full"
+          /* Tap 3: Reward Burst + Celebration Video! */
+          <div className="flex w-full max-w-5xl flex-col items-center justify-center gap-5 lg:flex-row">
+            <div className="relative flex flex-col items-center gap-4 rounded-[2.5rem] border-4 border-amber-300 bg-white/95 px-8 py-6 text-center shadow-2xl">
+              {/* Confetti burst */}
+              <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-visible">
+                {confettiPieces.map((p) => (
+                  <span
+                    key={p.id}
+                    style={
+                      {
+                        backgroundColor: p.color,
+                        "--tx": `${p.tx * 1.25}px`,
+                        "--ty": `${p.ty * 1.25}px`,
+                        "--rot": `${p.rot}deg`,
+                      } as React.CSSProperties
+                    }
+                    className="animate-confetti absolute h-3.5 w-3.5 rounded-full"
+                  />
+                ))}
+              </div>
+
+              {reward.image_url ? (
+                <img
+                  src={reward.image_url}
+                  alt={reward.name}
+                  className="relative z-10 h-44 w-44 object-contain drop-shadow-xl"
                 />
-              ))}
+              ) : (
+                <div className="relative z-10 flex h-36 w-36 items-center justify-center rounded-full bg-gradient-to-br from-amber-300 to-yellow-500 text-white shadow-xl">
+                  {isGoldenBook ? (
+                    <Trophy className="h-20 w-20" />
+                  ) : (
+                    <Sparkles className="h-20 w-20" />
+                  )}
+                </div>
+              )}
+
+              <h2 className="relative z-10 text-2xl sm:text-3xl font-bold text-[#2a2138]">
+                {reward.name}
+              </h2>
             </div>
 
-            {reward.image_url ? (
-              <img
-                src={reward.image_url}
-                alt={reward.name}
-                className="relative z-10 h-44 w-44 object-contain drop-shadow-xl"
-              />
-            ) : (
-              <div className="relative z-10 flex h-36 w-36 items-center justify-center rounded-full bg-gradient-to-br from-amber-300 to-yellow-500 text-white shadow-xl">
-                {isGoldenBook ? (
-                  <Trophy className="h-20 w-20" />
-                ) : (
-                  <Sparkles className="h-20 w-20" />
-                )}
-              </div>
-            )}
-
-            <h2 className="relative z-10 text-2xl sm:text-3xl font-bold text-[#2a2138]">
-              {reward.name}
-            </h2>
+            {renderRewardVideoCard()}
           </div>
         )}
       </div>
@@ -392,6 +529,16 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
           </>
         )}
       </div>
+
+      {videoModalOpen && rewardVideo?.video_url && (
+        <SoundVideoModal
+          videoUrl={rewardVideo.video_url}
+          title={rewardVideo.title}
+          doneLabel="Done"
+          onDone={() => setVideoModalOpen(false)}
+          onClose={() => setVideoModalOpen(false)}
+        />
+      )}
     </div>
   );
 };

@@ -9,7 +9,6 @@ import type {
   LessonStartResponse,
   MapResponse,
   Profile,
-  ReadingCheckResult,
   ShowtimePageRequest,
   SkillState,
   SoloGameType,
@@ -317,23 +316,6 @@ export async function updateLabClip(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }
-  );
-}
-
-export async function transcribeLabClip(
-  childId: string,
-  clipId: string
-): Promise<{
-  ok: boolean;
-  clip_id: string;
-  auto_transcript: string;
-  reading_check?: ReadingCheckResult | null;
-  transcript_status: string;
-  transcript_model: string;
-}> {
-  return apiFetch(
-    `/api/profiles/${encodeURIComponent(childId)}/lab/clips/${encodeURIComponent(clipId)}/transcribe`,
-    { method: "POST" }
   );
 }
 

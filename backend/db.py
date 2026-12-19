@@ -720,6 +720,16 @@ CREATE TABLE IF NOT EXISTS srs_sessions (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS reward_video_unlocks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    video_id TEXT NOT NULL,
+    node_id TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    unlocked_at TEXT NOT NULL,
+    UNIQUE(child_id, video_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_trials_child_created ON trials(child_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_trials_session ON trials(child_id, session_id, skill_id);
 CREATE INDEX IF NOT EXISTS idx_clips_child_created ON audio_clips(child_id, created_at DESC);
@@ -729,6 +739,7 @@ CREATE INDEX IF NOT EXISTS idx_srs_reviews_child_created ON srs_reviews(child_id
 CREATE INDEX IF NOT EXISTS idx_srs_reviews_child_card ON srs_reviews(child_id, card_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_srs_plans_child_status ON srs_plans(child_id, status, id DESC);
 CREATE INDEX IF NOT EXISTS idx_srs_rewards_child_created ON srs_rewards(child_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reward_video_unlocks_child ON reward_video_unlocks(child_id, unlocked_at ASC);
 """
 
 _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {

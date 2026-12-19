@@ -17,6 +17,11 @@ import type { BookDetail, BookPageToken, BookSummary } from "../types";
 import { PhonicsWord, buildFallbackPhonicsWord } from "./PhonicsWord";
 import { ScratchRevealCanvas } from "./ScratchRevealCanvas";
 import { SoundSlider } from "./SoundSlider";
+import {
+  countTrackableUnits,
+  measureSentenceSliderGeometry,
+  type MeasuredSliderGeometry,
+} from "../utils/sliderGeometry";
 
 interface BookshelfModalProps {
   childId: string;
@@ -78,15 +83,16 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
   const [pageIdx, setPageIdx] = useState(0);
   const [scratchMode, setScratchMode] = useState(false);
   const [loadingBook, setLoadingBook] = useState(false);
-  const [trackedWordIdx, setTrackedWordIdx] = useState<number | null>(null);
+  const [trackedPos, setTrackedPos] = useState<{
+    wordIdx: number;
+    segmentIdx: number | null;
+  } | null>(null);
   const [spotlightLineIdx, setSpotlightLineIdx] = useState(0);
   const [karaokeActive, setKaraokeActive] = useState(false);
   const [huntFound, setHuntFound] = useState(false);
   const [lockedNudge, setLockedNudge] = useState<string | null>(null);
   const [wobbleBookId, setWobbleBookId] = useState<string | null>(null);
-  const [wordStepPositions, setWordStepPositions] = useState<number[] | undefined>(
-    undefined
-  );
+  const [sliderGeo, setSliderGeo] = useState<MeasuredSliderGeometry | null>(null);
 
   const sessionIdRef = useRef<string>(`bookshelf-${Date.now()}`);
   const sliderContainerRef = useRef<HTMLDivElement | null>(null);
@@ -129,7 +135,7 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
       const detail = await getBook(book.book_id, childId);
       setActiveBook(detail);
       setPageIdx(0);
-      setTrackedWordIdx(null);
+      setTrackedPos(null);
       setSpotlightLineIdx(0);
       setKaraokeActive(false);
       setHuntFound(false);
@@ -194,56 +200,40 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
     });
   }, [tokens]);
 
+  const fallbackStepCount = useMemo(() => countTrackableUnits(tokens), [tokens]);
+
   useEffect(() => {
-    setTrackedWordIdx(null);
+    setTrackedPos(null);
     setSpotlightLineIdx(0);
     setKaraokeActive(false);
     setHuntFound(false);
   }, [activeBook?.book_id, pageIdx]);
 
   useLayoutEffect(() => {
+    wordRefs.current.length = tokens.length;
     const measure = () => {
       const container = sliderContainerRef.current;
       if (!container || tokens.length === 0) return;
-      const box = container.getBoundingClientRect();
-      const railInset = 28;
-      const usableWidth = box.width - railInset * 2;
-      if (usableWidth <= 40) {
-        setWordStepPositions(undefined);
-        return;
-      }
-      const rects: DOMRect[] = [];
-      for (let i = 0; i < tokens.length; i += 1) {
-        const el = wordRefs.current[i];
-        if (!el) {
-          setWordStepPositions(undefined);
-          return;
-        }
-        rects.push(el.getBoundingClientRect());
-      }
-      const firstTop = rects[0].top;
-      const isSingleLine = rects.every((r) => Math.abs(r.top - firstTop) < 16);
-      if (!isSingleLine) {
-        setWordStepPositions(undefined);
-        return;
-      }
-      const positions = rects.map((r) => {
-        const centerX = (r.left + r.right) / 2;
-        return Math.max(
-          0,
-          Math.min(1, (centerX - (box.left + railInset)) / usableWidth)
-        );
-      });
-      setWordStepPositions(positions);
+      const geo = measureSentenceSliderGeometry(container, wordRefs.current);
+      setSliderGeo(geo);
     };
 
     measure();
+    const rafId = window.requestAnimationFrame(measure);
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      document.fonts.ready.then(measure).catch(() => undefined);
+    }
     const container = sliderContainerRef.current;
-    if (!container || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(container);
-    return () => ro.disconnect();
-  }, [activeBook?.book_id, pageIdx, tokens.length]);
+    const ro =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro && container) ro.observe(container);
+    window.addEventListener("resize", measure);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [activeBook?.book_id, pageIdx, page?.text, tokens.length]);
 
   const handleReadAlong = () => {
     if (!page?.audio_url || !activeBook) return;
@@ -263,21 +253,21 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
             (b) => frac >= b.start && frac <= b.end
           );
           if (idx >= 0) {
-            setTrackedWordIdx(idx);
+            setTrackedPos({ wordIdx: idx, segmentIdx: null });
           }
         },
       })
       .finally(() => {
         setKaraokeActive(false);
-        setTrackedWordIdx(null);
+        setTrackedPos(null);
       });
   };
 
   if (activeBook) {
     const activeLineFromTracking =
-      trackedWordIdx !== null
+      trackedPos !== null
         ? sentenceLines.find((line) =>
-            line.tokens.some((item) => item.globalIdx === trackedWordIdx)
+            line.tokens.some((item) => item.globalIdx === trackedPos.wordIdx)
           )?.lineIndex ?? spotlightLineIdx
         : spotlightLineIdx;
 
@@ -350,7 +340,10 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
               )}
 
               <div className="scroll-contain flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-1">
-                <div ref={sliderContainerRef} className="flex w-full flex-col gap-2">
+                <div
+                  ref={sliderContainerRef}
+                  className="inline-flex max-w-full flex-col items-stretch gap-2"
+                >
                   <div className="flex flex-col gap-2">
                     {sentenceLines.map((line) => {
                       const isSpotlight =
@@ -362,7 +355,7 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
                         <div
                           key={`bline-${page.page_num}-${line.lineIndex}`}
                           onClick={() => setSpotlightLineIdx(line.lineIndex)}
-                          className={`flex flex-wrap items-baseline gap-x-2 gap-y-1.5 rounded-2xl px-2 py-1 transition-all duration-200 ${
+                          className={`flex flex-wrap items-baseline gap-x-2 gap-y-1.5 rounded-2xl px-7 py-1 transition-all duration-200 ${
                             sentenceLines.length > 1
                               ? isSpotlight
                                 ? "bg-amber-50/80 opacity-100 ring-2 ring-amber-200/80"
@@ -371,7 +364,7 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
                           }`}
                         >
                           {line.tokens.map(({ tok, globalIdx }) => {
-                            const isTracked = trackedWordIdx === globalIdx;
+                            const isTracked = trackedPos?.wordIdx === globalIdx;
                             const isFoundHunt =
                               huntFound &&
                               huntTarget &&
@@ -387,6 +380,10 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
                               >
                                 <PhonicsWord
                                   wordData={tok.word_token}
+                                  prominentSilentE={true}
+                                  activeSegmentIdx={
+                                    isTracked ? trackedPos.segmentIdx : null
+                                  }
                                   telemetryContext={{
                                     childId,
                                     sessionId: sessionIdRef.current,
@@ -417,10 +414,10 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
                                       : ""
                                   } ${
                                     isTracked
-                                      ? "scale-[1.06] rounded-2xl bg-amber-100/95 ring-4 ring-amber-300/90 transition-all duration-150"
+                                      ? "rounded-2xl bg-amber-50/95 ring-2 ring-amber-300/90 transition-colors duration-150"
                                       : isFoundHunt
-                                        ? "rounded-2xl bg-emerald-100 ring-2 ring-emerald-300 transition-all duration-150"
-                                        : "transition-all duration-150"
+                                        ? "rounded-2xl bg-emerald-100 ring-2 ring-emerald-300 transition-colors duration-150"
+                                        : "transition-colors duration-150"
                                   }`}
                                 />
                               </span>
@@ -433,12 +430,23 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
 
                   <div className="shrink-0 pb-1.5">
                     <SoundSlider
-                      steps={tokens.length}
-                      stepPositions={wordStepPositions}
+                      steps={sliderGeo?.stepSpans.length ?? fallbackStepCount}
+                      stepSpans={sliderGeo?.stepSpans}
+                      wordSpans={sliderGeo?.wordSpans}
                       mode="sentence"
                       resetKey={`${activeBook.book_id}-${page.page_num}`}
-                      onProgress={(idx) => setTrackedWordIdx(idx)}
-                      onComplete={() => setTrackedWordIdx(null)}
+                      onProgress={(idx) => {
+                        if (idx === null || !sliderGeo?.stepSpans[idx]) {
+                          setTrackedPos(null);
+                          return;
+                        }
+                        const span = sliderGeo.stepSpans[idx];
+                        setTrackedPos({
+                          wordIdx: span.wordIdx,
+                          segmentIdx: span.segmentIdx,
+                        });
+                      }}
+                      onComplete={() => setTrackedPos(null)}
                     />
                   </div>
                 </div>
