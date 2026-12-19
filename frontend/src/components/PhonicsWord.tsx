@@ -16,10 +16,12 @@ export interface PhonicsWordProps {
   scaffoldOverride?: number;
   hintRevealed?: boolean;
   autoHintOnS1?: boolean;
+  prominentSilentE?: boolean;
   size?: "sm" | "md" | "lg" | "xl";
   interactive?: boolean;
   disableWordTap?: boolean;
   highlightChangedIndex?: boolean;
+  activeSegmentIdx?: number | null;
   onWordTap?: (word: PhonicsWordData) => void;
   onPhonemeTap?: (segment: WordSegment, word: PhonicsWordData) => void;
   telemetryContext?: PhonicsTelemetryContext;
@@ -129,7 +131,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: prefix.slice(i, i + 2),
           grapheme_id: two,
           kind: "digraph",
-          audio_url: `/api/media/audio/phonemes/${two}.mp3?v=2`,
+          audio_url: `/api/media/audio/phonemes/${two}.mp3?v=3`,
         });
         i += 2;
       } else {
@@ -139,7 +141,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: ch,
           grapheme_id: low,
           kind: VOWELS.has(low) ? "short_vowel" : "consonant",
-          audio_url: `/api/media/audio/phonemes/${low}.mp3?v=2`,
+          audio_url: `/api/media/audio/phonemes/${low}.mp3?v=3`,
         });
         i += 1;
       }
@@ -151,13 +153,13 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
       kind: "long_vowel_target",
       macron: vowelChar === "A" ? "Ā" : "ā",
       link_group: 1,
-      audio_url: "/api/media/audio/phonemes/a_e.mp3?v=2",
+      audio_url: "/api/media/audio/phonemes/a_e.mp3?v=3",
     });
     segments.push({
       text: midChar,
       grapheme_id: midChar.toLowerCase(),
       kind: "consonant",
-      audio_url: `/api/media/audio/phonemes/${midChar.toLowerCase()}.mp3?v=2`,
+      audio_url: `/api/media/audio/phonemes/${midChar.toLowerCase()}.mp3?v=3`,
     });
     segments.push({
       text: endChar,
@@ -175,7 +177,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: core.slice(i, i + 2),
           grapheme_id: two,
           kind: "digraph",
-          audio_url: `/api/media/audio/phonemes/${two}.mp3?v=2`,
+          audio_url: `/api/media/audio/phonemes/${two}.mp3?v=3`,
         });
         i += 2;
       } else {
@@ -185,7 +187,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: ch,
           grapheme_id: low,
           kind: VOWELS.has(low) ? "short_vowel" : "consonant",
-          audio_url: `/api/media/audio/phonemes/${low}.mp3?v=2`,
+          audio_url: `/api/media/audio/phonemes/${low}.mp3?v=3`,
         });
         i += 1;
       }
@@ -214,6 +216,8 @@ interface ArcGeometry {
   x1: number;
   x2: number;
   width: number;
+  vowelIdx: number;
+  silentIdx: number;
 }
 
 const SIZE_CLASSES: Record<NonNullable<PhonicsWordProps["size"]>, string> = {
@@ -228,9 +232,11 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
   scaffoldOverride,
   hintRevealed = false,
   autoHintOnS1 = false,
+  prominentSilentE = false,
   size = "lg",
   interactive = true,
   disableWordTap = false,
+  activeSegmentIdx = null,
   onWordTap,
   onPhonemeTap,
   telemetryContext,
@@ -308,6 +314,8 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
           x1,
           x2,
           width: Math.max(container.offsetWidth, x2 + 8),
+          vowelIdx: pair.vowelIdx,
+          silentIdx: pair.silentIdx,
         });
       });
       setArcs(computed);
@@ -325,7 +333,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
     return () => {
       observer?.disconnect();
     };
-  }, [effectiveScaffold, hasMagicE, normalizedWord.segments]);
+  }, [effectiveScaffold, hasMagicE, normalizedWord.segments, prominentSilentE]);
 
   const handleWordClick = () => {
     if (!interactive || disableWordTap) return;
@@ -411,13 +419,15 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
     >
       <span
         ref={containerRef}
-        className="relative inline-flex items-baseline pt-[0.44em] pb-[0.68em]"
+        className="relative isolate inline-flex items-baseline pt-[0.44em] pb-[0.68em]"
       >
         {/* Proportional em-scaled Magic-e curved dotted SVG arc in reserved top 0.44em band */}
         {effectiveScaffold === 3 &&
           arcs.map((arc) => {
             const midX = (arc.x1 + arc.x2) / 2;
             const pathD = `M ${arc.x2} 22 Q ${midX} 2 ${arc.x1} 17`;
+            const arcActive =
+              activeSegmentIdx === arc.vowelIdx || activeSegmentIdx === arc.silentIdx;
             return (
               <svg
                 key={arc.key}
@@ -430,12 +440,17 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
                 <path
                   d={pathD}
                   fill="none"
-                  stroke="#f43f5e"
-                  strokeWidth="2.6"
+                  stroke={arcActive ? "#ec4899" : "#f43f5e"}
+                  strokeWidth={arcActive ? "3.6" : "2.6"}
                   strokeLinecap="round"
                   strokeDasharray="4 4"
                 />
-                <circle cx={arc.x1} cy={17} r="3" fill="#f43f5e" />
+                <circle
+                  cx={arc.x1}
+                  cy={17}
+                  r={arcActive ? "4.2" : "3"}
+                  fill={arcActive ? "#ec4899" : "#f43f5e"}
+                />
               </svg>
             );
           })}
@@ -449,6 +464,8 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
             seg.kind === "punctuation" ||
             seg.kind === "sight" ||
             Boolean(normalizedWord.is_sight_word);
+          const isTrackableUnit = seg.kind !== "punctuation";
+          const isActiveSeg = isTrackableUnit && activeSegmentIdx === idx;
 
           let displayChar = seg.text;
           if (effectiveScaffold === 3 && seg.kind === "long_vowel_target") {
@@ -464,13 +481,16 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
 
           let letterClasses = "text-[#2a2138]";
           if (seg.kind === "sight") {
-            letterClasses =
-              "rounded-xl border-b-2 border-dashed border-rose-300 bg-sky-50/95 px-[0.24em] text-sky-700 ring-1 ring-sky-200/90";
+            letterClasses = isActiveSeg
+              ? "rounded-xl border-b-2 border-dashed border-amber-500 bg-amber-200/95 px-[0.24em] text-sky-900 ring-2 ring-amber-400 scale-105"
+              : "rounded-xl border-b-2 border-dashed border-rose-300 bg-sky-50/95 px-[0.24em] text-sky-700 ring-1 ring-sky-200/90";
           } else if (effectiveScaffold === 3) {
             if (seg.kind === "long_vowel_target") {
               letterClasses = "text-[#e11d48]";
             } else if (seg.kind === "silent_e") {
-              letterClasses = "text-slate-400 text-[0.62em] font-normal opacity-85";
+              letterClasses = prominentSilentE
+                ? "text-slate-400 text-[0.88em] font-bold opacity-90"
+                : "text-slate-400 text-[0.62em] font-normal opacity-85";
             } else if (seg.kind === "digraph") {
               letterClasses = "text-[#0f766e]";
             } else if (seg.kind === "short_vowel") {
@@ -480,7 +500,9 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
             // Gradual S2 fade: keep muted 60% silent_e + subtle focal underline on target pattern;
             // digraph tie-bars, macrons, Magic-e arc, and phoneme dots fade out.
             if (seg.kind === "silent_e") {
-              letterClasses = "text-slate-400 text-[0.62em] font-normal opacity-80";
+              letterClasses = prominentSilentE
+                ? "text-slate-400 text-[0.88em] font-bold opacity-85"
+                : "text-slate-400 text-[0.62em] font-normal opacity-80";
             } else if (seg.kind === "digraph") {
               letterClasses = "text-[#0f766e] border-b-[3px] border-teal-400";
             } else if (seg.kind === "long_vowel_target") {
@@ -504,9 +526,31 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
               ref={(el) => {
                 segmentRefs.current[idx] = el;
               }}
+              data-phonics-unit={isTrackableUnit ? idx : undefined}
+              data-unit-silent={seg.kind === "silent_e" ? "true" : undefined}
+              data-active-segment={isActiveSeg ? "true" : undefined}
               className="relative inline-block"
             >
-              <span className={`inline-block transition-colors duration-300 ${letterClasses}`}>
+              {isActiveSeg && seg.kind !== "sight" && (
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute -inset-x-[3px] -inset-y-[2px] -z-10 rounded-xl shadow-sm ${
+                    seg.kind === "silent_e"
+                      ? "bg-rose-100/95 ring-2 ring-rose-300"
+                      : "bg-amber-300/90 ring-2 ring-amber-400"
+                  }`}
+                />
+              )}
+              <span
+                data-segment-kind={seg.kind}
+                className={`inline-block transition-transform duration-75 ${letterClasses} ${
+                  isActiveSeg && seg.kind !== "sight"
+                    ? seg.kind === "silent_e"
+                      ? "scale-105"
+                      : "scale-115"
+                    : ""
+                }`}
+              >
                 {displayChar}
               </span>
 
@@ -564,7 +608,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
                             : seg.kind === "short_vowel"
                               ? "bg-violet-500 ring-2 ring-violet-200"
                               : "bg-amber-500 ring-2 ring-amber-200"
-                      } ${activeDotIdx === idx ? "scale-150 brightness-110" : ""}`}
+                      } ${activeDotIdx === idx || isActiveSeg ? "scale-150 brightness-110" : ""}`}
                     />
                   </button>
                 ) : (

@@ -249,7 +249,7 @@ def _build_vowel_slot_item(
             "vowel": target_vowel,
             "formed_word": target_word,
             "formed_audio_url": _word_audio_url(target_word),
-            "phoneme_audio_url": f"/api/media/audio/phonemes/{target_vowel}.mp3?v=2",
+            "phoneme_audio_url": f"/api/media/audio/phonemes/{target_vowel}.mp3?v=3",
             "is_target": True,
         }
     ]
@@ -260,7 +260,7 @@ def _build_vowel_slot_item(
                 "vowel": dv,
                 "formed_word": formed,
                 "formed_audio_url": _word_audio_url(formed),
-                "phoneme_audio_url": f"/api/media/audio/phonemes/{dv}.mp3?v=2",
+                "phoneme_audio_url": f"/api/media/audio/phonemes/{dv}.mp3?v=3",
                 "is_target": False,
             })
     rng.shuffle(options)
@@ -537,14 +537,18 @@ def _build_solo_switch_it_steps(
 
         bank_by_text: dict[str, dict[str, Any]] = {}
         bank_order: list[str] = []
+        word_tiles = _word_tile_dicts(word)
+        word_needs_magic_e = any(td["grapheme_id"] == "magic_e" for td in word_tiles)
 
         def _add_tile(td: dict[str, Any]) -> None:
+            if not word_needs_magic_e and td["grapheme_id"] == "magic_e":
+                return
             txt = td["text"]
             if txt not in bank_by_text:
                 bank_by_text[txt] = td
                 bank_order.append(txt)
 
-        for td in _word_tile_dicts(word):
+        for td in word_tiles:
             _add_tile(td)
         if idx + 1 < len(words):
             for td in _word_tile_dicts(words[idx + 1]):

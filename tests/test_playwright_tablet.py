@@ -608,6 +608,21 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
                     assert page.locator("button[data-door-word] img").count() == 0
 
                     if not captured_doors_shot:
+                        assert doors.first.is_disabled()
+                        assert doors.first.get_attribute("data-doors-ready") == "false"
+                        page.get_by_text("Listen closely...", exact=True).wait_for(
+                            state="visible", timeout=2000
+                        )
+
+                    page.locator('button[data-door-word][data-doors-ready="true"]').first.wait_for(
+                        state="visible", timeout=4000
+                    )
+                    page.get_by_text("Tap the magic door!", exact=True).wait_for(
+                        state="visible", timeout=2000
+                    )
+                    assert not doors.first.is_disabled()
+
+                    if not captured_doors_shot:
                         page.screenshot(
                             path=str(screenshot_dir / "04_word_doors.png"),
                             full_page=False,
@@ -657,17 +672,83 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
                         cbox = scene_btns.nth(idx_card).bounding_box()
                         assert cbox and cbox["y"] + cbox["height"] <= 800, f"Silly Match card clipped: {cbox}"
 
-                    sbox_slider = silly_slider.bounding_box()
-                    assert sbox_slider
-                    _drag_pointer(
-                        page,
-                        sbox_slider["x"] + 20,
-                        sbox_slider["y"] + sbox_slider["height"] / 2,
-                        sbox_slider["x"] + sbox_slider["width"] - 14,
-                        sbox_slider["y"] + sbox_slider["height"] / 2,
-                        steps=12,
+                    track = silly_slider.locator('[role="slider"]')
+                    tbox = track.bounding_box()
+                    assert tbox
+                    page.locator('[data-slider-word-idx]').first.wait_for(state="visible", timeout=4000)
+
+                    # Verify every proportional slider pill center aligns within <= 10px of its word above
+                    word_els = page.locator("span[data-word]")
+                    pill_els = page.locator("[data-slider-word-idx]")
+                    assert pill_els.count() == word_els.count(), (
+                        f"Expected {word_els.count()} slider pills, got {pill_els.count()}"
                     )
+                    for wi in range(word_els.count()):
+                        wbox = word_els.nth(wi).bounding_box()
+                        pbox = pill_els.nth(wi).bounding_box()
+                        assert wbox and pbox
+                        w_center = wbox["x"] + wbox["width"] / 2
+                        p_center = pbox["x"] + pbox["width"] / 2
+                        assert abs(w_center - p_center) <= 10, (
+                            f"Word {wi} misaligned with slider pill: word_cx={w_center:.1f}, "
+                            f"pill_cx={p_center:.1f}, diff={abs(w_center - p_center):.1f}px"
+                        )
+
+                    # Drag incrementally from 0.02..0.94 to verify sequential per-letter highlighting + pointer alignment
+                    rail_left = tbox["x"] + 28
+                    usable = max(1.0, tbox["width"] - 56)
+                    mid_y = tbox["y"] + tbox["height"] / 2
+                    seen_segments: list[tuple[str, str, float]] = []
+                    segs_by_word: dict[str, set[str]] = {}
+                    page.mouse.move(rail_left + usable * 0.02, mid_y)
+                    page.mouse.down()
+                    for step_i in range(25):
+                        frac = 0.02 + (0.94 - 0.02) * (step_i / 24)
+                        px = rail_left + usable * frac
+                        page.mouse.move(px, mid_y)
+                        page.wait_for_timeout(15)
+                        active_info = page.evaluate(
+                            """() => {
+                                const seg = document.querySelector('[data-active-segment="true"]');
+                                if (!seg) return null;
+                                const wordEl = seg.closest('[data-word]');
+                                const r = seg.getBoundingClientRect();
+                                return {
+                                    word: wordEl ? wordEl.getAttribute('data-word') : '',
+                                    unit: seg.getAttribute('data-phonics-unit') || '',
+                                    text: seg.textContent || '',
+                                    left: r.left,
+                                    right: r.right,
+                                    center: (r.left + r.right) / 2,
+                                };
+                            }"""
+                        )
+                        if active_info:
+                            key = (active_info["word"], active_info["unit"])
+                            if not seen_segments or (seen_segments[-1][0], seen_segments[-1][1]) != key:
+                                seen_segments.append((key[0], key[1], active_info["center"]))
+                            segs_by_word.setdefault(active_info["word"], set()).add(active_info["unit"])
+                            assert active_info["left"] - 12 <= px <= active_info["right"] + 12, (
+                                f"Pointer x={px:.1f} outside active letter '{active_info['text']}' "
+                                f"in '{active_info['word']}' [{active_info['left']:.1f}, {active_info['right']:.1f}]"
+                            )
+
+                    assert len(seen_segments) >= 6, (
+                        f"Expected multiple per-letter active segments, saw {seen_segments}"
+                    )
+                    centers = [c for _, _, c in seen_segments]
+                    assert all(centers[i] <= centers[i + 1] + 2 for i in range(len(centers) - 1)), (
+                        f"Active segments did not progress left-to-right: {seen_segments}"
+                    )
+                    assert any(len(units) >= 2 for units in segs_by_word.values()), (
+                        f"Expected >=2 sequential highlighted units inside a multi-letter word, got {segs_by_word}"
+                    )
+
+                    page.mouse.move(rail_left + usable * 0.99, mid_y)
+                    page.wait_for_timeout(20)
+                    page.mouse.up()
                     assert silly_slider.get_attribute("data-completed") == "true"
+                    assert page.locator('[data-active-segment="true"]').count() == 0
 
                     if not captured_silly_shot:
                         page.screenshot(
@@ -1194,6 +1275,7 @@ def test_unit2_magic_e_wrong_door_retry_and_auth_overlay(
             queue: list[dict[str, Any]] = list(lesson_data["items"])
             verified_magic_e_switch_it = False
             verified_magic_e_phonics_word = False
+            verified_sentence_silent_e = False
             verified_wrong_door_retry = False
 
             idx = 0
@@ -1269,6 +1351,9 @@ def test_unit2_magic_e_wrong_door_retry_and_auth_overlay(
                     doors = page.locator("button[data-door-word]")
                     doors.first.wait_for(state="visible", timeout=5000)
                     assert doors.count() == 3
+                    page.locator('button[data-door-word][data-doors-ready="true"]').first.wait_for(
+                        state="visible", timeout=4000
+                    )
 
                     # Verify PhonicsWord Magic-e SVG arc + macron 'ā' render on a_e door choices
                     if not verified_magic_e_phonics_word:
@@ -1317,6 +1402,31 @@ def test_unit2_magic_e_wrong_door_retry_and_auth_overlay(
                 elif act_type == "silly_match":
                     scene_btns = page.locator("button[data-scene-id]")
                     scene_btns.first.wait_for(state="visible", timeout=5000)
+                    silent_e_metrics = page.evaluate(
+                        """() => {
+                            const silentEl = document.querySelector('[data-word] [data-segment-kind="silent_e"]');
+                            if (!silentEl) return null;
+                            const wordEl = silentEl.closest('[data-word]');
+                            const baseEl = wordEl?.querySelector('[data-segment-kind="consonant"], [data-segment-kind="long_vowel_target"]');
+                            const silentSize = parseFloat(getComputedStyle(silentEl).fontSize);
+                            const baseSize = baseEl ? parseFloat(getComputedStyle(baseEl).fontSize) : parseFloat(getComputedStyle(wordEl).fontSize);
+                            return {
+                                silentSize,
+                                baseSize,
+                                ratio: baseSize > 0 ? silentSize / baseSize : 0,
+                                scrollWidth: document.documentElement.scrollWidth,
+                                innerWidth: window.innerWidth,
+                            };
+                        }"""
+                    )
+                    if silent_e_metrics:
+                        assert silent_e_metrics["ratio"] >= 0.82, (
+                            f"Expected prominent Magic e in sentence reading (>=0.82x), got {silent_e_metrics}"
+                        )
+                        assert silent_e_metrics["scrollWidth"] <= silent_e_metrics["innerWidth"], (
+                            f"Horizontal overflow in u2_l1 silly_match: {silent_e_metrics}"
+                        )
+                        verified_sentence_silent_e = True
                     target_choice = next(c for c in item["choices"] if c["is_target"])
                     page.locator(f'button[data-scene-id="{target_choice["scene_id"]}"]').tap()
                     page.get_by_text(target_choice["caption"], exact=True).wait_for(
@@ -1340,6 +1450,7 @@ def test_unit2_magic_e_wrong_door_retry_and_auth_overlay(
 
             assert verified_magic_e_switch_it, "Never verified Magic-e SVG arc + macron 'ā' in Switch-It!"
             assert verified_magic_e_phonics_word, "Never verified Magic-e SVG arc + macron 'ā' in PhonicsWord!"
+            assert verified_sentence_silent_e, "Never verified prominent Magic e size in u2_l1 sentence reading!"
             assert verified_wrong_door_retry, "Never verified wrong Word Door wobble + _retry queue!"
 
             # Confirm Present Unwrap opens cleanly after finishing the appended retry item

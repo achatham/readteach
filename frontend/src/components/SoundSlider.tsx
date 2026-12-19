@@ -1,10 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Sparkles, Star } from "lucide-react";
 import { soundFx } from "../audio/soundFx";
+import {
+  SOUND_SLIDER_RAIL_INSET_PX,
+  type SliderStepSpan,
+  type SliderWordSpan,
+} from "../utils/sliderGeometry";
 
 export interface SoundSliderProps {
   steps: number;
   stepPositions?: number[];
+  stepSpans?: SliderStepSpan[];
+  wordSpans?: SliderWordSpan[];
   mode?: "word" | "sentence";
   resetKey?: string | number;
   label?: string;
@@ -13,12 +20,13 @@ export interface SoundSliderProps {
   className?: string;
 }
 
-const RAIL_INSET_PX = 28;
-const COMPLETE_THRESHOLD = 0.94;
+const COMPLETE_THRESHOLD = 0.96;
 
 export const SoundSlider: React.FC<SoundSliderProps> = ({
   steps,
   stepPositions,
+  stepSpans,
+  wordSpans,
   mode = "word",
   resetKey,
   label,
@@ -32,8 +40,30 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
   const customPositionsRef = useRef<number[] | null>(customPositions);
   customPositionsRef.current = customPositions;
 
+  const validSpans =
+    stepSpans && stepSpans.length === safeSteps ? stepSpans : null;
+  const stepSpansRef = useRef<SliderStepSpan[] | null>(validSpans);
+  stepSpansRef.current = validSpans;
+
   const resolveActiveIdx = useCallback(
     (p: number): number => {
+      const spans = stepSpansRef.current;
+      if (spans && spans.length === safeSteps) {
+        if (p <= spans[0].start) return 0;
+        const lastIdx = spans.length - 1;
+        if (p >= spans[lastIdx].end) return lastIdx;
+        for (let i = 0; i < spans.length; i += 1) {
+          if (p >= spans[i].start && p <= spans[i].end) {
+            return i;
+          }
+          if (i < lastIdx && p > spans[i].end && p < spans[i + 1].start) {
+            const distPrev = p - spans[i].end;
+            const distNext = spans[i + 1].start - p;
+            return distPrev <= distNext ? i : i + 1;
+          }
+        }
+      }
+
       const positions = customPositionsRef.current;
       if (positions && positions.length === safeSteps) {
         let bestIdx = 0;
@@ -54,6 +84,7 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const lastStepIdxRef = useRef<number | null>(null);
+  const lastAudioGroupRef = useRef<number | null>(null);
   const sawStartRef = useRef<boolean>(false);
   const completedRef = useRef<boolean>(false);
 
@@ -69,20 +100,27 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
   useEffect(() => {
     activePointerIdRef.current = null;
     lastStepIdxRef.current = null;
+    lastAudioGroupRef.current = null;
     sawStartRef.current = false;
     completedRef.current = false;
     setProgress(0);
     setCompleted(false);
     setIsSliding(false);
     onProgressRef.current?.(null, 0);
-  }, [resetKey, safeSteps]);
+  }, [resetKey]);
+
+  useEffect(() => {
+    if (lastStepIdxRef.current !== null && lastStepIdxRef.current >= safeSteps) {
+      lastStepIdxRef.current = Math.max(0, safeSteps - 1);
+    }
+  }, [safeSteps]);
 
   const computeClamped = (clientX: number): number => {
     const track = trackRef.current;
     if (!track) return 0;
     const rect = track.getBoundingClientRect();
-    const usableWidth = Math.max(1, rect.width - RAIL_INSET_PX * 2);
-    const raw = (clientX - (rect.left + RAIL_INSET_PX)) / usableWidth;
+    const usableWidth = Math.max(1, rect.width - SOUND_SLIDER_RAIL_INSET_PX * 2);
+    const raw = (clientX - (rect.left + SOUND_SLIDER_RAIL_INSET_PX)) / usableWidth;
     return Math.max(0, Math.min(1, raw));
   };
 
@@ -99,8 +137,17 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
 
       if (activeIdx !== lastStepIdxRef.current) {
         lastStepIdxRef.current = activeIdx;
-        // Subtle fairy shimmer only — NO auto-speaking TTS while sliding so child blends aloud
-        soundFx.playScratchShimmer();
+        const spans = stepSpansRef.current;
+        if (mode === "sentence" && spans && spans[activeIdx]) {
+          const wordGroup = spans[activeIdx].wordIdx;
+          if (wordGroup !== lastAudioGroupRef.current) {
+            lastAudioGroupRef.current = wordGroup;
+            soundFx.playScratchShimmer();
+          }
+        } else {
+          // Subtle fairy shimmer only — NO auto-speaking TTS while sliding so child blends aloud
+          soundFx.playScratchShimmer();
+        }
       }
 
       if (clamped >= COMPLETE_THRESHOLD && sawStartRef.current) {
@@ -127,6 +174,7 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
       completedRef.current = false;
       sawStartRef.current = false;
       lastStepIdxRef.current = null;
+      lastAudioGroupRef.current = null;
       setCompleted(false);
     }
 
@@ -156,6 +204,14 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
 
   const activeIdx =
     isSliding && !completed ? resolveActiveIdx(progress) : null;
+  const activeWordIdx =
+    activeIdx !== null && validSpans && validSpans[activeIdx]
+      ? validSpans[activeIdx].wordIdx
+      : null;
+  const isPerLetterSentence =
+    mode === "sentence" &&
+    Boolean(validSpans) &&
+    (validSpans?.length ?? 0) > (wordSpans?.length ?? 0);
 
   return (
     <div
@@ -191,7 +247,39 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
         }}
         className="relative flex h-14 w-full cursor-pointer select-none items-center px-7"
       >
-        {mode === "sentence" && safeSteps > 1 ? (
+        {mode === "sentence" && wordSpans && wordSpans.length > 0 ? (
+          <div className="relative h-5 w-full">
+            {wordSpans.map((w) => {
+              const spanWidth = Math.max(0.001, w.end - w.start);
+              const fillFrac = completed
+                ? 1
+                : Math.max(0, Math.min(1, (progress - w.start) / spanWidth));
+              const isWordActive = activeWordIdx === w.wordIdx;
+              return (
+                <div
+                  key={`word-seg-${w.wordIdx}`}
+                  data-slider-word-idx={w.wordIdx}
+                  style={{
+                    left: `${w.start * 100}%`,
+                    width: `${Math.max(1.8, (w.end - w.start) * 100)}%`,
+                  }}
+                  className={`absolute top-0 h-full overflow-hidden rounded-full border-2 bg-gradient-to-r from-pink-100 via-amber-100 to-teal-100 shadow-inner transition-colors ${
+                    isWordActive
+                      ? "border-amber-400 ring-2 ring-amber-200/80"
+                      : "border-white"
+                  }`}
+                >
+                  <div
+                    style={{ width: `${Math.round(fillFrac * 100)}%` }}
+                    className={`h-full rounded-full bg-gradient-to-r from-[#ff7eb6] via-[#ffd166] to-[#4ecdc4] transition-[width] ${
+                      isSliding ? "duration-0" : "duration-200"
+                    }`}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        ) : mode === "sentence" && safeSteps > 1 ? (
           <div className="flex h-5 w-full items-center gap-1.5">
             {Array.from({ length: safeSteps }, (_, idx) => {
               const passed = completed || (activeIdx !== null && idx < activeIdx);
@@ -225,21 +313,26 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
 
         <div className="pointer-events-none absolute inset-y-0 inset-x-7">
           {Array.from({ length: safeSteps }, (_, idx) => {
-            const dotPos = customPositions
-              ? customPositions[idx]
-              : safeSteps === 1
-                ? 0.5
-                : idx / (safeSteps - 1);
-            const passed = completed || progress >= dotPos - 0.02;
+            const dotPos = validSpans
+              ? validSpans[idx].center
+              : customPositions
+                ? customPositions[idx]
+                : safeSteps === 1
+                  ? 0.5
+                  : idx / (safeSteps - 1);
+            const passed = completed || progress >= dotPos - 0.015;
             const current = activeIdx === idx;
             return (
               <span
                 key={`step-dot-${idx}`}
+                data-step-dot={idx}
                 style={{
                   left: `${dotPos * 100}%`,
                   transform: "translate(-50%, -50%)",
                 }}
-                className={`absolute top-1/2 h-3.5 w-3.5 rounded-full border-2 border-white transition-transform duration-150 ${
+                className={`absolute top-1/2 rounded-full border border-white transition-transform duration-100 ${
+                  isPerLetterSentence ? "h-2 w-2" : "h-3.5 w-3.5 border-2"
+                } ${
                   current
                     ? "scale-150 bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]"
                     : passed

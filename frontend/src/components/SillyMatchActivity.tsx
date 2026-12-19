@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, SkipForward, Sparkles, Users, Volume2, Wand2 } from "lucide-react";
 import { recordTrial } from "../api";
 import { player } from "../audio/player";
@@ -15,6 +15,11 @@ import type {
 import { CompanionAvatar } from "./CompanionAvatar";
 import { PhonicsWord, buildFallbackPhonicsWord } from "./PhonicsWord";
 import { SoundSlider } from "./SoundSlider";
+import {
+  countTrackableUnits,
+  measureSentenceSliderGeometry,
+  type MeasuredSliderGeometry,
+} from "../utils/sliderGeometry";
 
 interface SillyMatchActivityProps {
   item: SillyMatchItem;
@@ -49,11 +54,13 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
   const [hintRevealed, setHintRevealed] = useState(false);
   const [takeTurns, setTakeTurns] = useState(false);
   const [speechBubble, setSpeechBubble] = useState<string | null>(null);
-  const [trackedWordIdx, setTrackedWordIdx] = useState<number | null>(null);
-  const [wordStepPositions, setWordStepPositions] = useState<number[] | undefined>(
-    undefined
-  );
+  const [trackedPos, setTrackedPos] = useState<{
+    wordIdx: number;
+    segmentIdx: number;
+  } | null>(null);
+  const [sliderGeo, setSliderGeo] = useState<MeasuredSliderGeometry | null>(null);
   const sentenceWrapRef = useRef<HTMLDivElement | null>(null);
+  const textRowRef = useRef<HTMLDivElement | null>(null);
   const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
   const mountedAtRef = useRef<number>(performance.now());
@@ -76,7 +83,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     setWrongScenes(new Set());
     setHintRevealed(false);
     setSpeechBubble(null);
-    setTrackedWordIdx(null);
+    setTrackedPos(null);
 
     mountedAtRef.current = performance.now();
     attemptsRef.current = 0;
@@ -162,6 +169,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           prompt_text: item.sentence_text,
           scaffold_level: item.scaffold_level,
           response_json: {
+            item_id: item.item_id,
             scene_id: choice.scene_id,
             attempts: attemptNum,
             assisted,
@@ -209,6 +217,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           prompt_text: item.sentence_text,
           scaffold_level: item.scaffold_level,
           response_json: {
+            item_id: item.item_id,
             scene_id: choice.scene_id,
             attempts: attemptNum,
             assisted: assistedRef.current,
@@ -261,49 +270,35 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           word_token: buildFallbackPhonicsWord(w, item.scaffold_level),
         }));
 
+  const fallbackStepCount = useMemo(() => countTrackableUnits(tokens), [tokens]);
+
   useLayoutEffect(() => {
+    wordRefs.current.length = tokens.length;
     const measure = () => {
       const wrap = sentenceWrapRef.current;
       if (!wrap || tokens.length === 0) return;
-      const wrapRect = wrap.getBoundingClientRect();
-      const railInset = 28; // matches SoundSlider RAIL_INSET_PX (px-7)
-      const usableWidth = wrapRect.width - railInset * 2;
-      if (usableWidth <= 40) return;
-
-      const rects: DOMRect[] = [];
-      for (let i = 0; i < tokens.length; i += 1) {
-        const el = wordRefs.current[i];
-        if (!el) return;
-        rects.push(el.getBoundingClientRect());
-      }
-
-      const firstTop = rects[0].top;
-      const isSingleLine = rects.every((r) => Math.abs(r.top - firstTop) < 16);
-      if (!isSingleLine) {
-        setWordStepPositions(undefined);
-        return;
-      }
-
-      const positions = rects.map((r) => {
-        const centerX = (r.left + r.right) / 2;
-        return Math.max(
-          0,
-          Math.min(1, (centerX - (wrapRect.left + railInset)) / usableWidth)
-        );
-      });
-      setWordStepPositions(positions);
+      const geo = measureSentenceSliderGeometry(wrap, wordRefs.current);
+      setSliderGeo(geo);
     };
 
     measure();
+    const rafId = window.requestAnimationFrame(measure);
     if (typeof document !== "undefined" && document.fonts?.ready) {
       document.fonts.ready.then(measure).catch(() => undefined);
     }
     const wrap = sentenceWrapRef.current;
-    if (!wrap || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(wrap);
-    return () => ro.disconnect();
-  }, [item.item_id, tokens.length]);
+    const row = textRowRef.current;
+    const ro =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro && wrap) ro.observe(wrap);
+    if (ro && row) ro.observe(row);
+    window.addEventListener("resize", measure);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [item.item_id, item.sentence_text, tokens.length]);
 
   return (
     <div className="relative flex h-full w-full flex-col items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4">
@@ -316,17 +311,23 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           size="sm"
         />
 
-        <div className="flex min-w-0 flex-1 flex-col items-center rounded-[2rem] border-4 border-amber-200 bg-white/95 px-4 py-3 shadow-lg sm:px-6 sm:py-4">
+        <div className="flex min-w-0 flex-1 flex-col items-center rounded-[2rem] border-4 border-amber-200 bg-white/95 px-2 py-3 shadow-lg sm:px-3 sm:py-4">
           <div
             ref={sentenceWrapRef}
             className="inline-flex max-w-full flex-col items-stretch gap-1.5"
           >
-            <div className="flex flex-wrap items-baseline justify-center gap-x-1.5 gap-y-1 px-1 sm:flex-nowrap sm:gap-x-2">
+            <div
+              ref={textRowRef}
+              className={`flex flex-wrap items-baseline justify-center gap-y-1 px-7 sm:flex-nowrap ${
+                tokens.length >= 8 ? "gap-x-1.5" : "gap-x-1.5 sm:gap-x-2"
+              }`}
+            >
               {tokens.map((tok, idx) => {
                 const clean = cleanWordLower(tok.word);
                 const dimmedForTurn =
                   takeTurns &&
                   (TURN_DIM_WORDS.has(clean) || Boolean(tok.word_token?.is_sight_word));
+                const isWordActive = trackedPos?.wordIdx === idx;
                 return (
                   <span
                     key={`${idx}-${tok.word}`}
@@ -341,7 +342,9 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
                       wordData={tok.word_token}
                       hintRevealed={hintRevealed}
                       autoHintOnS1={true}
+                      prominentSilentE={true}
                       disableWordTap={true}
+                      activeSegmentIdx={isWordActive ? trackedPos.segmentIdx : null}
                       telemetryContext={{
                         childId,
                         sessionId,
@@ -353,9 +356,9 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
                         assistedRef.current = true;
                       }}
                       size="lg"
-                      className={`!text-[36px] lg:!text-[42px] ${
-                        trackedWordIdx === idx
-                          ? "rounded-2xl bg-amber-100 ring-2 ring-amber-300 transition-colors"
+                      className={`!text-[36px] lg:!text-[40px] ${
+                        isWordActive
+                          ? "rounded-2xl bg-amber-50/90 ring-2 ring-amber-300/90 transition-colors"
                           : "transition-colors"
                       }`}
                     />
@@ -367,11 +370,20 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
             <SoundSlider
               key={item.item_id}
               mode="sentence"
-              steps={tokens.length}
-              stepPositions={wordStepPositions}
-              onProgress={(stepIdx) => setTrackedWordIdx(stepIdx)}
+              steps={sliderGeo?.stepSpans.length ?? fallbackStepCount}
+              stepSpans={sliderGeo?.stepSpans}
+              wordSpans={sliderGeo?.wordSpans}
+              resetKey={item.item_id}
+              onProgress={(stepIdx) => {
+                if (stepIdx === null || !sliderGeo?.stepSpans[stepIdx]) {
+                  setTrackedPos(null);
+                  return;
+                }
+                const span = sliderGeo.stepSpans[stepIdx];
+                setTrackedPos({ wordIdx: span.wordIdx, segmentIdx: span.segmentIdx });
+              }}
               onComplete={() => {
-                setTrackedWordIdx(null);
+                setTrackedPos(null);
                 telemetry.track(childId, {
                   session_id: sessionId,
                   mode: "together",

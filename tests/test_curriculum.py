@@ -17,6 +17,7 @@ from backend.curriculum import (
     build_switch_it_chain,
     build_word_door_item,
     get_all_curriculum_words,
+    infer_word_skill_id,
     is_word_decodable_for_unit,
     strip_word_punctuation,
     validate_curriculum,
@@ -86,7 +87,7 @@ def test_phonics_word_cake_and_sight_words() -> None:
                 "text": "c",
                 "grapheme_id": "c",
                 "kind": "consonant",
-                "audio_url": "/api/media/audio/phonemes/c.mp3?v=2",
+                "audio_url": "/api/media/audio/phonemes/c.mp3?v=3",
             },
             {
                 "text": "a",
@@ -94,13 +95,13 @@ def test_phonics_word_cake_and_sight_words() -> None:
                 "kind": "long_vowel_target",
                 "macron": "ā",
                 "link_group": 1,
-                "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=2",
+                "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=3",
             },
             {
                 "text": "k",
                 "grapheme_id": "k",
                 "kind": "consonant",
-                "audio_url": "/api/media/audio/phonemes/k.mp3?v=2",
+                "audio_url": "/api/media/audio/phonemes/k.mp3?v=3",
             },
             {
                 "text": "e",
@@ -191,7 +192,33 @@ def test_switch_it_chains_one_grapheme_and_magic_e_tiles() -> None:
                 assert e_tile["grapheme_id"] == "magic_e"
                 assert e_tile["audio_url"] is None
                 assert a_tile["grapheme_id"] == "a_e"
-                assert a_tile["audio_url"] == "/api/media/audio/phonemes/a_e.mp3?v=2"
+                assert a_tile["audio_url"] == "/api/media/audio/phonemes/a_e.mp3?v=3"
+            else:
+                assert all(t["grapheme_id"] != "magic_e" for t in step["tile_bank"])
+
+    # Verify 3-step lesson slices preserve 1-grapheme edits, target skill, and clean CVC banks
+    for node_id in RAW_SWITCH_IT_CHAINS:
+        sliced = build_switch_it_chain(node_id, scaffold_level=3, max_steps=3)
+        assert len(sliced) == 3
+        assert sliced[0]["changed_index"] is None
+        assert any(
+            infer_word_skill_id(s["target_word"]) == s["skill_id"]
+            for s in sliced
+        )
+        for idx, step in enumerate(sliced):
+            bank_texts = {t["text"] for t in step["tile_bank"]}
+            assert set(step["target_graphemes"]).issubset(bank_texts)
+            if not step["target_word"].endswith("e"):
+                assert all(t["grapheme_id"] != "magic_e" for t in step["tile_bank"])
+            if idx > 0:
+                prev = word_grapheme_tiles(sliced[idx - 1]["target_word"])
+                curr = step["target_graphemes"]
+                assert step["changed_index"] is not None
+                if len(prev) == len(curr):
+                    diffs = [i for i, (a, b) in enumerate(zip(prev, curr)) if a != b]
+                    assert diffs == [step["changed_index"]]
+                else:
+                    assert abs(len(prev) - len(curr)) == 1
 
 
 def test_word_doors_silly_sentences_and_books_integrity() -> None:

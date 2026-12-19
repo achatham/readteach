@@ -163,7 +163,7 @@ function buildClipFormData(record: OutboxClipRecord): FormData {
   formData.append("expected_text", record.expected_text);
   formData.append("duration_ms", String(record.duration_ms));
   formData.append("chunk_index", String(record.chunk_index));
-  formData.append("is_final", record.is_final ? "true" : "false");
+  formData.append("is_final", record.is_final ? "1" : "0");
   formData.append("segment_start_ms", String(record.segment_start_ms));
   formData.append("segment_end_ms", String(record.segment_end_ms));
   formData.append("mode", record.mode);
@@ -420,7 +420,8 @@ class BackgroundRecorder {
       const res = await uploadAudioClip(record.child_id, buildClipFormData(record));
       await deleteOutboxRecord(record.client_clip_key);
       return res.clip_id ?? null;
-    } catch {
+    } catch (err) {
+      console.warn("[recorder] audio clip upload failed, queued in outbox:", err);
       this.scheduleOutboxRetry();
       return null;
     }
@@ -450,12 +451,14 @@ class BackgroundRecorder {
         await deleteOutboxRecord(rec.client_clip_key);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "";
-        // Drop permanent 4xx errors except 401/403/408/429
+        console.warn("[recorder] outbox retry failed:", rec.client_clip_key, msg);
+        // Drop permanent 4xx errors except 401/403/408/422/429
         if (
           msg.startsWith("HTTP 4") &&
           !msg.startsWith("HTTP 401") &&
           !msg.startsWith("HTTP 403") &&
           !msg.startsWith("HTTP 408") &&
+          !msg.startsWith("HTTP 422") &&
           !msg.startsWith("HTTP 429")
         ) {
           await deleteOutboxRecord(rec.client_clip_key);

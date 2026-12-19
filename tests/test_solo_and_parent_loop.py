@@ -773,3 +773,109 @@ def test_judge_breaks_cvc_bd_deadlock_syncs_srs_and_compiles_playlists(
     assert ov["solo_stars"] == 0
     assert ov["judgments"][0]["ready_to_advance"] is False
     assert ov["judgments"][0]["mastery_rationale"] == "Reinforce short a and b/d/g before advancing."
+
+    # 6. Second judge call after clips are marked judged=1 sends audio_clips_metadata: [] and zero audio Parts
+    captured_calls.clear()
+    j2_res = client.post("/api/profiles/iris/lab/judge")
+    assert j2_res.status_code == 200
+    assert len(captured_calls) == 1
+    assert len(captured_calls[0]["contents"]) == 1
+    assert '"audio_clips_metadata": []' in captured_calls[0]["contents"][0]
+
+
+def test_audio_clip_boolean_is_final_and_remedial_retry_mastery_merge(isolated_env) -> None:
+    client: TestClient = isolated_env["client"]
+    db_path: Path = isolated_env["db_path"]
+    wav_bytes = _make_wav_bytes()
+
+    # 1. String "false" / "true" for is_final (sent by FormData in browser) must return 200 and persist 0/1
+    c_false = client.post(
+        "/api/profiles/iris/audio/clips",
+        data={
+            "session_id": "sess-bool-1",
+            "node_id": "u1_l1",
+            "context_type": "reading_session",
+            "expected_text": "[0:00] fish",
+            "duration_ms": "1500",
+            "chunk_index": "0",
+            "is_final": "false",
+            "client_clip_key": "sess-bool-1:0",
+        },
+        files={"file": ("c0.webm", wav_bytes, "audio/webm")},
+    )
+    assert c_false.status_code == 200
+    c_true = client.post(
+        "/api/profiles/iris/audio/clips",
+        data={
+            "session_id": "sess-bool-1",
+            "node_id": "u1_l1",
+            "context_type": "reading_session",
+            "expected_text": "[0:05] wish",
+            "duration_ms": "1500",
+            "chunk_index": "1",
+            "is_final": "true",
+            "client_clip_key": "sess-bool-1:1",
+        },
+        files={"file": ("c1.webm", wav_bytes, "audio/webm")},
+    )
+    assert c_true.status_code == 200
+
+    with db_session(db_path) as conn:
+        rows = {
+            r["id"]: int(r["is_final"])
+            for r in conn.execute(
+                "SELECT id, is_final FROM audio_clips WHERE session_id = 'sess-bool-1'"
+            ).fetchall()
+        }
+        assert rows[c_false.json()["clip_id"]] == 0
+        assert rows[c_true.json()["clip_id"]] == 1
+
+    # 2. Non-adjacent remedial item_1_retry merges with item_1 (6/8 first-try = 75% -> mastered=True)
+    st = client.post("/api/profiles/iris/lessons/u1_l1/start").json()
+    sid = st["session_id"]
+
+    def _post_trial(item_id: str, word: str, correct: bool, attempts: int = 1, assisted: bool = False):
+        r = client.post(
+            "/api/profiles/iris/trials",
+            json={
+                "session_id": sid,
+                "node_id": "u1_l1",
+                "skill_id": "sh",
+                "activity_type": "switch_it",
+                "target_word": word,
+                "prompt_text": word,
+                "scaffold_level": 3,
+                "response_json": {
+                    "item_id": item_id,
+                    "attempts": attempts,
+                    "assisted": assisted,
+                },
+                "correct": correct,
+                "rt_ms": 2200,
+                "first_tap_ms": 1500,
+                "distractor_chosen": None if correct else "w",
+            },
+        )
+        assert r.status_code == 200
+
+    # item_1 missed once, solved on attempt 2; item_2..item_7 first-try; item_8 missed once, solved on attempt 2;
+    # item_1_retry at the end must merge into item_1 -> 6/8 = 75% first-try!
+    _post_trial("item_1", "fish", False, attempts=1, assisted=False)
+    _post_trial("item_1", "fish", True, attempts=2, assisted=True)
+    for idx, w in enumerate(["wish", "dish", "ship", "shop", "shot", "shut"], start=2):
+        _post_trial(f"item_{idx}", w, True, attempts=1, assisted=False)
+    _post_trial("item_8", "dash", False, attempts=1, assisted=False)
+    _post_trial("item_8", "dash", True, attempts=2, assisted=True)
+    _post_trial("item_1_retry", "fish", True, attempts=1, assisted=False)
+
+    comp = client.post(
+        "/api/profiles/iris/lessons/u1_l1/complete",
+        json={
+            "session_id": sid,
+            "completion_mode": "auto",
+            "items_completed": 9,
+            "items_total": 9,
+        },
+    ).json()
+    assert comp["mastered"] is True
+    assert comp["advanced"] is True
