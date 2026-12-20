@@ -768,7 +768,7 @@ export const SoloGameRunner: React.FC<SoloGameRunnerProps> = ({
         </div>
       </header>
 
-      <div className="flex-1 overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-hidden">
         {finishing ? (
           <div className="flex h-full items-center justify-center text-2xl font-bold text-purple-700">
             Getting your surprise picture...
@@ -1009,6 +1009,7 @@ export const SoloGameRunner: React.FC<SoloGameRunnerProps> = ({
 
                     <PhonicsWord
                       wordData={choice.word_token}
+                      autoHintOnS1={true}
                       interactive={false}
                       disableWordTap={true}
                       size="xl"

@@ -5,7 +5,7 @@
 // - Safe .catch() handling + /api/health probe so cross-origin oauth2-proxy redirects always emit auth-bounce
 
 const BUILD_ID = "__READQUEST_BUILD_ID__";
-const MEDIA_CACHE = "readquest-media-v3";
+const MEDIA_CACHE = "readquest-media-v4";
 const SHELL_CACHE = `readquest-shell-${BUILD_ID}`;
 
 self.addEventListener("install", (event) => {

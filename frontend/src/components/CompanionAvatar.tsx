@@ -18,6 +18,13 @@ const SIZE_MAP: Record<NonNullable<CompanionAvatarProps["size"]>, string> = {
   xl: "h-44 w-44",
 };
 
+const WINGS_PAD_MAP: Record<NonNullable<CompanionAvatarProps["size"]>, string> = {
+  sm: "px-5",
+  md: "px-7",
+  lg: "px-9",
+  xl: "px-14",
+};
+
 function getDanceClass(danceStyle?: DanceStyle | string | null): string {
   if (!danceStyle) return "animate-companion-float";
   if (danceStyle === "muppet_wiggle") return "animate-dance-muppet-wiggle";
@@ -42,7 +49,11 @@ export const CompanionAvatar: React.FC<CompanionAvatarProps> = ({
   const avatarSrc = `/api/media/art/companions/${encodeURIComponent(avatarId || "pam")}.png`;
 
   return (
-    <div className={`relative inline-flex flex-col items-center ${className}`}>
+    <div
+      className={`relative inline-flex flex-col items-center ${
+        hasWings ? WINGS_PAD_MAP[size] : ""
+      } ${className}`}
+    >
       {speechText && (
         <div className="relative z-30 mb-6 max-w-[260px] rounded-2xl border-2 border-amber-200 bg-white/95 px-4 py-2 text-center text-sm font-bold text-[#2a2138] shadow-md">
           {speechText}
@@ -74,7 +85,8 @@ export const CompanionAvatar: React.FC<CompanionAvatarProps> = ({
             src="/api/media/art/props/prop_wings.png"
             alt=""
             draggable={false}
-            className="pointer-events-none absolute top-[18%] left-1/2 z-0 w-[124%] max-w-none -translate-x-1/2 object-contain drop-shadow-md"
+            data-testid="companion-prop-wings"
+            className="pointer-events-none absolute top-[48%] left-1/2 z-0 w-[195%] max-w-none -translate-x-1/2 -translate-y-1/2 object-contain drop-shadow-[0_4px_10px_rgba(168,85,247,0.3)]"
           />
         )}
 

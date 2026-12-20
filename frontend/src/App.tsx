@@ -142,7 +142,7 @@ export const App: React.FC = () => {
   if (loading || !mapData) {
     return (
       <>
-        <div className="safe-area-shell flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#ffe6f2] via-[#fff5d6] to-[#d9f7ff] p-6 text-center">
+        <div className="safe-area-shell flex h-full w-full flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-[#ffe6f2] via-[#fff5d6] to-[#d9f7ff] p-6 text-center">
           <div className="mb-4 h-20 w-20 animate-bounce rounded-full border-4 border-white bg-gradient-to-br from-pink-400 to-amber-400 shadow-xl" />
           <p className="text-2xl font-bold text-[#2a2138]">Loading ReadQuest...</p>
         </div>

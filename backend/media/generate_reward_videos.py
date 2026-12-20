@@ -66,6 +66,77 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "clearly saying: 'Great reading, Reader! You did it!'"
         ),
     },
+    {
+        "video_id": "reward_unicorn_rainbow",
+        "title": "Magical Reading, Reader!",
+        "subtitle": "Rainbow Unicorn Cloud Slide",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Joyful Pixar-style 3D animated storybook sky: an adorable fluffy pastel-pink baby unicorn "
+            "with a shimmering gold horn and rainbow mane sliding giggling down a glowing translucent "
+            "rainbow slide onto a soft cotton-candy cloud while tiny sparkling butterflies and golden star "
+            "sparkles burst around her in warm sunlit golden-hour light. "
+            "Audio: bright cheerful celesta and harp cascade, happy giggles, sparkling chimes, and joyful "
+            "cartoon voices clearly cheering: 'Magical reading, Reader! Woohoo!'"
+        ),
+    },
+    {
+        "video_id": "reward_puppy_parade",
+        "title": "Hooray for Reader!",
+        "subtitle": "Puppy & Kitten Balloon Parade",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Warm tactile stop-motion felt craft meadow: a bouncy golden-brown fuzzy felt puppy wearing "
+            "a tiny starry party hat, a fluffy cream felt kitten holding a bunch of floating pastel rainbow "
+            "balloons, and a cheerful mint-green felt frog dancing and hopping happily in a circle as shiny "
+            "gold star confetti rains gently down in bright sunny storybook lighting. "
+            "Audio: playful upbeat kazoo and marimba parade tune, happy barks and giggles, and cheerful "
+            "puppet voices clearly cheering: 'Hooray for Reader! You are a reading star!'"
+        ),
+    },
+    {
+        "video_id": "reward_mermaid_bubbles",
+        "title": "Splash-tastic, Reader!",
+        "subtitle": "Mermaid Lagoon Bubble Dance",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Warm colorful Pixar-style 3D animated shallow turquoise coral lagoon illuminated by dancing "
+            "sunbeams: a cute smiling little storybook mermaid with sparkly lavender tail fins, a cheerful "
+            "baby sea turtle, and a giggly pink baby octopus spinning happily together as hundreds of "
+            "shimmering iridescent rainbow bubbles and glowing starfish sparkles rise toward the sunlit "
+            "water surface. "
+            "Audio: playful bubbly steel-drum and marimba melody, cheerful splashy giggles, and bright "
+            "friendly voices clearly cheering: 'Awesome reading, Reader! Splash-tastic job!'"
+        ),
+    },
+    {
+        "video_id": "reward_bunny_bakery",
+        "title": "Sweet Job, Reader!",
+        "subtitle": "Bunny Cupcake Confetti Party",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Warm cozy tactile felt-puppet storybook kitchen bathed in golden morning sunlight: two adorable "
+            "fuzzy felt bunnies in pastel polka-dot aprons and a tiny plump felt bear happily tossing colorful "
+            "rainbow sprinkles and shimmering star confetti over a giant frosted rainbow berry cake as "
+            "twinkling fairy lights glow behind them. "
+            "Audio: bouncy whimsical xylophone and acoustic guitar jingle, joyful laughter, and cheerful "
+            "puppet voices clearly cheering: 'Sweet reading, Reader! You are amazing!'"
+        ),
+    },
+    {
+        "video_id": "reward_dragon_fireworks",
+        "title": "You Shine, Reader!",
+        "subtitle": "Friendly Dragon Star Fireworks",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Enchanting Pixar-style 3D animated twilight hilltop overlooking a fairy-tale castle: a cute "
+            "chubby pastel-teal baby dragon with tiny glittery wings and rosy cheeks hopping excitedly and "
+            "puffing gentle puffs of harmless golden star-shaped sparkles and pastel rainbow flower-fireworks "
+            "up into a starry lavender-blue sky, smiling warmly toward the camera. "
+            "Audio: triumphant playful orchestral chimes and twinkling glockenspiel fanfare, happy giggles, "
+            "and warm cheerful voices clearly cheering: 'You shine so bright, Reader! Great reading!'"
+        ),
+    },
 ]
 
 
@@ -98,24 +169,40 @@ def generate_one_reward_video(
         return {"video_id": vid_id, "status": "skipped", "mp4": str(mp4_path), "jpg": str(jpg_path)}
 
     t0 = time.monotonic()
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=600_000))
-    print(f"[start] Generating {vid_id} with {OMNI_VIDEO_MODEL}...")
-    interaction = client.interactions.create(
-        model=OMNI_VIDEO_MODEL,
-        input=[{"type": "text", "text": spec["prompt"]}],
-        response_format={
-            "type": "video",
-            "delivery": "uri",
-            "aspect_ratio": "16:9",
-            "resolution": "720p",
-            "duration": "6s",
-        },
-    )
-    output_video = getattr(interaction, "output_video", None)
-    if not output_video or not getattr(output_video, "uri", None):
-        raise RuntimeError(f"No output_video returned for {vid_id}: {interaction}")
+    last_exc: Exception | None = None
+    interaction: Any = None
+    video_bytes = b""
+    for attempt in range(1, 4):
+        try:
+            client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=600_000))
+            print(f"[start] Generating {vid_id} with {OMNI_VIDEO_MODEL} (attempt {attempt}/3)...")
+            interaction = client.interactions.create(
+                model=OMNI_VIDEO_MODEL,
+                input=[{"type": "text", "text": spec["prompt"]}],
+                response_format={
+                    "type": "video",
+                    "delivery": "uri",
+                    "aspect_ratio": "16:9",
+                    "resolution": "720p",
+                    "duration": "6s",
+                },
+            )
+            output_video = getattr(interaction, "output_video", None)
+            if not output_video or not getattr(output_video, "uri", None):
+                raise RuntimeError(f"No output_video returned for {vid_id}: {interaction}")
+            video_bytes = client.files.download(file=output_video.uri)
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if attempt >= 3:
+                raise
+            wait_s = 5 * attempt
+            print(f"[retry] {vid_id} attempt {attempt} failed ({exc}); sleeping {wait_s}s...")
+            time.sleep(wait_s)
+    if interaction is None or not video_bytes:
+        assert last_exc is not None
+        raise last_exc
 
-    video_bytes = client.files.download(file=output_video.uri)
     with tempfile.TemporaryDirectory() as tmpdir:
         raw_path = Path(tmpdir) / f"{vid_id}_raw.mp4"
         raw_path.write_bytes(video_bytes)
@@ -156,7 +243,7 @@ def generate_one_reward_video(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate 3 celebratory Gemini Omni 1.2 Flash reward videos.")
+    parser = argparse.ArgumentParser(description="Generate celebratory Gemini Omni 1.2 Flash reward videos.")
     parser.add_argument("--force", action="store_true", help="Regenerate even if files exist")
     parser.add_argument("--only", help="Generate only the specified video_id")
     args = parser.parse_args()
@@ -167,7 +254,7 @@ def main() -> None:
         raise SystemExit(f"Unknown video_id: {args.only}")
 
     results: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=len(specs)) as pool:
+    with ThreadPoolExecutor(max_workers=min(3, len(specs))) as pool:
         futures = {
             pool.submit(generate_one_reward_video, spec, api_key=api_key, force=args.force): spec["video_id"]
             for spec in specs

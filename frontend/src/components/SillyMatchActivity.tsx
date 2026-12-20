@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, SkipForward, Sparkles, Users, Volume2, Wand2 } from "lucide-react";
+import { ArrowRight, Eye, SkipForward, Sparkles, Users, Volume2, Wand2 } from "lucide-react";
 import { recordTrial } from "../api";
 import { player } from "../audio/player";
 import { recorder } from "../audio/recorder";
@@ -51,6 +51,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
   const [matchedSceneId, setMatchedSceneId] = useState<string | null>(null);
   const [wobbleSceneId, setWobbleSceneId] = useState<string | null>(null);
   const [wrongScenes, setWrongScenes] = useState<Set<string>>(new Set());
+  const [picturesRevealed, setPicturesRevealed] = useState(false);
   const [hintRevealed, setHintRevealed] = useState(false);
   const [takeTurns, setTakeTurns] = useState(false);
   const [speechBubble, setSpeechBubble] = useState<string | null>(null);
@@ -81,9 +82,18 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     setMatchedSceneId(null);
     setWobbleSceneId(null);
     setWrongScenes(new Set());
+    setPicturesRevealed(false);
     setHintRevealed(false);
     setSpeechBubble(null);
     setTrackedPos(null);
+
+    // Silently preload images in memory so reveal is instant without showing <img> tags early
+    for (const choice of item.choices) {
+      if (choice.image_url) {
+        const preload = new window.Image();
+        preload.src = choice.image_url;
+      }
+    }
 
     mountedAtRef.current = performance.now();
     attemptsRef.current = 0;
@@ -133,8 +143,28 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     }
   }, [onComplete]);
 
+  const revealPictures = useCallback(
+    (trigger: "slider" | "parent_button") => {
+      setPicturesRevealed((prev) => {
+        if (prev) return prev;
+        soundFx.playStarShine();
+        telemetry.track(childId, {
+          session_id: sessionId,
+          mode: "together",
+          node_id: nodeId,
+          screen: "silly_match",
+          event_type: "silly_match_pictures_revealed",
+          target_id: item.sentence_id,
+          payload: { trigger },
+        });
+        return true;
+      });
+    },
+    [childId, item.sentence_id, nodeId, sessionId]
+  );
+
   const handlePickScene = (choice: SillyChoice) => {
-    if (submittingRef.current || matchedSceneId) return;
+    if (!picturesRevealed || submittingRef.current || matchedSceneId) return;
     submittingRef.current = true;
 
     const nowMs = Math.round(performance.now() - mountedAtRef.current);
@@ -392,6 +422,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
                   event_type: "sound_slider_complete",
                   target_id: item.sentence_id,
                 });
+                revealPictures("slider");
               }}
               className="w-full"
             />
@@ -428,6 +459,20 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
 
           {/* Quiet Grown-Up Controls */}
           <div className="flex items-center gap-1.5">
+            {!picturesRevealed && !matchedSceneId && (
+              <button
+                type="button"
+                data-testid="reveal-pictures-btn"
+                aria-label="Show pictures"
+                title="Parent: Reveal picture choices after reading aloud"
+                onClick={() => revealPictures("parent_button")}
+                className="tactile-btn flex h-9 items-center gap-1 rounded-xl border border-amber-300 bg-amber-50/90 px-2.5 text-[11px] font-bold text-amber-800 shadow-sm hover:bg-amber-100"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>Show Pictures</span>
+              </button>
+            )}
+
             <button
               type="button"
               aria-pressed={takeTurns}
@@ -472,46 +517,66 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
       </div>
 
       <div className="grid min-h-0 w-full max-w-5xl flex-1 grid-cols-1 items-center gap-4 sm:grid-cols-3 sm:gap-6">
-        {item.choices.map((choice) => {
-          const isMatched = matchedSceneId === choice.scene_id;
-          const isWobbling = wobbleSceneId === choice.scene_id;
-          const wasWrong = wrongScenes.has(choice.scene_id);
-
-          return (
-            <button
-              key={choice.scene_id}
-              type="button"
-              data-scene-id={choice.scene_id}
-              disabled={Boolean(matchedSceneId)}
-              onClick={() => handlePickScene(choice)}
-              className={`tactile-btn kid-target group relative flex flex-col overflow-hidden rounded-[1.75rem] border-[6px] bg-white p-2 shadow-xl transition-all ${
-                isWobbling ? "animate-wobble" : ""
-              } ${
-                isMatched
-                  ? "scale-105 border-emerald-400 ring-8 ring-emerald-200"
-                  : wasWrong
-                    ? "border-slate-200 opacity-55"
-                    : "border-white"
-              }`}
-            >
-              <div className="aspect-[4/3] w-full overflow-hidden rounded-2xl bg-amber-50">
-                <img
-                  src={choice.image_url}
-                  alt={isMatched ? choice.caption : "Story scene choice"}
-                  draggable={false}
-                  className="h-full w-full object-cover"
-                />
-              </div>
-
-              {isMatched && (
-                <div className="mt-2 flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-1.5 text-sm font-bold text-white">
-                  <Sparkles className="h-4 w-4" />
-                  <span>{choice.caption}</span>
+        {!picturesRevealed
+          ? item.choices.map((choice, idx) => (
+              <div
+                key={`curtain-${choice.scene_id}`}
+                data-testid="silly-picture-curtain"
+                aria-hidden={idx !== 1}
+                className="relative flex flex-col overflow-hidden rounded-[1.75rem] border-[6px] border-white bg-gradient-to-br from-[#fef3c7] via-[#fce7f3] to-[#e0f2fe] p-2 shadow-xl"
+              >
+                <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-amber-300/80 bg-white/45 px-4 text-center">
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/85 text-amber-500 shadow-sm">
+                    <Sparkles className="h-6 w-6" />
+                  </span>
+                  {idx === 1 && (
+                    <span className="text-base font-bold text-[#5b4675]">
+                      Read the sentence first!
+                    </span>
+                  )}
                 </div>
-              )}
-            </button>
-          );
-        })}
+              </div>
+            ))
+          : item.choices.map((choice) => {
+              const isMatched = matchedSceneId === choice.scene_id;
+              const isWobbling = wobbleSceneId === choice.scene_id;
+              const wasWrong = wrongScenes.has(choice.scene_id);
+
+              return (
+                <button
+                  key={choice.scene_id}
+                  type="button"
+                  data-scene-id={choice.scene_id}
+                  disabled={Boolean(matchedSceneId)}
+                  onClick={() => handlePickScene(choice)}
+                  className={`tactile-btn kid-target group relative flex flex-col overflow-hidden rounded-[1.75rem] border-[6px] bg-white p-2 shadow-xl transition-all ${
+                    isWobbling ? "animate-wobble" : ""
+                  } ${
+                    isMatched
+                      ? "scale-105 border-emerald-400 ring-8 ring-emerald-200"
+                      : wasWrong
+                        ? "border-slate-200 opacity-55"
+                        : "border-white"
+                  }`}
+                >
+                  <div className="aspect-[4/3] w-full overflow-hidden rounded-2xl bg-amber-50">
+                    <img
+                      src={choice.image_url}
+                      alt={isMatched ? choice.caption : "Story scene choice"}
+                      draggable={false}
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+
+                  {isMatched && (
+                    <div className="mt-2 flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-1.5 text-sm font-bold text-white">
+                      <Sparkles className="h-4 w-4" />
+                      <span>{choice.caption}</span>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
       </div>
 
       <div className="flex h-14 shrink-0 items-center justify-center">

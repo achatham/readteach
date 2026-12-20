@@ -636,7 +636,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       </header>
 
       {/* Main Winding Stepping-Stone Trail */}
-      <main className="relative z-10 flex-1 overflow-x-auto md:overflow-hidden">
+      <main className="relative z-10 min-h-0 flex-1 overflow-x-auto overflow-y-hidden scroll-contain md:overflow-hidden">
         {/* "Together" Duo Pill near the Trail (Trail + Word Cards) */}
         <div
           className={`absolute left-3 top-2 z-30 flex items-center gap-2 rounded-full border-2 border-white/90 bg-white/92 py-1.5 pl-3.5 pr-2 shadow-lg backdrop-blur-sm transition-opacity sm:left-5 ${

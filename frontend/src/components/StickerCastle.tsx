@@ -135,7 +135,7 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
     : null;
 
   return (
-    <div className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-3 bg-gradient-to-b from-[#e0e7ff] via-[#fce7f3] to-[#fef3c7] p-3 sm:p-5">
+    <div className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-3 overflow-hidden bg-gradient-to-b from-[#e0e7ff] via-[#fce7f3] to-[#fef3c7] p-3 sm:p-5">
       {/* Header */}
       <div className="flex items-center justify-between gap-3">
         <button
@@ -160,7 +160,7 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
       </div>
 
       {/* Interactive Castle Stage */}
-      <div className="flex flex-1 items-center justify-center overflow-hidden">
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
         <div
           ref={stageRef}
           onPointerDown={handleStageTap}

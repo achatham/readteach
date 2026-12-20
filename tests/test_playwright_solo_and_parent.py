@@ -194,7 +194,10 @@ def test_solo_lock_solo_games_and_effort_celebration_non_advancement(
                     page.locator(f'button[data-vowel-option="{target_v}"]').tap()
                 else:
                     target_w = item["target_word"]
-                    page.locator(f'button[data-solo-choice="{target_w}"]').tap()
+                    target_btn = page.locator(f'button[data-solo-choice="{target_w}"]')
+                    expected_scaffold = str(item["choices"][0]["word_token"]["scaffold_level"])
+                    assert target_btn.locator("[data-word]").get_attribute("data-scaffold") == expected_scaffold
+                    target_btn.tap()
 
                 next_btn = page.get_by_role("button", name="Next")
                 next_btn.wait_for(state="visible", timeout=4000)

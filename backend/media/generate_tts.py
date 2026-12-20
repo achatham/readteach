@@ -38,7 +38,7 @@ WORD_SPOKEN_OVERRIDES: dict[str, str] = {
     "gus": "Gus",
     "mim": "Mim",
     "i": "I",
-    "a": "a.",
+    "a": "A",
     "bam": "Bam!",
     "yum": "Yum!",
     "crunch": "Crunch!",
@@ -313,6 +313,7 @@ def build_tts_specs() -> list[TTSSpec]:
                 group="words",
                 rel_path=f"words/{w}.mp3",
                 spoken_text=spoken,
+                phoneme_spec=PHONEME_SPECS["a_e"] if w == "a" else None,
             )
         )
 
