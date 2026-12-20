@@ -119,7 +119,12 @@ def test_phonics_word_cake_and_sight_words() -> None:
         assert sw_tok["is_sight_word"] is True
         assert len(sw_tok["segments"]) == 1
         assert sw_tok["segments"][0]["kind"] == "sight"
-        assert sw_tok["segments"][0]["audio_url"] == f"/api/media/audio/words/{sw.lower()}.mp3"
+        expected_audio = (
+            "/api/media/audio/words/a.mp3?v=2"
+            if sw.lower() == "a"
+            else f"/api/media/audio/words/{sw.lower()}.mp3"
+        )
+        assert sw_tok["segments"][0]["audio_url"] == expected_audio
 
 
 def test_segmenter_handles_inflections_and_punctuation() -> None:

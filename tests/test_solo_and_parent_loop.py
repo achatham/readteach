@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import struct
 import wave
 from pathlib import Path
@@ -958,3 +959,65 @@ def test_lesson_replay_varies_switch_it_doors_and_silly_match(isolated_env) -> N
     r3_silly = {it["sentence_id"] for it in run3["items"] if it["activity_type"] == "silly_match"}
     assert r3_switch != r2_switch
     assert r3_silly.isdisjoint(r2_silly)
+
+
+def test_vowel_pop_matches_lesson_scaffold_and_sight_a_cache_bust(isolated_env) -> None:
+    client: TestClient = isolated_env["client"]
+    db_path: Path = isolated_env["db_path"]
+
+    # Ensure sandbox has cvc_bd=3 and a_e=3 (matching Iris's live lesson scaffold levels)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE skill_state SET scaffold_level = 3 WHERE child_id = 'sandbox' AND skill_id IN ('cvc_bd', 'a_e', 'sh')"
+        )
+        conn.commit()
+
+    # 1. Start vowel_pop -> word_choice items inherit S3 (not hardcoded S2)
+    vp = client.post("/api/profiles/sandbox/solo/sessions/start", json={"game_type": "vowel_pop"})
+    assert vp.status_code == 200
+    vp_items = vp.json()["items"]
+    wc_items = [it for it in vp_items if it["kind"] == "word_choice"]
+    assert wc_items
+    for it in wc_items:
+        for ch in it["choices"]:
+            assert ch["word_token"]["scaffold_level"] == 3
+            if ch["word"] == "cape":
+                assert any(
+                    seg["kind"] == "long_vowel_target" and seg.get("macron") == "ā"
+                    for seg in ch["word_token"]["segments"]
+                )
+
+    # 2. Simulate stale cached S2 playlist in SQLite -> start_solo_session auto-refreshes to S3
+    stale_items = json.loads(json.dumps(vp_items))
+    for it in stale_items:
+        if it["kind"] == "word_choice":
+            for ch in it["choices"]:
+                ch["word_token"]["scaffold_level"] = 2
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE solo_playlists SET items_json = ? WHERE child_id = 'sandbox' AND game_type = 'vowel_pop' AND status = 'ready'",
+            (json.dumps(stale_items),),
+        )
+        conn.commit()
+
+    vp_refreshed = client.post("/api/profiles/sandbox/solo/sessions/start", json={"game_type": "vowel_pop"})
+    assert vp_refreshed.status_code == 200
+    for it in vp_refreshed.json()["items"]:
+        if it["kind"] == "word_choice":
+            assert all(ch["word_token"]["scaffold_level"] == 3 for ch in it["choices"])
+
+    # 3. Treasure Words (sight_pop) cache-busts 'a.mp3?v=2' whenever 'a' appears as target or choice
+    sp = client.post("/api/profiles/sandbox/solo/sessions/start", json={"game_type": "sight_pop"})
+    assert sp.status_code == 200
+    saw_a = False
+    for it in sp.json()["items"]:
+        if it.get("target_word") == "a":
+            saw_a = True
+            assert it["target_audio_url"] == "/api/media/audio/words/a.mp3?v=2"
+        for ch in it.get("choices", []):
+            if ch["word"] == "a":
+                saw_a = True
+                assert ch["audio_url"] == "/api/media/audio/words/a.mp3?v=2"
+                assert ch["word_token"]["audio_url"] == "/api/media/audio/words/a.mp3?v=2"
+                assert ch["word_token"]["segments"][0]["audio_url"] == "/api/media/audio/words/a.mp3?v=2"
+    assert saw_a, "Expected sight_pop warmup/anchor to include word 'a'"

@@ -277,7 +277,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
         </div>
       </header>
 
-      <div className="flex-1 overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-hidden">
         {finishing ? (
           <div className="flex h-full items-center justify-center text-2xl font-bold text-purple-700">
             Getting your surprise ready...

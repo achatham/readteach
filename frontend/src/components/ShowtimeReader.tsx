@@ -424,7 +424,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       : spotlightLineIdx;
 
   return (
-    <div className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-2 bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-3 lg:gap-3 lg:p-5">
+    <div className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-2 overflow-hidden bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-3 lg:gap-3 lg:p-5">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"

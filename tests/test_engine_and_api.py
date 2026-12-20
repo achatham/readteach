@@ -786,7 +786,7 @@ def test_pwa_update_manifest_and_cache_headers(api_env, monkeypatch: pytest.Monk
         assert "__READQUEST_BUILD_ID__" not in sw_text
         assert build_id in sw_text
         assert "SKIP_WAITING" in sw_text
-        assert 'MEDIA_CACHE = "readquest-media-v3"' in sw_text
+        assert 'MEDIA_CACHE = "readquest-media-v4"' in sw_text
 
 
 def test_audio_upload_does_not_queue_transcription(api_env) -> None:

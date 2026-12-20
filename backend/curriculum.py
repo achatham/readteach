@@ -145,6 +145,41 @@ REWARD_VIDEOS: list[dict[str, str]] = [
         "video_url": "/api/media/videos/rewards/reward_fairy_garden.mp4",
         "poster_url": "/api/media/videos/rewards/reward_fairy_garden.jpg",
     },
+    {
+        "video_id": "reward_unicorn_rainbow",
+        "title": "Magical Reading, Iris!",
+        "subtitle": "Rainbow Unicorn Cloud Slide",
+        "video_url": "/api/media/videos/rewards/reward_unicorn_rainbow.mp4",
+        "poster_url": "/api/media/videos/rewards/reward_unicorn_rainbow.jpg",
+    },
+    {
+        "video_id": "reward_puppy_parade",
+        "title": "Hooray for Iris!",
+        "subtitle": "Puppy & Kitten Balloon Parade",
+        "video_url": "/api/media/videos/rewards/reward_puppy_parade.mp4",
+        "poster_url": "/api/media/videos/rewards/reward_puppy_parade.jpg",
+    },
+    {
+        "video_id": "reward_mermaid_bubbles",
+        "title": "Splash-tastic, Iris!",
+        "subtitle": "Mermaid Lagoon Bubble Dance",
+        "video_url": "/api/media/videos/rewards/reward_mermaid_bubbles.mp4",
+        "poster_url": "/api/media/videos/rewards/reward_mermaid_bubbles.jpg",
+    },
+    {
+        "video_id": "reward_bunny_bakery",
+        "title": "Sweet Job, Iris!",
+        "subtitle": "Bunny Cupcake Confetti Party",
+        "video_url": "/api/media/videos/rewards/reward_bunny_bakery.mp4",
+        "poster_url": "/api/media/videos/rewards/reward_bunny_bakery.jpg",
+    },
+    {
+        "video_id": "reward_dragon_fireworks",
+        "title": "You Shine, Iris!",
+        "subtitle": "Friendly Dragon Star Fireworks",
+        "video_url": "/api/media/videos/rewards/reward_dragon_fireworks.mp4",
+        "poster_url": "/api/media/videos/rewards/reward_dragon_fireworks.jpg",
+    },
 ]
 REWARD_VIDEO_BY_ID: dict[str, dict[str, str]] = {v["video_id"]: v for v in REWARD_VIDEOS}
 
@@ -166,6 +201,13 @@ NODE_BY_ID: dict[str, dict[str, Any]] = {n["node_id"]: n for n in NODES}
 
 _MAGIC_E_RE = re.compile(r"^([a-z]*)a([bcdfghjklmnpqrstvwxz])e(s?)$")
 _TOKEN_STRIP_RE = re.compile(r"^([^A-Za-z]*?)([A-Za-z]+)([^A-Za-z]*?)$")
+
+
+def _word_audio_url(word: str) -> str:
+    lower = word.lower()
+    if lower == "a":
+        return "/api/media/audio/words/a.mp3?v=2"
+    return f"/api/media/audio/words/{lower}.mp3"
 
 
 def strip_word_punctuation(raw_word: str) -> tuple[str, str, str]:
@@ -229,7 +271,7 @@ def segment_word(word: str) -> tuple[list[dict[str, Any]], bool]:
                 "text": clean,
                 "grapheme_id": lower,
                 "kind": "sight",
-                "audio_url": f"/api/media/audio/words/{lower}.mp3",
+                "audio_url": _word_audio_url(lower),
             }
         ], True
 
@@ -305,7 +347,7 @@ def build_phonics_word(word: str, scaffold_level: int = 3) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "word": clean,
         "scaffold_level": max(0, min(3, int(scaffold_level))),
-        "audio_url": f"/api/media/audio/words/{lower}.mp3",
+        "audio_url": _word_audio_url(lower),
         "segments": segments,
     }
     if is_sight:
@@ -600,7 +642,7 @@ def build_switch_it_chain(
                 if idx == 0
                 else "/api/media/audio/prompts/change_one.mp3"
             ),
-            "target_audio_url": f"/api/media/audio/words/{word.lower()}.mp3",
+            "target_audio_url": _word_audio_url(word),
             "target_graphemes": tiles,
             "tile_bank": [bank_by_text[t] for t in bank_order],
             "changed_index": changed_index,
@@ -717,7 +759,7 @@ def build_word_door_item(spec: WordDoorSpec, scaffold_level: int = 3) -> dict[st
         "target_word": spec.target,
         "scaffold_level": scaffold_level,
         "prompt_audio_url": "/api/media/audio/prompts/tap_word.mp3",
-        "target_audio_url": f"/api/media/audio/words/{spec.target.lower()}.mp3",
+        "target_audio_url": _word_audio_url(spec.target),
         "choices": choices,
     }
 

@@ -40,17 +40,20 @@ def reward_api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_reward_videos_sequential_unlock_once_and_idempotency(reward_api_client: TestClient) -> None:
-    # 0. Initial state: 0/3 unlocked, locked entries hide media URLs
+    total_videos = len(REWARD_VIDEOS)
+    assert total_videos == 8
+
+    # 0. Initial state: 0/total unlocked, locked entries hide media URLs
     map_resp = reward_api_client.get("/api/profiles/iris/map")
     assert map_resp.status_code == 200
     map_rv = map_resp.json()["reward_videos"]
-    assert len(map_rv) == 3
+    assert len(map_rv) == total_videos
     assert all(not item["unlocked"] and item["video_url"] is None and item["poster_url"] is None for item in map_rv)
 
     rv_resp = reward_api_client.get("/api/profiles/iris/reward-videos")
     assert rv_resp.status_code == 200
     assert rv_resp.json()["unlocked_count"] == 0
-    assert rv_resp.json()["total_count"] == 3
+    assert rv_resp.json()["total_count"] == total_videos
 
     # 1. First lesson completion (mastered) unlocks #1
     s1 = reward_api_client.post("/api/profiles/iris/lessons/u1_l1/start", json={"resume": False}).json()
@@ -63,7 +66,7 @@ def test_reward_videos_sequential_unlock_once_and_idempotency(reward_api_client:
     assert d1["reward_video"] is not None
     assert d1["reward_video"]["video_id"] == REWARD_VIDEOS[0]["video_id"]
     assert d1["reward_video"]["unlocked"] is True
-    assert d1["reward_video"]["remaining_count"] == 2
+    assert d1["reward_video"]["remaining_count"] == total_videos - 1
 
     # Idempotent retry with same session_id returns #1 without consuming #2
     c1_retry = reward_api_client.post(
@@ -84,29 +87,35 @@ def test_reward_videos_sequential_unlock_once_and_idempotency(reward_api_client:
     d2 = c2.json()
     assert d2["reward_video"] is not None
     assert d2["reward_video"]["video_id"] == REWARD_VIDEOS[1]["video_id"]
-    assert d2["reward_video"]["remaining_count"] == 1
+    assert d2["reward_video"]["remaining_count"] == total_videos - 2
 
-    # 3. Third lesson completion (mastered) unlocks #3
-    c3 = reward_api_client.post(
-        "/api/profiles/iris/lessons/u1_l2/complete",
-        json={"session_id": "sess_third_unlock", "completion_mode": "mastered", "items_completed": 4, "items_total": 4},
-    )
-    assert c3.status_code == 200
-    d3 = c3.json()
-    assert d3["reward_video"] is not None
-    assert d3["reward_video"]["video_id"] == REWARD_VIDEOS[2]["video_id"]
-    assert d3["reward_video"]["remaining_count"] == 0
+    # 3..N. Remaining lesson completions unlock #3..#total sequentially
+    for idx in range(2, total_videos):
+        resp = reward_api_client.post(
+            "/api/profiles/iris/lessons/u1_l2/complete",
+            json={
+                "session_id": f"sess_unlock_{idx + 1}",
+                "completion_mode": "mastered",
+                "items_completed": 4,
+                "items_total": 4,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["reward_video"] is not None
+        assert data["reward_video"]["video_id"] == REWARD_VIDEOS[idx]["video_id"]
+        assert data["reward_video"]["remaining_count"] == total_videos - idx - 1
 
-    # 4. Fourth lesson completion returns None (zero repeats!)
-    c4 = reward_api_client.post(
+    # (N+1)th completion returns None (zero repeats!)
+    c_extra = reward_api_client.post(
         "/api/profiles/iris/lessons/u1_l3/complete",
-        json={"session_id": "sess_fourth_none", "completion_mode": "mastered", "items_completed": 4, "items_total": 4},
+        json={"session_id": "sess_extra_none", "completion_mode": "mastered", "items_completed": 4, "items_total": 4},
     )
-    assert c4.status_code == 200
-    assert c4.json()["reward_video"] is None
+    assert c_extra.status_code == 200
+    assert c_extra.json()["reward_video"] is None
 
     final_rv = reward_api_client.get("/api/profiles/iris/reward-videos").json()
-    assert final_rv["unlocked_count"] == 3
+    assert final_rv["unlocked_count"] == total_videos
     assert all(item["unlocked"] and item["video_url"] for item in final_rv["reward_videos"])
 
 
@@ -181,13 +190,14 @@ def test_reward_videos_e2e_unlock_and_gallery(reward_e2e_server: dict[str, str])
             page.goto(base_url, wait_until="networkidle")
             page.locator('button[aria-label="Sound Theater"]').wait_for(state="visible", timeout=8000)
 
-            # Initially 0/3 unlocked in Theater
+            total_videos = len(REWARD_VIDEOS)
+            # Initially 0/total unlocked in Theater
             page.locator('button[aria-label="Sound Theater"]').tap()
             gallery = page.locator('[data-testid="reward-video-gallery"]')
             gallery.wait_for(state="visible", timeout=5000)
-            assert gallery.get_by_text("0 / 3 Unlocked").is_visible()
+            assert gallery.get_by_text(f"0 / {total_videos} Unlocked").is_visible()
             assert page.locator('[data-testid="reward-video-unlocked"]').count() == 0
-            assert page.locator('[data-testid="reward-video-locked"]').count() == 3
+            assert page.locator('[data-testid="reward-video-locked"]').count() == total_videos
             page.locator('[role="dialog"][aria-label="Sound Theater"]').get_by_role("button", name="Close").tap()
 
             # Start u1_l1, skip intro video, then tap Finish & Celebrate (effort_reward)
@@ -216,12 +226,12 @@ def test_reward_videos_e2e_unlock_and_gallery(reward_e2e_server: dict[str, str])
             badge.wait_for(state="visible", timeout=5000)
             assert badge.inner_text().strip() == "1"
 
-            # Open Theater -> badge clears on open/re-check, shows 1 unlocked + 2 locked
+            # Open Theater -> badge clears on open/re-check, shows 1 unlocked + (total - 1) locked
             page.locator('button[aria-label="Sound Theater"]').tap()
             gallery.wait_for(state="visible", timeout=5000)
-            assert gallery.get_by_text("1 / 3 Unlocked").is_visible()
+            assert gallery.get_by_text(f"1 / {total_videos} Unlocked").is_visible()
             assert page.locator('[data-testid="reward-video-unlocked"]').count() == 1
-            assert page.locator('[data-testid="reward-video-locked"]').count() == 2
+            assert page.locator('[data-testid="reward-video-locked"]').count() == total_videos - 1
 
             # Play unlocked celebration movie in SoundVideoModal
             page.locator('[data-testid="reward-video-unlocked"]').first.tap()

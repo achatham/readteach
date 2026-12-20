@@ -92,11 +92,13 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
   }
 
   if (SIGHT_WORDS.has(lower)) {
+    const wordAudioUrl =
+      lower === "a" ? "/api/media/audio/words/a.mp3?v=2" : `/api/media/audio/words/${lower}.mp3`;
     segments.push({
       text: core,
       grapheme_id: lower,
       kind: "sight",
-      audio_url: `/api/media/audio/words/${lower}.mp3`,
+      audio_url: wordAudioUrl,
     });
     if (trailPunct) {
       segments.push({
@@ -109,7 +111,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
     return {
       word,
       scaffold_level: scaffoldLevel,
-      audio_url: `/api/media/audio/words/${lower}.mp3`,
+      audio_url: wordAudioUrl,
       is_sight_word: true,
       segments,
     };
@@ -206,7 +208,8 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
   return {
     word,
     scaffold_level: scaffoldLevel,
-    audio_url: `/api/media/audio/words/${lower}.mp3`,
+    audio_url:
+      lower === "a" ? "/api/media/audio/words/a.mp3?v=2" : `/api/media/audio/words/${lower}.mp3`,
     segments,
   };
 }

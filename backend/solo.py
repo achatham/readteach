@@ -60,6 +60,7 @@ _SIGHT_DEFAULT_LEECHES: tuple[str, ...] = (
     "blue", "one", "down", "find", "play", "me", "funny", "for", "go", "little", "come", "here",
 )
 _SIGHT_COLLISION_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"a", "the"}),
     frozenset({"me", "my"}),
     frozenset({"to", "two"}),
     frozenset({"no", "so", "go", "do"}),
@@ -171,7 +172,42 @@ def available_word_audio_set() -> set[str]:
 
 
 def _word_audio_url(word: str) -> str:
-    return f"/api/media/audio/words/{word.lower()}.mp3"
+    lower = word.lower()
+    if lower == "a":
+        return "/api/media/audio/words/a.mp3?v=2"
+    return f"/api/media/audio/words/{lower}.mp3"
+
+
+def _load_skill_scaffolds(conn: sqlite3.Connection, child_id: str) -> dict[str, int]:
+    rows = conn.execute(
+        "SELECT skill_id, scaffold_level FROM skill_state WHERE child_id = ?",
+        (child_id,),
+    ).fetchall()
+    return {str(r["skill_id"]): int(r["scaffold_level"]) for r in rows}
+
+
+def _resolve_solo_scaffold(
+    skill_scaffolds: dict[str, int],
+    signal_key: str,
+    words: tuple[str, ...] | list[str],
+) -> int:
+    if signal_key.startswith("short_vs_long:a_e") or any(
+        infer_word_skill_id(w) == "a_e" for w in words
+    ):
+        return int(skill_scaffolds.get("a_e", 3))
+    cvc_level = int(skill_scaffolds.get("cvc_bd", 0))
+    if cvc_level > 0:
+        return cvc_level
+    inferred_levels = [
+        int(skill_scaffolds[sk])
+        for w in words
+        if (sk := infer_word_skill_id(w)) and sk in skill_scaffolds
+    ]
+    if inferred_levels and max(inferred_levels) > 0:
+        return max(inferred_levels)
+    if skill_scaffolds:
+        return max(int(v) for v in skill_scaffolds.values())
+    return 3
 
 
 def _build_solo_word_token(word: str, scaffold_level: int = 2) -> dict[str, Any]:
@@ -408,6 +444,7 @@ def _compile_sight_pop(
 def _compile_vowel_pop(
     avail: set[str],
     sig_rows: list[dict[str, Any]],
+    skill_scaffolds: dict[str, int],
     round_idx: int,
     rng: random.Random,
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -472,7 +509,7 @@ def _compile_vowel_pop(
             variant="vowel_doors",
             target_word=warmup[0],
             distractors=warmup[1],
-            scaffold_level=2,
+            scaffold_level=_resolve_solo_scaffold(skill_scaffolds, warmup[2], (warmup[0], *warmup[1])),
             rng=rng,
         ),
         _build_vowel_slot_item(
@@ -489,7 +526,7 @@ def _compile_vowel_pop(
             variant="vowel_doors",
             target_word=door_zpd[0],
             distractors=door_zpd[1],
-            scaffold_level=2,
+            scaffold_level=_resolve_solo_scaffold(skill_scaffolds, door_zpd[2], (door_zpd[0], *door_zpd[1])),
             rng=rng,
         ),
         _build_vowel_slot_item(
@@ -506,7 +543,7 @@ def _compile_vowel_pop(
             variant="vowel_doors",
             target_word=finale[0],
             distractors=finale[1],
-            scaffold_level=2,
+            scaffold_level=_resolve_solo_scaffold(skill_scaffolds, finale[2], (finale[0], *finale[1])),
             rng=rng,
         ),
     ]
@@ -519,6 +556,7 @@ def _build_solo_switch_it_steps(
     words: tuple[str, ...],
     extra_tiles: tuple[str, ...],
     signal_key: str,
+    scaffold_level: int,
     rng: random.Random,
 ) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
@@ -574,8 +612,8 @@ def _build_solo_switch_it_steps(
             "chain_id": chain_id,
             "step_index": idx,
             "target_word": word,
-            "scaffold_level": 2,
-            "word_token": build_phonics_word(word, scaffold_level=2),
+            "scaffold_level": scaffold_level,
+            "word_token": build_phonics_word(word, scaffold_level=scaffold_level),
             "prompt_audio_url": (
                 "/api/media/audio/prompts/build_word.mp3"
                 if idx == 0
@@ -593,6 +631,7 @@ def _build_solo_switch_it_steps(
 def _compile_sound_builders(
     avail: set[str],
     sig_rows: list[dict[str, Any]],
+    skill_scaffolds: dict[str, int],
     round_idx: int,
     rng: random.Random,
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -622,6 +661,7 @@ def _compile_sound_builders(
         valid_chains = [("solo_fallback", (w0, w0, w0), ("b", "d", "g"), "letter_discrim:b_d_g")]
 
     chain = valid_chains[round_idx % len(valid_chains)]
+    chain_scaffold = _resolve_solo_scaffold(skill_scaffolds, chain[3], chain[1])
     # Safety check: if chain fell back to identical words in degenerate test, avoid _compute_single_edit error
     if len(set(chain[1])) == 1:
         items_sw = [
@@ -635,8 +675,8 @@ def _compile_sound_builders(
                 "chain_id": chain[0],
                 "step_index": i,
                 "target_word": chain[1][0],
-                "scaffold_level": 2,
-                "word_token": build_phonics_word(chain[1][0], scaffold_level=2),
+                "scaffold_level": chain_scaffold,
+                "word_token": build_phonics_word(chain[1][0], scaffold_level=chain_scaffold),
                 "prompt_audio_url": "/api/media/audio/prompts/build_word.mp3",
                 "target_audio_url": _word_audio_url(chain[1][0]),
                 "target_graphemes": word_grapheme_tiles(chain[1][0]),
@@ -651,6 +691,7 @@ def _compile_sound_builders(
             words=chain[1],
             extra_tiles=chain[2],
             signal_key=chain[3],
+            scaffold_level=chain_scaffold,
             rng=rng,
         )
 
@@ -673,7 +714,7 @@ def _compile_sound_builders(
             variant="bdg_doors",
             target_word=door_zpd[0],
             distractors=door_zpd[1],
-            scaffold_level=2,
+            scaffold_level=_resolve_solo_scaffold(skill_scaffolds, door_zpd[2], (door_zpd[0], *door_zpd[1])),
             rng=rng,
         ),
         _build_word_choice_item(
@@ -683,7 +724,7 @@ def _compile_sound_builders(
             variant="bdg_doors",
             target_word=finale[0],
             distractors=finale[1],
-            scaffold_level=2,
+            scaffold_level=_resolve_solo_scaffold(skill_scaffolds, finale[2], (finale[0], *finale[1])),
             rng=rng,
         ),
     ]
@@ -699,14 +740,15 @@ def _compile_playlist_items(
 ) -> tuple[str, list[dict[str, Any]]]:
     avail = available_word_audio_set()
     sig_rows = signals.get_signals_summary(conn, child_id, limit=30)
+    skill_scaffolds = _load_skill_scaffolds(conn, child_id)
     rng = random.Random(f"{child_id}:{game_type}:{round_idx}")
 
     if game_type == "sight_pop":
         return _compile_sight_pop(conn, child_id, avail, sig_rows, round_idx, rng)
     if game_type == "vowel_pop":
-        return _compile_vowel_pop(avail, sig_rows, round_idx, rng)
+        return _compile_vowel_pop(avail, sig_rows, skill_scaffolds, round_idx, rng)
     if game_type == "sound_builders":
-        return _compile_sound_builders(avail, sig_rows, round_idx, rng)
+        return _compile_sound_builders(avail, sig_rows, skill_scaffolds, round_idx, rng)
     raise ValueError(f"Unknown solo game_type: {game_type}")
 
 
@@ -810,12 +852,57 @@ def start_solo_session(child_id: str, game_type: str) -> dict[str, Any]:
         assert pl_row is not None
 
         items = json.loads(pl_row["items_json"] or "[]")
-        # Ensure items match current disk audio availability even if media dir changed in tests
+        skill_scaffolds = _load_skill_scaffolds(conn, child_id)
+        # Ensure items match current disk audio availability, lesson scaffold levels, and cache-busted 'a.mp3?v=2'
         avail = available_word_audio_set()
-        items_valid = bool(items) and all(
-            str(it.get("target_word") or "").lower() in avail
-            for it in items
-        )
+        def _playlist_items_fresh(candidate_items: list[dict[str, Any]]) -> bool:
+            if not candidate_items:
+                return False
+            chain_words_by_id: dict[str, list[str]] = {}
+            for it in candidate_items:
+                if it.get("kind") == "switch_it":
+                    cid = str(it.get("chain_id") or "")
+                    chain_words_by_id.setdefault(cid, []).append(str(it.get("target_word") or ""))
+            for it in candidate_items:
+                tword = str(it.get("target_word") or "").lower()
+                if tword not in avail:
+                    return False
+                if tword == "a" and "?v=2" not in str(it.get("target_audio_url") or ""):
+                    return False
+                kind = it.get("kind")
+                if kind == "word_choice":
+                    choices = it.get("choices") or []
+                    for c in choices:
+                        cw = str(c.get("word") or "").lower()
+                        wt = c.get("word_token") or {}
+                        if cw == "a":
+                            if "?v=2" not in str(c.get("audio_url") or ""):
+                                return False
+                            if "?v=2" not in str(wt.get("audio_url") or ""):
+                                return False
+                            for seg in wt.get("segments") or []:
+                                if seg.get("kind") == "sight" and "?v=2" not in str(seg.get("audio_url") or ""):
+                                    return False
+                    if it.get("variant") != "sight_treasure":
+                        expected_scaffold = _resolve_solo_scaffold(
+                            skill_scaffolds,
+                            str(it.get("signal_key") or ""),
+                            [str(c.get("word") or "") for c in choices],
+                        )
+                        if any(int((c.get("word_token") or {}).get("scaffold_level", -1)) != expected_scaffold for c in choices):
+                            return False
+                elif kind == "switch_it":
+                    cid = str(it.get("chain_id") or "")
+                    expected_scaffold = _resolve_solo_scaffold(
+                        skill_scaffolds,
+                        str(it.get("signal_key") or ""),
+                        chain_words_by_id.get(cid, [str(it.get("target_word") or "")]),
+                    )
+                    if int(it.get("scaffold_level", -1)) != expected_scaffold:
+                        return False
+            return True
+
+        items_valid = _playlist_items_fresh(items)
         if not items_valid:
             refresh_playlists_for_child(conn, child_id, source_summary="Audio availability refresh")
             pl_row = conn.execute(

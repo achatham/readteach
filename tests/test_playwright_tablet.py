@@ -647,13 +647,14 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
                         )
 
                 elif act_type == "silly_match":
-                    scene_btns = page.locator("button[data-scene-id]")
-                    scene_btns.first.wait_for(state="visible", timeout=5000)
-                    assert scene_btns.count() == 3, f"Expected 3 Silly Match cards, got {scene_btns.count()}"
-                    _assert_all_images_loaded(
-                        page.locator("button[data-scene-id] img"),
-                        f"silly_match item {item_idx}",
+                    # Pictures MUST stay hidden until after the child reads (slider complete or parent reveal)
+                    curtains = page.locator('[data-testid="silly-picture-curtain"]')
+                    curtains.first.wait_for(state="visible", timeout=5000)
+                    assert curtains.count() == 3, f"Expected 3 mystery curtains before reading, got {curtains.count()}"
+                    assert page.locator("button[data-scene-id]").count() == 0, (
+                        "Silly Match picture choices must be hidden before reading!"
                     )
+                    assert page.locator('[data-testid="reveal-pictures-btn"]').is_visible()
                     _assert_no_double_punctuation(page, f"Silly Picture Match #{item_idx}")
 
                     # Verify bigger font, distinct sight-word heart indicator, and SoundSlider on Silly Match
@@ -668,9 +669,6 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
                         }"""
                     )
                     assert font_px >= 36, f"Expected larger Silly Match font >=36px, got {font_px}"
-                    for idx_card in range(scene_btns.count()):
-                        cbox = scene_btns.nth(idx_card).bounding_box()
-                        assert cbox and cbox["y"] + cbox["height"] <= 800, f"Silly Match card clipped: {cbox}"
 
                     track = silly_slider.locator('[role="slider"]')
                     tbox = track.bounding_box()
@@ -749,6 +747,19 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
                     page.mouse.up()
                     assert silly_slider.get_attribute("data-completed") == "true"
                     assert page.locator('[data-active-segment="true"]').count() == 0
+
+                    # Completing the SoundSlider reveals the 3 Silly Match picture choices
+                    scene_btns = page.locator("button[data-scene-id]")
+                    scene_btns.first.wait_for(state="visible", timeout=5000)
+                    assert scene_btns.count() == 3, f"Expected 3 Silly Match cards after slider, got {scene_btns.count()}"
+                    assert page.locator('[data-testid="silly-picture-curtain"]').count() == 0
+                    _assert_all_images_loaded(
+                        page.locator("button[data-scene-id] img"),
+                        f"silly_match item {item_idx}",
+                    )
+                    for idx_card in range(scene_btns.count()):
+                        cbox = scene_btns.nth(idx_card).bounding_box()
+                        assert cbox and cbox["y"] + cbox["height"] <= 800, f"Silly Match card clipped: {cbox}"
 
                     if not captured_silly_shot:
                         page.screenshot(
@@ -1400,8 +1411,15 @@ def test_unit2_magic_e_wrong_door_retry_and_auth_overlay(
                             pass
 
                 elif act_type == "silly_match":
+                    # Pictures start hidden behind mystery curtains; reveal via parent button path
+                    curtains = page.locator('[data-testid="silly-picture-curtain"]')
+                    curtains.first.wait_for(state="visible", timeout=5000)
+                    assert curtains.count() == 3
+                    assert page.locator("button[data-scene-id]").count() == 0
+                    page.locator('[data-testid="reveal-pictures-btn"]').tap()
                     scene_btns = page.locator("button[data-scene-id]")
                     scene_btns.first.wait_for(state="visible", timeout=5000)
+                    assert scene_btns.count() == 3
                     silent_e_metrics = page.evaluate(
                         """() => {
                             const silentEl = document.querySelector('[data-word] [data-segment-kind="silent_e"]');
@@ -1647,6 +1665,128 @@ def test_pwa_auto_update_defers_in_lesson_and_reloads_on_map(live_server: dict[s
             assert page.evaluate("() => window.__bootMarker === undefined"), (
                 "Expected reload after clicking Parent Lab update banner!"
             )
+            recorder.assert_zero_errors()
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_viewport_scroll_lock_and_fairy_wings(live_server: dict[str, Any]) -> None:
+    """Verify root viewport cannot scroll, ParentLab scrolls internally, and fairy wings clear portrait bubble."""
+    base_url = live_server["base_url"]
+
+    def _assert_root_locked(page: Page, screen_label: str) -> None:
+        metrics = page.evaluate(
+            """() => {
+                const de = document.documentElement;
+                const body = document.body;
+                const root = document.getElementById("root");
+                return {
+                    deOverflowY: getComputedStyle(de).overflowY,
+                    bodyOverflowY: getComputedStyle(body).overflowY,
+                    rootPosition: root ? getComputedStyle(root).position : "",
+                    rootOverflowY: root ? getComputedStyle(root).overflowY : "",
+                    deScrollH: de.scrollHeight,
+                    deClientH: de.clientHeight,
+                    deScrollW: de.scrollWidth,
+                    deClientW: de.clientWidth,
+                };
+            }"""
+        )
+        assert metrics["deOverflowY"] == "hidden", f"{screen_label}: html overflow-y={metrics['deOverflowY']}"
+        assert metrics["bodyOverflowY"] == "hidden", f"{screen_label}: body overflow-y={metrics['bodyOverflowY']}"
+        assert metrics["rootPosition"] == "fixed", f"{screen_label}: #root position={metrics['rootPosition']}"
+        assert metrics["rootOverflowY"] == "hidden", f"{screen_label}: #root overflow-y={metrics['rootOverflowY']}"
+        assert metrics["deScrollH"] == metrics["deClientH"], f"{screen_label}: vertical root overflow {metrics}"
+        assert metrics["deScrollW"] == metrics["deClientW"], f"{screen_label}: horizontal root overflow {metrics}"
+
+    # Ensure sandbox has prop_wings equipped for the wing-clearance check
+    req = urllib.request.Request(
+        f"{base_url}/api/profiles/sandbox/companion",
+        data=json.dumps({"avatar_id": "pam", "equipped_props": ["prop_wings", "prop_tiara"]}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert resp.status == 200
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            executable_path=_find_chromium_executable(p.chromium.executable_path),
+        )
+        context = browser.new_context(viewport={"width": 1280, "height": 800}, has_touch=True)
+        page = context.new_page()
+        recorder = NetworkAndErrorRecorder()
+        recorder.attach(page)
+        try:
+            # Select sandbox profile so equipped prop_wings renders on WorldMap and Dress-Up Closet
+            page.add_init_script("window.localStorage.setItem('readquest_active_child', 'sandbox');")
+            page.goto(base_url, wait_until="networkidle")
+            page.locator('button[aria-label="Bookshelf"]').wait_for(state="visible", timeout=8000)
+
+            _assert_root_locked(page, "WorldMap")
+
+            # Verify fairy wings extend generously beyond both sides of the circular portrait
+            page.locator('button[aria-label="Companion & Props Closet"]').tap()
+            closet = page.locator('[role="dialog"][aria-label="Companion & Props Closet"]')
+            closet.wait_for(state="visible", timeout=5000)
+            wing_img = closet.locator('[data-testid="companion-prop-wings"]').first
+            wing_img.wait_for(state="visible", timeout=5000)
+            wing_metrics = page.evaluate(
+                """() => {
+                    const wing = document.querySelector('[role="dialog"] [data-testid="companion-prop-wings"]');
+                    const avatar = wing?.parentElement?.querySelector('img[alt]:not([alt=""])');
+                    if (!wing || !avatar) return null;
+                    const wb = wing.getBoundingClientRect();
+                    const ab = avatar.getBoundingClientRect();
+                    return {
+                        wingW: wb.width,
+                        avatarW: ab.width,
+                        leftClear: ab.left - wb.left,
+                        rightClear: wb.right - ab.right,
+                    };
+                }"""
+            )
+            assert wing_metrics is not None
+            assert wing_metrics["wingW"] >= wing_metrics["avatarW"] * 1.75, f"Wings too small: {wing_metrics}"
+            assert wing_metrics["leftClear"] > 20 and wing_metrics["rightClear"] > 20, (
+                f"Wings blocked by portrait bubble: {wing_metrics}"
+            )
+            closet.get_by_role("button", name="Close closet").tap()
+
+            # Enter LessonRunner and verify root viewport stays locked
+            page.locator('button[data-node-id="u1_l1"]').tap()
+            start_quest = page.locator('[role="dialog"]').get_by_role("button", name="Start Quest!")
+            if start_quest.is_visible():
+                start_quest.tap()
+            page.locator('button[aria-label="Back to Map"]').wait_for(state="visible", timeout=5000)
+            _assert_root_locked(page, "LessonRunner")
+            page.locator('button[aria-label="Back to Map"]').tap()
+            page.locator('button[aria-label="Bookshelf"]').wait_for(state="visible", timeout=5000)
+
+            # Enter ParentLab and verify root stays locked while inner .scroll-contain scrolls
+            _open_parent_lab_via_gate(page)
+            page.get_by_text("ReadQuest Parent Lab", exact=True).wait_for(state="visible", timeout=5000)
+            page.wait_for_timeout(400)
+            _assert_root_locked(page, "ParentLab")
+            inner_metrics = page.evaluate(
+                """() => {
+                    const el = document.querySelector('#root .scroll-contain');
+                    if (!el) return null;
+                    return {
+                        overflowY: getComputedStyle(el).overflowY,
+                        scrollH: el.scrollHeight,
+                        clientH: el.clientHeight,
+                    };
+                }"""
+            )
+            assert inner_metrics is not None
+            assert inner_metrics["overflowY"] == "auto", f"ParentLab inner overflowY={inner_metrics}"
+            assert inner_metrics["scrollH"] > inner_metrics["clientH"], (
+                f"Expected ParentLab inner container to be scrollable: {inner_metrics}"
+            )
+
             recorder.assert_zero_errors()
         finally:
             context.close()

@@ -279,7 +279,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   );
 
   return (
-    <div className="safe-area-shell min-h-full w-full overflow-y-auto scroll-contain bg-[#f6f4f0] text-[#1f2937]">
+    <div className="safe-area-shell h-full w-full overflow-y-auto scroll-contain bg-[#f6f4f0] text-[#1f2937]">
       {/* Top Studio Header */}
       <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 bg-white/95 px-4 py-3 backdrop-blur-md sm:px-6">
         <div className="flex items-center gap-3">
