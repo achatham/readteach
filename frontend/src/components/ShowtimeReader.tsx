@@ -502,12 +502,15 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                     sentenceLines.length === 1 ||
                     activeLineFromSlider === line.lineIndex;
                   const longLine = line.tokens.length >= 7;
+                  const veryLongLine = line.tokens.length >= 10;
 
                   return (
                     <div
                       key={`line-${page.page_num}-${line.lineIndex}`}
                       onClick={() => setSpotlightLineIdx(line.lineIndex)}
-                      className={`flex flex-wrap items-baseline gap-x-2 gap-y-1.5 rounded-2xl px-7 py-1 transition-all duration-200 ${
+                      className={`flex flex-wrap items-baseline ${
+                        veryLongLine ? "gap-x-1.5" : "gap-x-2"
+                      } gap-y-1.5 rounded-2xl px-7 py-1 transition-all duration-200 ${
                         sentenceLines.length > 1
                           ? isActiveLine
                             ? "bg-amber-50/80 opacity-100 ring-2 ring-amber-200/80"
@@ -552,9 +555,11 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                               onPhonemeTap={(_, w) => autoTagTappedWord(w.word)}
                               size={longLine ? "md" : "lg"}
                               className={`${
-                                longLine
-                                  ? "!text-xl sm:!text-2xl lg:!text-[30px]"
-                                  : ""
+                                veryLongLine
+                                  ? "!text-lg sm:!text-xl lg:!text-[24px]"
+                                  : longLine
+                                    ? "!text-xl sm:!text-2xl lg:!text-[30px]"
+                                    : ""
                               } ${
                                 isTracked
                                   ? "rounded-2xl bg-amber-50/95 ring-2 ring-amber-300/90 transition-colors duration-150"
