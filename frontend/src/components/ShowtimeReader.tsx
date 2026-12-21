@@ -78,6 +78,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     null
   );
   const [pageRevealed, setPageRevealed] = useState(false);
+  const [pictureUnlocked, setPictureUnlocked] = useState(false);
   const [missedWords, setMissedWords] = useState<string[]>([]);
   const [showMissedPicker, setShowMissedPicker] = useState(false);
   const [submittingFinish, setSubmittingFinish] = useState(false);
@@ -151,6 +152,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     setPageGraded(false);
     setGradedRating(null);
     setPageRevealed(false);
+    setPictureUnlocked(false);
     setMissedWords([]);
     setShowMissedPicker(false);
     setTrackedPos(null);
@@ -535,6 +537,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                               wordData={tok.word_token}
                               autoHintOnS1={true}
                               prominentSilentE={true}
+                              alwaysShowMacron={true}
                               activeSegmentIdx={
                                 isTracked ? trackedPos.segmentIdx : null
                               }
@@ -586,6 +589,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                   }}
                   onComplete={() => {
                     setTrackedPos(null);
+                    setPictureUnlocked(true);
                     telemetry.track(childId, {
                       session_id: sessionId,
                       mode: "together",
@@ -677,7 +681,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
             key={page.page_num}
             imageUrl={page.image_url}
             alt={`Page ${page.page_num}`}
-            locked={!pageGraded}
+            locked={!pageGraded && !pictureUnlocked}
             onRevealed={() => {
               setPageRevealed(true);
               telemetry.track(childId, {
