@@ -17,6 +17,7 @@ export interface PhonicsWordProps {
   hintRevealed?: boolean;
   autoHintOnS1?: boolean;
   prominentSilentE?: boolean;
+  alwaysShowMacron?: boolean;
   size?: "sm" | "md" | "lg" | "xl";
   interactive?: boolean;
   disableWordTap?: boolean;
@@ -236,6 +237,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
   hintRevealed = false,
   autoHintOnS1 = false,
   prominentSilentE = false,
+  alwaysShowMacron = false,
   size = "lg",
   interactive = true,
   disableWordTap = false,
@@ -471,7 +473,10 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
           const isActiveSeg = isTrackableUnit && activeSegmentIdx === idx;
 
           let displayChar = seg.text;
-          if (effectiveScaffold === 3 && seg.kind === "long_vowel_target") {
+          if (
+            (effectiveScaffold === 3 || alwaysShowMacron) &&
+            seg.kind === "long_vowel_target"
+          ) {
             if (seg.macron) {
               displayChar =
                 seg.text === seg.text.toUpperCase() && seg.text !== seg.text.toLowerCase()
