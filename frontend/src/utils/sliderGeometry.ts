@@ -129,11 +129,15 @@ export function measureSentenceSliderGeometry(
     });
 
     const wordSpans: SliderWordSpan[] = unitsByWord.map((wUnits, wordIdx) => {
-      let minLeft = Infinity;
-      let maxRight = -Infinity;
-      for (const u of wUnits) {
-        if (u.rect.left < minLeft) minLeft = u.rect.left;
-        if (u.rect.right > maxRight) maxRight = u.rect.right;
+      const wordEl = wordEls[wordIdx];
+      const wordRect = wordEl?.getBoundingClientRect();
+      let minLeft = wordRect ? wordRect.left : Infinity;
+      let maxRight = wordRect ? wordRect.right : -Infinity;
+      if (!wordRect) {
+        for (const u of wUnits) {
+          if (u.rect.left < minLeft) minLeft = u.rect.left;
+          if (u.rect.right > maxRight) maxRight = u.rect.right;
+        }
       }
       const start = normX(minLeft);
       const end = Math.max(start, normX(maxRight));
