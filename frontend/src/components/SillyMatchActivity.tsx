@@ -16,6 +16,7 @@ import { CompanionAvatar } from "./CompanionAvatar";
 import { PhonicsWord, buildFallbackPhonicsWord } from "./PhonicsWord";
 import { SoundSlider } from "./SoundSlider";
 import {
+  SOUND_SLIDER_RAIL_INSET_PX,
   countTrackableUnits,
   measureSentenceSliderGeometry,
   type MeasuredSliderGeometry,
@@ -60,6 +61,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     segmentIdx: number;
   } | null>(null);
   const [sliderGeo, setSliderGeo] = useState<MeasuredSliderGeometry | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const sentenceWrapRef = useRef<HTMLDivElement | null>(null);
   const textRowRef = useRef<HTMLDivElement | null>(null);
   const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
@@ -304,215 +306,178 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
 
   useLayoutEffect(() => {
     wordRefs.current.length = tokens.length;
-    const measure = () => {
+
+    const fitAndMeasure = () => {
+      const card = cardRef.current;
       const wrap = sentenceWrapRef.current;
-      if (!wrap || tokens.length === 0) return;
+      if (!card || !wrap || tokens.length === 0) return;
+
+      const firstWord = wordRefs.current[0];
+      const lastWord = wordRefs.current[tokens.length - 1];
+      if (!firstWord || !lastWord) return;
+
+      const cardStyle = window.getComputedStyle(card);
+      const innerWidth =
+        card.clientWidth -
+        parseFloat(cardStyle.paddingLeft || "0") -
+        parseFloat(cardStyle.paddingRight || "0");
+      const targetWordsWidth = Math.max(
+        160,
+        innerWidth - SOUND_SLIDER_RAIL_INSET_PX * 2 - 4
+      );
+
+      const viewportH = window.innerHeight || 800;
+      const maxFontPx = Math.min(82, Math.max(44, Math.floor(viewportH * 0.105)));
+      const minFontPx = 22;
+
+      const applyFont = (px: number) => {
+        wrap.style.setProperty("--silly-line-font", `${px.toFixed(1)}px`);
+      };
+
+      const readWordsWidth = () =>
+        lastWord.getBoundingClientRect().right - firstWord.getBoundingClientRect().left;
+
+      let currentFont = 48;
+      applyFont(currentFont);
+      let measuredWidth = readWordsWidth();
+
+      if (measuredWidth > 0) {
+        for (let pass = 0; pass < 2; pass += 1) {
+          const nextFont = Math.max(
+            minFontPx,
+            Math.min(maxFontPx, currentFont * (targetWordsWidth / measuredWidth))
+          );
+          if (Math.abs(nextFont - currentFont) < 0.3) break;
+          currentFont = nextFont;
+          applyFont(currentFont);
+          measuredWidth = readWordsWidth();
+          if (measuredWidth <= 0) break;
+        }
+
+        if (measuredWidth > targetWordsWidth && currentFont > minFontPx) {
+          currentFont = Math.max(
+            minFontPx,
+            currentFont * ((targetWordsWidth - 2) / measuredWidth)
+          );
+          applyFont(currentFont);
+        }
+      }
+
       const geo = measureSentenceSliderGeometry(wrap, wordRefs.current);
       setSliderGeo(geo);
     };
 
-    measure();
-    const rafId = window.requestAnimationFrame(measure);
+    fitAndMeasure();
+    const rafId = window.requestAnimationFrame(fitAndMeasure);
     if (typeof document !== "undefined" && document.fonts?.ready) {
-      document.fonts.ready.then(measure).catch(() => undefined);
+      document.fonts.ready.then(fitAndMeasure).catch(() => undefined);
     }
-    const wrap = sentenceWrapRef.current;
-    const row = textRowRef.current;
+    const card = cardRef.current;
     const ro =
-      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-    if (ro && wrap) ro.observe(wrap);
-    if (ro && row) ro.observe(row);
-    window.addEventListener("resize", measure);
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(fitAndMeasure) : null;
+    if (ro && card) ro.observe(card);
+    window.addEventListener("resize", fitAndMeasure);
     return () => {
       window.cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener("resize", measure);
+      window.removeEventListener("resize", fitAndMeasure);
     };
-  }, [item.item_id, item.sentence_text, tokens.length]);
+  }, [item.item_id, item.sentence_text, item.scaffold_level, hintRevealed, tokens.length]);
 
   return (
-    <div className="relative flex h-full w-full flex-col items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4">
-      <div className="flex w-full max-w-6xl items-center gap-3">
-        <CompanionAvatar
-          avatarId={profile.avatar_id}
-          equippedProps={profile.equipped_props}
-          danceStyle={matchedSceneId ? "muppet_wiggle" : null}
-          speechText={speechBubble}
-          size="sm"
-        />
-
-        <div className="flex min-w-0 flex-1 flex-col items-center rounded-[2rem] border-4 border-amber-200 bg-white/95 px-2 py-3 shadow-lg sm:px-3 sm:py-4">
+    <div className="relative flex h-full w-full flex-col items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-4 sm:py-3">
+      <div
+        ref={cardRef}
+        data-testid="silly-sentence-card"
+        className="flex w-full shrink-0 flex-col items-center rounded-[2rem] border-4 border-amber-200 bg-white/95 px-2 py-2.5 shadow-lg sm:px-3 sm:py-3"
+      >
+        <div
+          ref={sentenceWrapRef}
+          style={{ ["--silly-line-font" as string]: "48px" }}
+          className="inline-flex max-w-full flex-col items-stretch gap-1"
+        >
           <div
-            ref={sentenceWrapRef}
-            className="inline-flex max-w-full flex-col items-stretch gap-1.5"
+            ref={textRowRef}
+            style={{
+              fontSize: "var(--silly-line-font, 48px)",
+              columnGap: "clamp(10px, 0.32em, 20px)",
+            }}
+            className="flex flex-nowrap items-baseline justify-center px-7"
           >
-            <div
-              ref={textRowRef}
-              className={`flex flex-wrap items-baseline justify-center gap-y-1 px-7 sm:flex-nowrap ${
-                tokens.length >= 8 ? "gap-x-1.5" : "gap-x-1.5 sm:gap-x-2"
-              }`}
-            >
-              {tokens.map((tok, idx) => {
-                const clean = cleanWordLower(tok.word);
-                const dimmedForTurn =
-                  takeTurns &&
-                  (TURN_DIM_WORDS.has(clean) || Boolean(tok.word_token?.is_sight_word));
-                const isWordActive = trackedPos?.wordIdx === idx;
-                return (
-                  <span
-                    key={`${idx}-${tok.word}`}
-                    ref={(el) => {
-                      wordRefs.current[idx] = el;
+            {tokens.map((tok, idx) => {
+              const clean = cleanWordLower(tok.word);
+              const dimmedForTurn =
+                takeTurns &&
+                (TURN_DIM_WORDS.has(clean) || Boolean(tok.word_token?.is_sight_word));
+              const isWordActive = trackedPos?.wordIdx === idx;
+              return (
+                <span
+                  key={`${idx}-${tok.word}`}
+                  ref={(el) => {
+                    wordRefs.current[idx] = el;
+                  }}
+                  className={`inline-flex shrink-0 transition-opacity ${
+                    dimmedForTurn ? "opacity-45" : ""
+                  }`}
+                >
+                  <PhonicsWord
+                    wordData={tok.word_token}
+                    hintRevealed={hintRevealed}
+                    autoHintOnS1={true}
+                    prominentSilentE={true}
+                    disableWordTap={true}
+                    activeSegmentIdx={isWordActive ? trackedPos.segmentIdx : null}
+                    telemetryContext={{
+                      childId,
+                      sessionId,
+                      mode: "together",
+                      nodeId,
+                      screen: "silly_match",
                     }}
-                    className={`inline-flex shrink-0 transition-opacity ${
-                      dimmedForTurn ? "opacity-45" : ""
+                    onPhonemeTap={() => {
+                      assistedRef.current = true;
+                    }}
+                    size="lg"
+                    className={`!text-[1em] ${
+                      isWordActive
+                        ? "rounded-2xl bg-amber-50/90 ring-2 ring-amber-300/90 transition-colors"
+                        : "transition-colors"
                     }`}
-                  >
-                    <PhonicsWord
-                      wordData={tok.word_token}
-                      hintRevealed={hintRevealed}
-                      autoHintOnS1={true}
-                      prominentSilentE={true}
-                      disableWordTap={true}
-                      activeSegmentIdx={isWordActive ? trackedPos.segmentIdx : null}
-                      telemetryContext={{
-                        childId,
-                        sessionId,
-                        mode: "together",
-                        nodeId,
-                        screen: "silly_match",
-                      }}
-                      onPhonemeTap={() => {
-                        assistedRef.current = true;
-                      }}
-                      size="lg"
-                      className={`!text-[36px] lg:!text-[40px] ${
-                        isWordActive
-                          ? "rounded-2xl bg-amber-50/90 ring-2 ring-amber-300/90 transition-colors"
-                          : "transition-colors"
-                      }`}
-                    />
-                  </span>
-                );
-              })}
-            </div>
+                  />
+                </span>
+              );
+            })}
+          </div>
 
-            <SoundSlider
-              key={item.item_id}
-              mode="sentence"
-              steps={sliderGeo?.stepSpans.length ?? fallbackStepCount}
-              stepSpans={sliderGeo?.stepSpans}
-              wordSpans={sliderGeo?.wordSpans}
-              resetKey={item.item_id}
-              onProgress={(stepIdx) => {
-                if (stepIdx === null || !sliderGeo?.stepSpans[stepIdx]) {
-                  setTrackedPos(null);
-                  return;
-                }
-                const span = sliderGeo.stepSpans[stepIdx];
-                setTrackedPos({ wordIdx: span.wordIdx, segmentIdx: span.segmentIdx });
-              }}
-              onComplete={() => {
+          <SoundSlider
+            key={item.item_id}
+            mode="sentence"
+            steps={sliderGeo?.stepSpans.length ?? fallbackStepCount}
+            stepSpans={sliderGeo?.stepSpans}
+            wordSpans={sliderGeo?.wordSpans}
+            resetKey={item.item_id}
+            onProgress={(stepIdx) => {
+              if (stepIdx === null || !sliderGeo?.stepSpans[stepIdx]) {
                 setTrackedPos(null);
-                telemetry.track(childId, {
-                  session_id: sessionId,
-                  mode: "together",
-                  node_id: nodeId,
-                  screen: "silly_match",
-                  event_type: "sound_slider_complete",
-                  target_id: item.sentence_id,
-                });
-                revealPictures("slider");
-              }}
-              className="w-full"
-            />
-          </div>
-        </div>
-
-        <div className="flex shrink-0 flex-col items-end gap-1.5">
-          <div className="flex items-center gap-1.5">
-            {item.scaffold_level === 1 && !hintRevealed && (
-              <button
-                type="button"
-                onClick={() => {
-                  soundFx.playStarShine();
-                  assistedRef.current = true;
-                  setHintRevealed(true);
-                }}
-                aria-label="Pip sparkle hint"
-                className="tactile-btn kid-target flex h-14 w-14 items-center justify-center rounded-2xl border-2 border-amber-300 bg-amber-100 text-amber-800 shadow"
-              >
-                <Wand2 className="h-6 w-6" />
-              </button>
-            )}
-            {matchedSceneId && item.sentence_audio_url && (
-              <button
-                type="button"
-                onClick={() => void player.playUrl(item.sentence_audio_url)}
-                aria-label="Hear full sentence"
-                className="tactile-btn kid-target flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500 text-white shadow-lg"
-              >
-                <Volume2 className="h-6 w-6" />
-              </button>
-            )}
-          </div>
-
-          {/* Quiet Grown-Up Controls */}
-          <div className="flex items-center gap-1.5">
-            {!picturesRevealed && !matchedSceneId && (
-              <button
-                type="button"
-                data-testid="reveal-pictures-btn"
-                aria-label="Show pictures"
-                title="Parent: Reveal picture choices after reading aloud"
-                onClick={() => revealPictures("parent_button")}
-                className="tactile-btn flex h-9 items-center gap-1 rounded-xl border border-amber-300 bg-amber-50/90 px-2.5 text-[11px] font-bold text-amber-800 shadow-sm hover:bg-amber-100"
-              >
-                <Eye className="h-3.5 w-3.5" />
-                <span>Show Pictures</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              aria-pressed={takeTurns}
-              onClick={() => {
-                const next = !takeTurns;
-                setTakeTurns(next);
-                telemetry.track(childId, {
-                  session_id: sessionId,
-                  mode: "together",
-                  node_id: nodeId,
-                  screen: "silly_match",
-                  event_type: "take_turns_toggle",
-                  target_id: item.sentence_id,
-                  payload: { active: next },
-                });
-              }}
-              title="Parent: Dim sight words (a, is, in, the) to take turns"
-              className={`tactile-btn flex h-9 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-bold shadow-sm ${
-                takeTurns
-                  ? "border-indigo-300 bg-indigo-100 text-indigo-900"
-                  : "border-slate-200 bg-white/85 text-slate-600"
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              <span>Take Turns</span>
-            </button>
-
-            {onSkip && !matchedSceneId && (
-              <button
-                type="button"
-                onClick={handleSkipSentence}
-                aria-label="Skip sentence"
-                title="Parent: Skip this sentence"
-                className="tactile-btn flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white/85 px-2.5 text-[11px] font-bold text-slate-600 shadow-sm hover:bg-slate-50"
-              >
-                <SkipForward className="h-3.5 w-3.5" />
-                <span>Skip</span>
-              </button>
-            )}
-          </div>
+                return;
+              }
+              const span = sliderGeo.stepSpans[stepIdx];
+              setTrackedPos({ wordIdx: span.wordIdx, segmentIdx: span.segmentIdx });
+            }}
+            onComplete={() => {
+              setTrackedPos(null);
+              telemetry.track(childId, {
+                session_id: sessionId,
+                mode: "together",
+                node_id: nodeId,
+                screen: "silly_match",
+                event_type: "sound_slider_complete",
+                target_id: item.sentence_id,
+              });
+              revealPictures("slider");
+            }}
+            className="w-full"
+          />
         </div>
       </div>
 
@@ -579,17 +544,114 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
             })}
       </div>
 
-      <div className="flex h-14 shrink-0 items-center justify-center">
-        {matchedSceneId && (
+      <div className="flex min-h-16 w-full shrink-0 items-center justify-between gap-2 px-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <CompanionAvatar
+            avatarId={profile.avatar_id}
+            equippedProps={profile.equipped_props}
+            danceStyle={matchedSceneId ? "muppet_wiggle" : null}
+            size="sm"
+          />
+          {speechBubble && (
+            <div className="max-w-[260px] rounded-2xl border-2 border-amber-200 bg-white/95 px-3.5 py-2 text-left text-xs font-bold text-[#2a2138] shadow-md sm:text-sm">
+              {speechBubble}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-center gap-2">
+          {item.scaffold_level === 1 && !hintRevealed && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.playStarShine();
+                assistedRef.current = true;
+                setHintRevealed(true);
+              }}
+              aria-label="Pip sparkle hint"
+              className="tactile-btn kid-target flex h-14 w-14 items-center justify-center rounded-2xl border-2 border-amber-300 bg-amber-100 text-amber-800 shadow"
+            >
+              <Wand2 className="h-6 w-6" />
+            </button>
+          )}
+          {matchedSceneId && item.sentence_audio_url && (
+            <button
+              type="button"
+              onClick={() => void player.playUrl(item.sentence_audio_url)}
+              aria-label="Hear full sentence"
+              className="tactile-btn kid-target flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500 text-white shadow-lg"
+            >
+              <Volume2 className="h-6 w-6" />
+            </button>
+          )}
+          {matchedSceneId && (
+            <button
+              type="button"
+              onClick={() => void finishAndAdvance()}
+              className="tactile-btn kid-target flex h-14 items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-500 px-8 text-xl font-bold text-white shadow-lg"
+            >
+              <span>Next</span>
+              <ArrowRight className="h-6 w-6" />
+            </button>
+          )}
+        </div>
+
+        {/* Quiet Grown-Up Controls */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!picturesRevealed && !matchedSceneId && (
+            <button
+              type="button"
+              data-testid="reveal-pictures-btn"
+              aria-label="Show pictures"
+              title="Parent: Reveal picture choices after reading aloud"
+              onClick={() => revealPictures("parent_button")}
+              className="tactile-btn flex h-9 items-center gap-1 rounded-xl border border-amber-300 bg-amber-50/90 px-2.5 text-[11px] font-bold text-amber-800 shadow-sm hover:bg-amber-100"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>Show Pictures</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={() => void finishAndAdvance()}
-            className="tactile-btn kid-target flex h-14 items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-500 px-8 text-xl font-bold text-white shadow-lg"
+            aria-pressed={takeTurns}
+            onClick={() => {
+              const next = !takeTurns;
+              setTakeTurns(next);
+              telemetry.track(childId, {
+                session_id: sessionId,
+                mode: "together",
+                node_id: nodeId,
+                screen: "silly_match",
+                event_type: "take_turns_toggle",
+                target_id: item.sentence_id,
+                payload: { active: next },
+              });
+            }}
+            title="Parent: Dim sight words (a, is, in, the) to take turns"
+            className={`tactile-btn flex h-9 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-bold shadow-sm ${
+              takeTurns
+                ? "border-indigo-300 bg-indigo-100 text-indigo-900"
+                : "border-slate-200 bg-white/85 text-slate-600"
+            }`}
           >
-            <span>Next</span>
-            <ArrowRight className="h-6 w-6" />
+            <Users className="h-3.5 w-3.5" />
+            <span>Take Turns</span>
           </button>
-        )}
+
+          {onSkip && !matchedSceneId && (
+            <button
+              type="button"
+              onClick={handleSkipSentence}
+              aria-label="Skip sentence"
+              title="Parent: Skip this sentence"
+              className="tactile-btn flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white/85 px-2.5 text-[11px] font-bold text-slate-600 shadow-sm hover:bg-slate-50"
+            >
+              <SkipForward className="h-3.5 w-3.5" />
+              <span>Skip</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

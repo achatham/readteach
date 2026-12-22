@@ -673,6 +673,14 @@ def test_tablet_end_to_end_full_journey(live_server: dict[str, Any], screenshot_
                     track = silly_slider.locator('[role="slider"]')
                     tbox = track.bounding_box()
                     assert tbox
+                    sentence_card = page.locator('[data-testid="silly-sentence-card"]')
+                    card_box = sentence_card.bounding_box()
+                    assert card_box and card_box["width"] >= 1200, (
+                        f"Expected full-width Silly Match sentence card (>=1200px), got {card_box}"
+                    )
+                    assert tbox["width"] >= 950, (
+                        f"Expected Silly Match reading line/slider to span screen horizontally (>=950px), got {tbox}"
+                    )
                     page.locator('[data-slider-word-idx]').first.wait_for(state="visible", timeout=4000)
 
                     # Verify every proportional slider pill center aligns within <= 10px of its word above
