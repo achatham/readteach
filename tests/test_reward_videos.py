@@ -11,8 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 from playwright.sync_api import sync_playwright
 
+from backend import engine, reward_videos
 from backend.curriculum import REWARD_VIDEOS
-from backend.db import PROJECT_ROOT, init_db
+from backend.db import PROJECT_ROOT, db_session, init_db
 from backend.server import _INITIALIZED_DB_PATHS, app
 from tests.test_playwright_tablet import (
     NetworkAndErrorRecorder,
@@ -41,7 +42,7 @@ def reward_api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def test_reward_videos_sequential_unlock_once_and_idempotency(reward_api_client: TestClient) -> None:
     total_videos = len(REWARD_VIDEOS)
-    assert total_videos == 8
+    assert total_videos == 18
 
     # 0. Initial state: 0/total unlocked, locked entries hide media URLs
     map_resp = reward_api_client.get("/api/profiles/reader/map")
@@ -133,6 +134,141 @@ def test_reward_videos_media_and_range_serving(reward_api_client: TestClient) ->
         assert jpg_get.status_code == 200
         assert jpg_get.headers.get("content-type", "").startswith("image/jpeg")
         assert len(jpg_get.content) > 5000
+
+
+def test_reward_videos_skip_missing_files_and_auto_refill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing MP4s are never unlocked; running low triggers auto-refill and unlocks new videos."""
+    db_path = tmp_path / "readteach_refill.db"
+    clips_dir = tmp_path / "clips"
+    media_dir = tmp_path / "media"
+    rewards_dir = media_dir / "videos" / "rewards"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    rewards_dir.mkdir(parents=True, exist_ok=True)
+
+    # Only place 2 curated videos on disk to simulate an almost-empty library
+    for rv in REWARD_VIDEOS[:2]:
+        (rewards_dir / f"{rv['video_id']}.mp4").write_bytes(b"\x00" * 4096)
+        (rewards_dir / f"{rv['video_id']}.jpg").write_bytes(b"\xff\xd8" + b"\x00" * 1024)
+
+    monkeypatch.setenv("READTEACH_DB_PATH", str(db_path))
+    monkeypatch.setenv("READTEACH_CLIPS_DIR", str(clips_dir))
+    monkeypatch.setenv("READTEACH_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("READTEACH_DISABLE_REWARD_ART", "1")
+    monkeypatch.setenv("READTEACH_DISABLE_AUTO_REWARD_VIDEOS", "1")
+    _INITIALIZED_DB_PATHS.clear()
+    init_db(db_path)
+
+    # 1) Only the 2 videos that exist on disk are visible/unlockable (missing ones skipped)
+    initial = engine.get_reward_videos("reader")
+    assert initial["total_count"] == 2
+    assert initial["remaining_count"] == 2
+
+    # 2) Completing 1st lesson unlocks #1 and signals low-watermark refill (1 <= 3 remaining)
+    c1 = engine.complete_lesson(
+        "reader",
+        "u1_l1",
+        session_id="sess_low_1",
+        completion_mode="mastered",
+        items_completed=4,
+        items_total=4,
+    )
+    assert c1["reward_video"] is not None
+    assert c1["reward_video"]["video_id"] == REWARD_VIDEOS[0]["video_id"]
+    assert c1.get("_reward_video_needs_refill") is True
+
+    # 3) Completing 2nd lesson unlocks #2 (now 0 remaining!)
+    c2 = engine.complete_lesson(
+        "reader",
+        "u1_l1",
+        session_id="sess_low_2",
+        completion_mode="mastered",
+        items_completed=4,
+        items_total=4,
+    )
+    assert c2["reward_video"]["video_id"] == REWARD_VIDEOS[1]["video_id"]
+    assert c2["reward_video"]["remaining_count"] == 0
+    assert c2.get("_reward_video_needs_refill") is True
+
+    # 4) Completing 3rd lesson before refill finishes returns None (never a 404 missing file!)
+    c3 = engine.complete_lesson(
+        "reader",
+        "u1_l1",
+        session_id="sess_low_3",
+        completion_mode="mastered",
+        items_completed=4,
+        items_total=4,
+    )
+    assert c3["reward_video"] is None
+    assert c3.get("_reward_video_needs_refill") is True
+
+    # 5) Run auto-refill with a stubbed generator that writes valid fake mp4+jpg files
+    generated_specs: list[dict[str, str]] = []
+
+    def _fake_generator(spec, *, api_key, force=False, out_dir=None):
+        target = out_dir or rewards_dir
+        target.mkdir(parents=True, exist_ok=True)
+        (target / f"{spec['video_id']}.mp4").write_bytes(b"\x00" * 8192)
+        (target / f"{spec['video_id']}.jpg").write_bytes(b"\xff\xd8" + b"\x00" * 1024)
+        generated_specs.append(spec)
+        return {"video_id": spec["video_id"], "status": "generated"}
+
+    refill_res = reward_videos.refill_reward_videos(
+        "reader",
+        target_unviewed=4,
+        max_generate=4,
+        generator_fn=_fake_generator,
+        media_dir=media_dir,
+    )
+    assert refill_res["ok"] is True
+    assert len(refill_res["generated_ids"]) == 4
+    assert refill_res["unviewed_ready"] == 4
+    assert len({s["subtitle"] for s in generated_specs}) == 4
+    assert all("Reader" in s["title"] and "Reader" in s["prompt"] for s in generated_specs)
+
+    # 6) Catalog now includes the 4 auto-generated videos and next lesson immediately unlocks one
+    after = engine.get_reward_videos("reader")
+    assert after["total_count"] == 6
+    assert after["unlocked_count"] == 2
+    assert after["remaining_count"] == 4
+
+    c4 = engine.complete_lesson(
+        "reader",
+        "u1_l1",
+        session_id="sess_after_refill_1",
+        completion_mode="mastered",
+        items_completed=4,
+        items_total=4,
+    )
+    assert c4["reward_video"] is not None
+    assert c4["reward_video"]["video_id"] == refill_res["generated_ids"][0]
+    assert c4["reward_video"]["remaining_count"] == 3
+
+    # 7) Verify API refill endpoint triggers background task when auto-gen is enabled
+    monkeypatch.setenv("READTEACH_FORCE_AUTO_REWARD_VIDEOS", "1")
+    called: list[str] = []
+    monkeypatch.setattr(
+        reward_videos,
+        "refill_reward_videos_background",
+        lambda cid, target_unviewed=5: called.append(cid),
+    )
+    with TestClient(app) as client:
+        resp = client.post("/api/profiles/reader/reward-videos/refill")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["queued"] is True
+        assert "reader" in called
+
+    # 8) Verify infinite non-repeating spec generator works well past base blueprints
+    used: set[str] = set()
+    for idx in range(25):
+        spec = reward_videos.build_next_auto_video_spec("Reader", used, idx)
+        assert spec["subtitle"].lower() not in used
+        used.add(spec["subtitle"].lower())
+        assert "no text or letters" in spec["prompt"].lower()
+        assert "Reader" in spec["prompt"]
 
 
 @pytest.fixture(scope="module")

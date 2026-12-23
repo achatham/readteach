@@ -16,7 +16,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend import engine, judge, signals, solo, srs
+from backend import engine, judge, reward_videos, signals, solo, srs
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANION_IDS,
@@ -96,6 +96,7 @@ def get_frontend_dist_dir() -> Path:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _ensure_db_ready()
+    reward_videos.trigger_startup_refill_if_needed("reader")
     yield
 
 
@@ -418,6 +419,33 @@ def get_profile_reward_videos(child_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@app.post("/api/profiles/{child_id}/reward-videos/refill")
+def refill_profile_reward_videos(
+    child_id: str,
+    background_tasks: BackgroundTasks,
+    target_unviewed: int = reward_videos.REWARD_VIDEO_REFILL_TARGET,
+) -> dict[str, Any]:
+    try:
+        current = engine.get_reward_videos(child_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    queued = False
+    if reward_videos.auto_generation_enabled():
+        background_tasks.add_task(
+            reward_videos.refill_reward_videos_background,
+            child_id,
+            target_unviewed=max(1, min(10, int(target_unviewed))),
+        )
+        queued = True
+    return {
+        "ok": True,
+        "queued": queued,
+        "remaining_count": current["remaining_count"],
+        "generating_count": current["generating_count"],
+        "total_count": current["total_count"],
+    }
+
+
 @app.post("/api/profiles/{child_id}/lessons/{node_id}/start")
 def start_profile_lesson(
     child_id: str,
@@ -470,10 +498,13 @@ def complete_profile_lesson(
 
     gen_reward_id = result.pop("_reward_needs_generation_id", None)
     needs_refill = bool(result.pop("_reward_needs_refill", False))
+    needs_video_refill = bool(result.pop("_reward_video_needs_refill", False))
     if gen_reward_id:
         background_tasks.add_task(srs.generate_srs_reward_image_background, gen_reward_id, child_id)
     if needs_refill:
         background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id)
+    if needs_video_refill and reward_videos.auto_generation_enabled():
+        background_tasks.add_task(reward_videos.refill_reward_videos_background, child_id)
     if result.get("judge_queued"):
         background_tasks.add_task(judge.run_judgment, child_id)
     return result
