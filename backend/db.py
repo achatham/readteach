@@ -730,6 +730,19 @@ CREATE TABLE IF NOT EXISTS reward_video_unlocks (
     UNIQUE(child_id, video_id)
 );
 
+CREATE TABLE IF NOT EXISTS reward_videos_catalog (
+    video_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    subtitle TEXT NOT NULL,
+    prompt TEXT NOT NULL DEFAULT '',
+    video_url TEXT NOT NULL,
+    poster_url TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'auto',
+    status TEXT NOT NULL DEFAULT 'ready',
+    child_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_trials_child_created ON trials(child_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_trials_session ON trials(child_id, session_id, skill_id);
 CREATE INDEX IF NOT EXISTS idx_clips_child_created ON audio_clips(child_id, created_at DESC);
@@ -740,6 +753,7 @@ CREATE INDEX IF NOT EXISTS idx_srs_reviews_child_card ON srs_reviews(child_id, c
 CREATE INDEX IF NOT EXISTS idx_srs_plans_child_status ON srs_plans(child_id, status, id DESC);
 CREATE INDEX IF NOT EXISTS idx_srs_rewards_child_created ON srs_rewards(child_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reward_video_unlocks_child ON reward_video_unlocks(child_id, unlocked_at ASC);
+CREATE INDEX IF NOT EXISTS idx_reward_videos_catalog_status ON reward_videos_catalog(status, created_at ASC);
 """
 
 _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {

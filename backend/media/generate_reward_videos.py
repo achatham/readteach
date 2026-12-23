@@ -95,6 +95,140 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
         ),
     },
     {
+        "video_id": "reward_princess_tea_party",
+        "title": "Royal Reading, Iris!",
+        "subtitle": "Princess & Unicorn Garden Tea Party",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Photorealistic live-action fairytale cinema shot on a 35mm cinema lens in warm golden afternoon "
+            "sunlight with soft bokeh. Inside a sunlit blooming rose-garden gazebo draped with pastel silk "
+            "ribbons and twinkling warm fairy lights, two kind, smiling young-adult live-action fairytale "
+            "princesses wearing modest shimmering blush-pink and lavender satin ballgowns and delicate silver "
+            "tiaras sit at a lace-covered garden table set with floral porcelain teacups, tiered pastel "
+            "macarons, and frosted berry cupcakes. Two gentle, majestic photorealistic snowy-white unicorns "
+            "with shimmering pearlescent spiral horns and rosebud flower garlands stand happily right beside "
+            "the tea table nodding affectionately as the princesses laugh joyfully, clink their porcelain "
+            "teacups together, and wave warmly toward the camera while soft rose petals and golden sunlit "
+            "sparkles drift on the breeze. Wholesome, bright, kid-safe magical live-action aesthetic. "
+            "Audio: joyful upbeat harp and acoustic strings celebration melody, gentle porcelain teacup "
+            "clinks, warm happy laughter, and friendly princess voices clearly cheering: "
+            "'Cheers to you, Iris! Royal reading!'"
+        ),
+    },
+    {
+        "video_id": "reward_princess_caring_unicorn",
+        "title": "So Kind & Clever, Iris!",
+        "subtitle": "Princess Caring for Her Unicorn",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Photorealistic live-action fairytale cinema shot on a 35mm cinema lens in warm golden morning "
+            "sunlight in a blooming wildflower garden beside an enchanting ivy-covered stone castle stable. "
+            "A kind, beaming young-adult live-action fairytale princess wearing a modest shimmering rose-pink "
+            "and cream satin gown with a delicate silver tiara gently brushes the silky flowing pearl-white "
+            "mane of a majestic, affectionate snowy-white unicorn with a glowing opalescent spiraling horn "
+            "using a sparkling golden hairbrush. The gentle unicorn leans happily into her touch as she places "
+            "a tiny pastel daisy garland near its mane, offers it shiny red strawberries from a little woven "
+            "basket, and turns to smile and wave warmly toward the camera while floating golden sparkles and "
+            "butterflies drift through the sunlight. Wholesome, bright, kid-safe magical live-action cinema. "
+            "Audio: warm enchanting harp, sweet acoustic guitar, sparkling celesta chimes, soft happy giggles, "
+            "and a warm friendly princess voice clearly cheering: "
+            "'So proud of you, Iris! Wonderful reading!'"
+        ),
+    },
+    {
+        "video_id": "reward_princess_riding_unicorn",
+        "title": "Gallop & Shine, Iris!",
+        "subtitle": "Princess Riding a Magical Unicorn",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Photorealistic live-action fairytale adventure cinema shot on a smooth tracking 35mm lens in "
+            "radiant golden-hour sunlight across a lush flower-filled hillside path overlooking a glowing "
+            "fairytale castle with pastel flags. A joyful, confident young-adult live-action fairytale princess "
+            "in a modest shimmering sky-blue and silver-embroidered riding gown and sparkling tiara rides "
+            "gracefully and joyfully atop a majestic snowy-white unicorn with a flowing rainbow-glinted mane "
+            "and a gleaming pearlescent spiral horn. As the unicorn canters smoothly through sunlit meadow "
+            "flowers, swirling trails of golden stardust, pastel petals, and a soft sunlit rainbow shimmer "
+            "behind them while the princess beams and waves happily toward the camera. Wholesome, bright, "
+            "kid-safe magical live-action cinema. "
+            "Audio: uplifting soaring orchestral strings, triumphant sparkling harp cascade, gentle rhythmic "
+            "hoofbeats on soft grass, joyful laughter, and a bright princess voice clearly cheering: "
+            "'Way to go, Iris! You are a reading star!'"
+        ),
+    },
+    {
+        "video_id": "reward_mermaid_riding_narwhal",
+        "title": "Ocean Star, Iris!",
+        "subtitle": "Mermaid Riding a Sparkling Narwhal",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Warm vibrant Pixar-style 3D animated sunlit turquoise coral lagoon underwater with "
+            "dancing golden sunbeams and colorful glowing coral arches: a cheerful smiling storybook "
+            "mermaid princess wearing a sparkly pastel lavender tunic and glittery aqua tail sits "
+            "happily on the back of a friendly, smiling plump pastel-blue narwhal whale with big "
+            "expressive cartoon eyes and a gleaming golden spiral tusk. Together they swim joyfully "
+            "forward through a glowing coral archway surrounded by happy baby dolphins, colorful "
+            "clownfish, and shimmering rainbow bubbles as the mermaid waves cheerfully toward the camera. "
+            "Audio: joyful upbeat tropical marimba, sparkling harp and steel-drum melody, bubbly "
+            "giggles, and cheerful friendly cartoon voices clearly cheering: "
+            "'Hooray for Iris! Splash-tastic reading!'"
+        ),
+    },
+    {
+        "video_id": "reward_princess_unicorn_tea_castle",
+        "title": "Cheers, Princess Iris!",
+        "subtitle": "Royal Castle Unicorn Tea Party",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Enchanting Pixar-style 3D animated sunlit fairytale castle balcony draped with pastel silk "
+            "bunting, blooming climbing roses, and twinkling fairy lanterns: two adorable smiling storybook "
+            "princesses in sparkly blush-pink and sky-blue gowns host a magical tea party at a round golden "
+            "table piled with pastel rainbow macarons and star-shaped cupcakes alongside two fluffy baby "
+            "unicorns wearing tiny golden crowns and shimmering rainbow manes. The princesses clink tiny "
+            "glowing porcelain teacups together as the unicorns hop joyfully and puff clouds of glittery "
+            "golden star confetti and floating pastel soap bubbles into the sunny sky. "
+            "Audio: bright playful celesta, whimsical harp cascade, gentle teacup clinks, joyful giggles, "
+            "and cheerful friendly voices clearly cheering: 'Cheers, Iris! Magical tea party reading!'"
+        ),
+    },
+    {
+        "video_id": "reward_mermaid_party",
+        "title": "Mermaid Magic, Iris!",
+        "subtitle": "Sparkling Coral Mermaid Party",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Photorealistic live-action magical underwater fairytale film in a crystal-clear sunlit turquoise "
+            "tropical coral lagoon with dancing golden sunbeams piercing the water from above. Two cheerful, "
+            "smiling young-adult live-action mermaids wearing modest shimmering pastel pearl-beaded tops, "
+            "delicate floating flower crowns, and glistening iridescent turquoise and rose-gold sequined "
+            "mermaid tails glide gracefully and spin joyfully around a colorful glowing coral reef "
+            "celebration surrounded by bright tropical clownfish, a friendly swimming sea turtle, and rising "
+            "streams of shimmering silver bubbles and soft golden underwater sparkles. Wholesome, bright, "
+            "kid-safe magical live-action underwater cinema. "
+            "Audio: joyful upbeat tropical harp and sparkling water chimes, happy bubbly laughter, and warm "
+            "friendly mermaid voices clearly cheering: 'Hooray for Iris! Magical mermaid reading!'"
+        ),
+    },
+    {
+        "video_id": "reward_castle_unicorns",
+        "title": "Castle Star, Iris!",
+        "subtitle": "Princess & Unicorns at the Castle",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Photorealistic live-action fairytale film in warm golden-hour sunlight on the blooming stone "
+            "courtyard of an enchanting ivy-draped white storybook castle with pastel flowerbeds and "
+            "fluttering silk banners. A joyful, kind young-adult live-action princess in a modest shimmering "
+            "sky-blue and gold embroidered gown and sparkling tiara stands beaming between two majestic, "
+            "gentle photorealistic snowy-white unicorns with silky flowing manes, soft pearlescent spiraling "
+            "horns, and pastel flower garlands around their necks. The gentle unicorns bob their heads "
+            "affectionately beside her as she laughs, waves warmly toward the camera, and tosses a glittering "
+            "shower of golden flower petals and sunlit sparkles into the air. Wholesome, bright, kid-safe "
+            "live-action fantasy cinema. "
+            "Audio: uplifting magical orchestral strings, bright harp cascade, sparkling chimes, happy "
+            "laughter, and a warm cheerful princess voice clearly cheering: "
+            "'Way to go, Iris! You are a castle reading star!'"
+        ),
+    },
+    {
         "video_id": "reward_mermaid_bubbles",
         "title": "Splash-tastic, Iris!",
         "subtitle": "Mermaid Lagoon Bubble Dance",
@@ -107,6 +241,24 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "water surface. "
             "Audio: playful bubbly steel-drum and marimba melody, cheerful splashy giggles, and bright "
             "friendly voices clearly cheering: 'Awesome reading, Iris! Splash-tastic job!'"
+        ),
+    },
+    {
+        "video_id": "reward_unicorn_tea_garden",
+        "title": "Sparkly Tea Time, Iris!",
+        "subtitle": "Princess & Baby Unicorn Picnic",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Photorealistic live-action magical fantasy film shot on a 35mm cinema lens in a sunlit "
+            "wildflower meadow beside an enchanting stone fairytale castle archway. A kind, smiling "
+            "young-adult live-action princess in a modest buttercup-yellow and lilac floral tulle ballgown "
+            "with a tiny golden crown sits happily beside a lace picnic blanket set with pastel china teacups "
+            "and rainbow berry tarts, laughing with delight as a fluffy photorealistic snowy-white baby "
+            "unicorn foal with a tiny shimmering gold horn and starry daisy wreath playfully trots up, bows "
+            "gently, and sends swirling golden dandelion fluff and iridescent rainbow soap bubbles drifting "
+            "through the warm sunlight. Wholesome, bright, kid-safe magical live-action aesthetic. "
+            "Audio: sweet bouncy acoustic guitar, celesta chimes, joyful giggles, and bright warm voices "
+            "clearly cheering: 'Awesome reading, Iris! Time for a magical tea party!'"
         ),
     },
     {
@@ -124,6 +276,21 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
         ),
     },
     {
+        "video_id": "reward_castle_ballroom_party",
+        "title": "Bravo, Princess Iris!",
+        "subtitle": "Crystal Castle Unicorn Party",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Enchanting Pixar-style 3D animated grand sunlit fairytale castle terrace with pastel "
+            "stained-glass arches, fluttering rainbow banners, and warm golden sunlight: a cheerful smiling "
+            "storybook princess in a sparkly lavender-and-gold gown twirls happily with two adorable fluffy "
+            "pastel unicorns with shimmering rainbow manes and tiny golden crowns as glowing star balloons, "
+            "floating fairy lanterns, and cascades of golden confetti rise across the castle courtyard. "
+            "Audio: triumphant playful orchestral chimes, twinkling glockenspiel, joyful harp cascade, "
+            "happy cheers, and bright friendly voices clearly cheering: 'Bravo, Iris! Magical reading!'"
+        ),
+    },
+    {
         "video_id": "reward_dragon_fireworks",
         "title": "You Shine, Iris!",
         "subtitle": "Friendly Dragon Star Fireworks",
@@ -135,6 +302,21 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "up into a starry lavender-blue sky, smiling warmly toward the camera. "
             "Audio: triumphant playful orchestral chimes and twinkling glockenspiel fanfare, happy giggles, "
             "and warm cheerful voices clearly cheering: 'You shine so bright, Iris! Great reading!'"
+        ),
+    },
+    {
+        "video_id": "reward_mermaid_shell_concert",
+        "title": "Undersea Party, Iris!",
+        "subtitle": "Mermaid Pearl Shell Dance",
+        "prompt": (
+            "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
+            "Warm vibrant Pixar-style 3D animated sunlit coral palace courtyard underwater with shimmering "
+            "sunbeams: three adorable smiling storybook mermaid friends with glittery pastel pink, aqua, and "
+            "sunny-gold tails dance happily around a giant glowing pearl clamshell stage while cheerful baby "
+            "dolphins, a tiny seahorse blowing musical rainbow bubbles, and giggling starfish toss shimmering "
+            "golden sea-star confetti upward toward the sunny turquoise surface. "
+            "Audio: upbeat joyful steel-drum, marimba, and harp dance party fanfare, bubbly giggles, and "
+            "cheerful friendly cartoon voices clearly cheering: 'Woohoo, Iris! Super star reading!'"
         ),
     },
 ]
@@ -157,12 +339,14 @@ def generate_one_reward_video(
     *,
     api_key: str,
     force: bool = False,
+    out_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Generate, H.264/AAC faststart-encode, and thumbnail one celebratory reward video."""
-    REWARD_VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
+    target_dir = out_dir or REWARD_VIDEOS_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
     vid_id = spec["video_id"]
-    mp4_path = REWARD_VIDEOS_DIR / f"{vid_id}.mp4"
-    jpg_path = REWARD_VIDEOS_DIR / f"{vid_id}.jpg"
+    mp4_path = target_dir / f"{vid_id}.mp4"
+    jpg_path = target_dir / f"{vid_id}.jpg"
 
     if not force and mp4_path.is_file() and mp4_path.stat().st_size > 10_000 and jpg_path.is_file():
         print(f"[skip] {vid_id} already exists ({mp4_path.stat().st_size} bytes)")
@@ -175,7 +359,7 @@ def generate_one_reward_video(
     for attempt in range(1, 4):
         try:
             client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=600_000))
-            print(f"[start] Generating {vid_id} with {OMNI_VIDEO_MODEL} (attempt {attempt}/3)...")
+            print(f"[start] Generating {vid_id} with {OMNI_VIDEO_MODEL} (attempt {attempt}/3)...", flush=True)
             interaction = client.interactions.create(
                 model=OMNI_VIDEO_MODEL,
                 input=[{"type": "text", "text": spec["prompt"]}],
@@ -197,7 +381,7 @@ def generate_one_reward_video(
             if attempt >= 3:
                 raise
             wait_s = 5 * attempt
-            print(f"[retry] {vid_id} attempt {attempt} failed ({exc}); sleeping {wait_s}s...")
+            print(f"[retry] {vid_id} attempt {attempt} failed ({exc}); sleeping {wait_s}s...", flush=True)
             time.sleep(wait_s)
     if interaction is None or not video_bytes:
         assert last_exc is not None
@@ -206,31 +390,38 @@ def generate_one_reward_video(
     with tempfile.TemporaryDirectory() as tmpdir:
         raw_path = Path(tmpdir) / f"{vid_id}_raw.mp4"
         raw_path.write_bytes(video_bytes)
-
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-i", str(raw_path),
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium", "-crf", "20",
-                "-c:a", "aac", "-b:a", "128k",
-                "-movflags", "+faststart",
-                str(mp4_path),
-            ],
-            check=True,
-        )
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-ss", "1.5", "-i", str(mp4_path),
-                "-vframes", "1", "-q:v", "2",
-                str(jpg_path),
-            ],
-            check=True,
-        )
+        tmp_mp4 = target_dir / f".{vid_id}.tmp.mp4"
+        tmp_jpg = target_dir / f".{vid_id}.tmp.jpg"
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-i", str(raw_path),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium", "-crf", "20",
+                    "-c:a", "aac", "-b:a", "128k",
+                    "-movflags", "+faststart",
+                    str(tmp_mp4),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-ss", "1.5", "-i", str(tmp_mp4),
+                    "-vframes", "1", "-q:v", "2",
+                    str(tmp_jpg),
+                ],
+                check=True,
+            )
+            tmp_mp4.replace(mp4_path)
+            tmp_jpg.replace(jpg_path)
+        finally:
+            tmp_mp4.unlink(missing_ok=True)
+            tmp_jpg.unlink(missing_ok=True)
 
     elapsed = round(time.monotonic() - t0, 2)
     usage = _usage_summary(interaction)
-    print(f"[done] {vid_id} in {elapsed}s ({mp4_path.stat().st_size} bytes) usage={usage}")
+    print(f"[done] {vid_id} in {elapsed}s ({mp4_path.stat().st_size} bytes) usage={usage}", flush=True)
     return {
         "video_id": vid_id,
         "status": "generated",

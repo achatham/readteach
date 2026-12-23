@@ -8,7 +8,7 @@ import statistics
 import uuid
 from typing import Any
 
-from backend import signals, srs
+from backend import reward_videos, signals, srs
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANIONS,
@@ -19,8 +19,6 @@ from backend.curriculum import (
     NODE_SILLY_IDS,
     NODES,
     PROPS,
-    REWARD_VIDEO_BY_ID,
-    REWARD_VIDEOS,
     SILLY_BY_ID,
     SILLY_SENTENCES,
     STICKERS,
@@ -97,8 +95,9 @@ def _get_reward_videos_payload(conn, child_id: str) -> list[dict[str, Any]]:
         (child_id,),
     ).fetchall()
     unlocked_by_id = {str(r["video_id"]): r for r in rows}
+    catalog = reward_videos.get_catalog_reward_videos(conn, unlocked_ids=set(unlocked_by_id))
     items: list[dict[str, Any]] = []
-    for vid in REWARD_VIDEOS:
+    for vid in catalog:
         row = unlocked_by_id.get(vid["video_id"])
         if row:
             items.append({
@@ -132,10 +131,14 @@ def get_reward_videos(child_id: str) -> dict[str, Any]:
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
         items = _get_reward_videos_payload(conn, child_id)
+        pending_count = reward_videos.count_pending_reward_videos(conn)
+    unlocked_count = sum(1 for item in items if item["unlocked"])
     return {
         "reward_videos": items,
-        "unlocked_count": sum(1 for item in items if item["unlocked"]),
-        "total_count": len(REWARD_VIDEOS),
+        "unlocked_count": unlocked_count,
+        "total_count": len(items),
+        "remaining_count": max(0, len(items) - unlocked_count),
+        "generating_count": pending_count,
     }
 
 
@@ -145,9 +148,27 @@ def _claim_next_reward_video(
     node_id: str,
     session_id: str,
     now: str,
-) -> dict[str, Any] | None:
-    """Unlock the next unviewed celebratory reward video once per lesson completion."""
+) -> tuple[dict[str, Any] | None, bool]:
+    """Unlock the next unviewed ready reward video once per lesson completion.
+
+    Returns `(reward_video_or_none, needs_refill)`.
+    """
     clean_sess = (session_id or "").strip()
+    unlocked_ids = {
+        str(r["video_id"])
+        for r in conn.execute(
+            "SELECT video_id FROM reward_video_unlocks WHERE child_id = ?",
+            (child_id,),
+        ).fetchall()
+    }
+    catalog = reward_videos.get_catalog_reward_videos(conn, unlocked_ids=unlocked_ids)
+    unviewed_ready = [
+        v
+        for v in catalog
+        if v["video_id"] not in unlocked_ids and reward_videos.reward_video_files_exist(v["video_id"])
+    ]
+    pending_cnt = reward_videos.count_pending_reward_videos(conn)
+
     if clean_sess:
         already = conn.execute(
             """
@@ -158,33 +179,25 @@ def _claim_next_reward_video(
             (child_id, clean_sess),
         ).fetchone()
         if already:
-            meta = REWARD_VIDEO_BY_ID.get(str(already["video_id"]))
+            meta = reward_videos.get_reward_video_meta(conn, str(already["video_id"]))
             if not meta:
-                return None
-            total_unlocked = int(
-                conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM reward_video_unlocks WHERE child_id = ?",
-                    (child_id,),
-                ).fetchone()["cnt"]
+                return None, (len(unviewed_ready) + pending_cnt) <= reward_videos.REWARD_VIDEO_LOW_WATERMARK
+            remaining = len(unviewed_ready)
+            needs_refill = (remaining + pending_cnt) <= reward_videos.REWARD_VIDEO_LOW_WATERMARK
+            return (
+                {
+                    **meta,
+                    "unlocked": True,
+                    "unlocked_at": str(already["unlocked_at"]),
+                    "node_id": str(already["node_id"]),
+                    "remaining_count": remaining,
+                },
+                needs_refill,
             )
-            return {
-                **meta,
-                "unlocked": True,
-                "unlocked_at": str(already["unlocked_at"]),
-                "node_id": str(already["node_id"]),
-                "remaining_count": max(0, len(REWARD_VIDEOS) - total_unlocked),
-            }
 
-    unlocked_ids = {
-        str(r["video_id"])
-        for r in conn.execute(
-            "SELECT video_id FROM reward_video_unlocks WHERE child_id = ?",
-            (child_id,),
-        ).fetchall()
-    }
-    next_vid = next((v for v in REWARD_VIDEOS if v["video_id"] not in unlocked_ids), None)
+    next_vid = unviewed_ready[0] if unviewed_ready else None
     if not next_vid:
-        return None
+        return None, True
 
     conn.execute(
         """
@@ -193,14 +206,18 @@ def _claim_next_reward_video(
         """,
         (child_id, next_vid["video_id"], node_id, clean_sess, now),
     )
-    remaining = max(0, len(REWARD_VIDEOS) - len(unlocked_ids) - 1)
-    return {
-        **next_vid,
-        "unlocked": True,
-        "unlocked_at": now,
-        "node_id": node_id,
-        "remaining_count": remaining,
-    }
+    remaining = max(0, len(unviewed_ready) - 1)
+    needs_refill = (remaining + pending_cnt) <= reward_videos.REWARD_VIDEO_LOW_WATERMARK
+    return (
+        {
+            **next_vid,
+            "unlocked": True,
+            "unlocked_at": now,
+            "node_id": node_id,
+            "remaining_count": remaining,
+        },
+        needs_refill,
+    )
 
 
 def get_map_payload(child_id: str) -> dict[str, Any]:
@@ -1265,7 +1282,7 @@ def complete_lesson(
                     "Great effort! Let's practice these sounds a little more before moving on."
                 )
 
-            reward_video = _claim_next_reward_video(
+            reward_video, needs_video_refill = _claim_next_reward_video(
                 conn, child_id, node_id, session_id or "", now
             )
 
@@ -1289,6 +1306,8 @@ def complete_lesson(
                 res["_reward_needs_generation_id"] = needs_gen_id
             if needs_refill:
                 res["_reward_needs_refill"] = True
+            if needs_video_refill:
+                res["_reward_video_needs_refill"] = True
             return res
 
         # Mastered (or explicit completion_mode='mastered')
@@ -1431,14 +1450,14 @@ def complete_lesson(
                 ),
             )
 
-        reward_video = _claim_next_reward_video(
+        reward_video, needs_video_refill = _claim_next_reward_video(
             conn, child_id, node_id, session_id or "", now
         )
 
         mastery_message = (
             "Awesome replay! Keep shining!" if was_completed else "Mastered! Next step unlocked!"
         )
-        return {
+        res_mastered: dict[str, Any] = {
             "node_id": node_id,
             "stars_earned": stars_earned,
             "total_stars": new_total_stars,
@@ -1454,3 +1473,6 @@ def complete_lesson(
             "reward_video": reward_video,
             "judge_queued": activity_count > 0,
         }
+        if needs_video_refill:
+            res_mastered["_reward_video_needs_refill"] = True
+        return res_mastered
