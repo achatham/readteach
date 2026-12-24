@@ -2,15 +2,11 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import {
   ArrowLeft,
   ArrowRight,
-  CheckCircle2,
-  HelpCircle,
   Mic,
   Sparkles,
   Star,
   Theater,
   Users,
-  Volume2,
-  XCircle,
 } from "lucide-react";
 import { completeLesson, recordShowtimePage } from "../api";
 import { player } from "../audio/player";
@@ -73,10 +69,6 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   );
   const [curtainOpen, setCurtainOpen] = useState(false);
   const [pageIdx, setPageIdx] = useState(safeInitialIdx);
-  const [pageGraded, setPageGraded] = useState(false);
-  const [gradedRating, setGradedRating] = useState<"got_it" | "helped" | "tricky" | null>(
-    null
-  );
   const [pageRevealed, setPageRevealed] = useState(false);
   const [pictureUnlocked, setPictureUnlocked] = useState(false);
   const [missedWords, setMissedWords] = useState<string[]>([]);
@@ -171,8 +163,6 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
 
   useEffect(() => {
     if (!curtainOpen || !page) return;
-    setPageGraded(false);
-    setGradedRating(null);
     setPageRevealed(false);
     setPictureUnlocked(false);
     setMissedWords([]);
@@ -250,7 +240,6 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   }, [curtainOpen, page?.page_num, page?.text, tokens.length, sentenceLines]);
 
   const autoTagTappedWord = (rawWord: string) => {
-    if (pageGraded) return;
     const clean = cleanWordToken(rawWord);
     if (!clean) return;
     setMissedWords((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
@@ -264,21 +253,17 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     );
   };
 
-  const handleAdultGrade = (rating: "got_it" | "helped" | "tricky") => {
-    if (!page || pageGraded) return;
-    setPageGraded(true);
-    setGradedRating(rating);
-    setShowMissedPicker(false);
+  const recordCurrentPage = () => {
+    if (!page || gradedPagesRef.current.has(page.page_num)) return;
     gradedPagesRef.current.add(page.page_num);
-    soundFx.playStarShine();
 
     const currentPage = page;
     const currentMissed = [...missedWords];
     const effectiveTurnRole = takeTurns ? "shared" : turnRoleRef.current;
 
     recorder.markEvent(
-      `Graded Page ${currentPage.page_num}: ${rating} (${effectiveTurnRole})${
-        currentMissed.length ? ` (missed: ${currentMissed.join(", ")})` : ""
+      `Finished Page ${currentPage.page_num} (${effectiveTurnRole})${
+        currentMissed.length ? ` (tagged: ${currentMissed.join(", ")})` : ""
       }`
     );
     telemetry.track(childId, {
@@ -289,7 +274,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       event_type: "showtime_page_graded",
       target_id: `${book.book_id}_p${currentPage.page_num}`,
       payload: {
-        rating,
+        rating: "auto",
         missed_words: currentMissed,
         turn_role: effectiveTurnRole,
       },
@@ -300,7 +285,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
         session_id: sessionId,
         page_num: currentPage.page_num,
         page_text: currentPage.text,
-        adult_rating: rating,
+        adult_rating: "auto",
         missed_words: currentMissed,
         audio_clip_id: null,
         human_transcript: "",
@@ -310,21 +295,6 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     })();
 
     pendingPageSavesRef.current.push(savePromise);
-  };
-
-  const handleDadRead = () => {
-    if (!page?.audio_url) return;
-    turnRoleRef.current = takeTurns ? "shared" : "parent_turn";
-    soundFx.playTileTap();
-    void player.playUrl(page.audio_url);
-    telemetry.track(childId, {
-      session_id: sessionId,
-      mode: "together",
-      node_id: nodeId,
-      screen: "showtime",
-      event_type: "showtime_dad_read",
-      target_id: `${book.book_id}_p${page.page_num}`,
-    });
   };
 
   const finishStory = async (mode: "auto" | "effort_reward") => {
@@ -370,6 +340,8 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
 
   const handleNextOrFinish = async () => {
     player.stop();
+    recordCurrentPage();
+    soundFx.playStarShine();
     if (!isLastPage) {
       setPageIdx((i) => i + 1);
       return;
@@ -581,6 +553,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                               autoHintOnS1={true}
                               prominentSilentE={true}
                               alwaysShowMacron={true}
+                              disableWordTap={true}
                               activeSegmentIdx={
                                 isTracked ? trackedPos.segmentIdx : null
                               }
@@ -591,7 +564,6 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                                 nodeId,
                                 screen: "showtime",
                               }}
-                              onWordTap={(w) => autoTagTappedWord(w.word)}
                               onPhonemeTap={(_, w) => autoTagTappedWord(w.word)}
                               size={longLine ? "md" : "lg"}
                               className={`${
@@ -671,21 +643,6 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
 
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t-2 border-amber-100 pt-2">
             <div className="flex items-center gap-2">
-              {page.audio_url && (
-                <button
-                  type="button"
-                  onClick={handleDadRead}
-                  className={`tactile-btn flex h-11 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold shadow-sm sm:text-sm ${
-                    pageGraded
-                      ? "bg-sky-500 text-white"
-                      : "border border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100"
-                  }`}
-                >
-                  <Volume2 className="h-4 w-4" />
-                  <span>{pageGraded ? "Hear Page" : "Dad Read 🔊"}</span>
-                </button>
-              )}
-
               <button
                 type="button"
                 aria-pressed={takeTurns}
@@ -713,31 +670,9 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
               </button>
             </div>
 
-            {pageGraded ? (
-              <button
-                type="button"
-                disabled={submittingFinish}
-                onClick={() => void handleNextOrFinish()}
-                className={`tactile-btn kid-target flex h-14 items-center gap-2 rounded-2xl px-6 text-lg font-bold text-white shadow-lg lg:h-16 lg:px-7 lg:text-xl ${
-                  pageRevealed
-                    ? "bg-gradient-to-r from-emerald-400 to-teal-500 ring-4 ring-emerald-200"
-                    : "bg-gradient-to-r from-pink-500 to-amber-500"
-                }`}
-              >
-                <span>
-                  {submittingFinish
-                    ? "Saving..."
-                    : isLastPage
-                      ? "Finish Book!"
-                      : "Next Page"}
-                </span>
-                <ArrowRight className="h-5 w-5 lg:h-6 lg:w-6" />
-              </button>
-            ) : (
-              <span className="text-xs font-bold text-slate-400">
-                Tap any word for help!
-              </span>
-            )}
+            <span className="text-xs font-bold text-slate-400">
+              Tap dots for sounds!
+            </span>
           </div>
         </div>
 
@@ -746,7 +681,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
             key={page.page_num}
             imageUrl={page.image_url}
             alt={`Page ${page.page_num}`}
-            locked={!pageGraded && !pictureUnlocked}
+            locked={!pictureUnlocked}
             onRevealed={() => {
               setPageRevealed(true);
               telemetry.track(childId, {
@@ -762,12 +697,11 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
           />
 
           <div className="shrink-0 rounded-2xl border-2 border-slate-200/80 bg-white/95 px-3 py-2 shadow-md">
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
-                disabled={pageGraded}
                 onClick={() => setShowMissedPicker((v) => !v)}
-                className="tactile-btn flex h-10 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-700 disabled:opacity-50"
+                className="tactile-btn flex h-10 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-700"
               >
                 <span>Tag words</span>
                 {missedWords.length > 0 && (
@@ -777,55 +711,25 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                 )}
               </button>
 
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={pageGraded}
-                  onClick={() => handleAdultGrade("got_it")}
-                  className={`tactile-btn flex h-10 items-center gap-1 rounded-xl px-3 text-xs font-bold shadow-sm sm:px-3.5 sm:text-sm ${
-                    gradedRating === "got_it"
-                      ? "bg-emerald-600 text-white ring-2 ring-emerald-200"
-                      : pageGraded
-                        ? "bg-emerald-50 text-emerald-700 opacity-60"
-                        : "bg-emerald-500 text-white"
-                  }`}
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>Got it</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={pageGraded}
-                  onClick={() => handleAdultGrade("helped")}
-                  className={`tactile-btn flex h-10 items-center gap-1 rounded-xl px-3 text-xs font-bold shadow-sm sm:px-3.5 sm:text-sm ${
-                    gradedRating === "helped"
-                      ? "bg-amber-600 text-white ring-2 ring-amber-200"
-                      : pageGraded
-                        ? "bg-amber-50 text-amber-800 opacity-60"
-                        : "bg-amber-500 text-white"
-                  }`}
-                >
-                  <HelpCircle className="h-4 w-4" />
-                  <span>Helped</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={pageGraded}
-                  onClick={() => handleAdultGrade("tricky")}
-                  className={`tactile-btn flex h-10 items-center gap-1 rounded-xl px-3 text-xs font-bold shadow-sm sm:px-3.5 sm:text-sm ${
-                    gradedRating === "tricky"
-                      ? "bg-rose-600 text-white ring-2 ring-rose-200"
-                      : pageGraded
-                        ? "bg-rose-50 text-rose-700 opacity-60"
-                        : "bg-rose-500 text-white"
-                  }`}
-                >
-                  <XCircle className="h-4 w-4" />
-                  <span>Tricky</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={submittingFinish}
+                onClick={() => void handleNextOrFinish()}
+                className={`tactile-btn kid-target flex h-11 items-center gap-2 rounded-xl px-5 text-sm font-bold text-white shadow-md sm:h-12 sm:px-6 sm:text-base ${
+                  pageRevealed || pictureUnlocked
+                    ? "bg-gradient-to-r from-emerald-400 to-teal-500 ring-2 ring-emerald-200"
+                    : "bg-gradient-to-r from-pink-500 to-amber-500"
+                }`}
+              >
+                <span>
+                  {submittingFinish
+                    ? "Saving..."
+                    : isLastPage
+                      ? "Finish Book!"
+                      : "Next Page"}
+                </span>
+                <ArrowRight className="h-4 w-4 sm:h-5 sm:w-5" />
+              </button>
             </div>
 
             {showMissedPicker && (

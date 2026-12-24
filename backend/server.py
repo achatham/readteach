@@ -514,8 +514,11 @@ def complete_profile_lesson(
 def log_showtime_page(child_id: str, book_id: str, body: ShowtimePageRequest) -> dict[str, Any]:
     if book_id not in BOOK_BY_ID:
         raise HTTPException(status_code=404, detail=f"Unknown book_id '{book_id}'")
-    if body.adult_rating not in {"got_it", "helped", "tricky"}:
-        raise HTTPException(status_code=400, detail="adult_rating must be 'got_it', 'helped', or 'tricky'")
+    if body.adult_rating not in {"got_it", "helped", "tricky", "auto"}:
+        raise HTTPException(
+            status_code=400,
+            detail="adult_rating must be 'got_it', 'helped', 'tricky', or 'auto'",
+        )
     if body.turn_role not in {"child", "parent_turn", "shared"}:
         raise HTTPException(status_code=400, detail="turn_role must be 'child', 'parent_turn', or 'shared'")
 

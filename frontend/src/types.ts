@@ -300,7 +300,7 @@ export interface ShowtimePageRequest {
   session_id: string;
   page_num: number;
   page_text: string;
-  adult_rating: "got_it" | "helped" | "tricky";
+  adult_rating: "got_it" | "helped" | "tricky" | "auto";
   missed_words: string[];
   audio_clip_id: string | null;
   human_transcript: string;
