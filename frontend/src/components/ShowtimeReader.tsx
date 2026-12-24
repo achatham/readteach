@@ -89,13 +89,15 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   const [spotlightLineIdx, setSpotlightLineIdx] = useState(0);
   const [takeTurns, setTakeTurns] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
-  const [sliderGeo, setSliderGeo] = useState<MeasuredSliderGeometry | null>(null);
+  const [sliderGeos, setSliderGeos] = useState<Array<MeasuredSliderGeometry | null>>([]);
+  const [completedRows, setCompletedRows] = useState<number[]>([]);
 
   const pendingPageSavesRef = useRef<Promise<unknown>[]>([]);
   const showtimeRecStartedRef = useRef(false);
   const gradedPagesRef = useRef<Set<number>>(new Set());
+  const completedRowsRef = useRef<Set<number>>(new Set());
   const turnRoleRef = useRef<"child" | "parent_turn" | "shared">("child");
-  const sliderContainerRef = useRef<HTMLDivElement | null>(null);
+  const rowContainerRefs = useRef<Array<HTMLDivElement | null>>([]);
   const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
   const page = book.pages[pageIdx];
@@ -124,7 +126,27 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     if (current.length > 0) {
       groups.push({ lineIndex: groups.length, tokens: current });
     }
-    return groups;
+
+    // Split any long sentence into balanced single-line visual rows so each row
+    // gets its own aligned SoundSlider directly underneath its words.
+    const MAX_WORDS_PER_ROW = 6;
+    const rows: SentenceLineGroup[] = [];
+    for (const group of groups) {
+      const n = group.tokens.length;
+      if (n <= MAX_WORDS_PER_ROW) {
+        rows.push({ lineIndex: rows.length, tokens: group.tokens });
+      } else {
+        const numRows = Math.ceil(n / MAX_WORDS_PER_ROW);
+        const perRow = Math.ceil(n / numRows);
+        for (let i = 0; i < n; i += perRow) {
+          rows.push({
+            lineIndex: rows.length,
+            tokens: group.tokens.slice(i, i + perRow),
+          });
+        }
+      }
+    }
+    return rows;
   }, [tokens]);
 
   useEffect(() => {
@@ -157,6 +179,8 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     setShowMissedPicker(false);
     setTrackedPos(null);
     setSpotlightLineIdx(0);
+    setCompletedRows([]);
+    completedRowsRef.current = new Set();
     turnRoleRef.current = takeTurns ? "shared" : "child";
 
     const label = `Page ${page.page_num}: ${page.text}`;
@@ -185,16 +209,24 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     });
   }, [curtainOpen, pageIdx, page, childId, sessionId, nodeId, book.book_id]);
 
-  const fallbackStepCount = useMemo(() => countTrackableUnits(tokens), [tokens]);
+  const fallbackStepCounts = useMemo(
+    () => sentenceLines.map((line) => countTrackableUnits(line.tokens.map((t) => t.tok))),
+    [sentenceLines]
+  );
 
-  // Measure horizontal word & letter spans against the SoundSlider rail
+  // Measure horizontal word & letter spans against each visual row's own SoundSlider rail
   useLayoutEffect(() => {
     wordRefs.current.length = tokens.length;
+    rowContainerRefs.current.length = sentenceLines.length;
     const measure = () => {
-      const container = sliderContainerRef.current;
-      if (!container || tokens.length === 0) return;
-      const geo = measureSentenceSliderGeometry(container, wordRefs.current);
-      setSliderGeo(geo);
+      if (sentenceLines.length === 0) return;
+      const nextGeos = sentenceLines.map((line, rowIdx) => {
+        const container = rowContainerRefs.current[rowIdx];
+        if (!container) return null;
+        const rowWordEls = line.tokens.map(({ globalIdx }) => wordRefs.current[globalIdx] ?? null);
+        return measureSentenceSliderGeometry(container, rowWordEls);
+      });
+      setSliderGeos(nextGeos);
     };
 
     measure();
@@ -202,17 +234,20 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     if (typeof document !== "undefined" && document.fonts?.ready) {
       document.fonts.ready.then(measure).catch(() => undefined);
     }
-    const container = sliderContainerRef.current;
     const ro =
       typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-    if (ro && container) ro.observe(container);
+    if (ro) {
+      rowContainerRefs.current.forEach((el) => {
+        if (el) ro.observe(el);
+      });
+    }
     window.addEventListener("resize", measure);
     return () => {
       window.cancelAnimationFrame(rafId);
       ro?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [curtainOpen, page?.page_num, page?.text, tokens.length]);
+  }, [curtainOpen, page?.page_num, page?.text, tokens.length, sentenceLines]);
 
   const autoTagTappedWord = (rawWord: string) => {
     if (pageGraded) return;
@@ -492,31 +527,36 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3 overflow-hidden md:grid-cols-12 lg:gap-5">
         <div className="flex min-h-0 flex-col justify-between overflow-hidden rounded-[2rem] border-4 border-white bg-white/95 p-3 shadow-xl md:col-span-6 lg:p-6">
           <div className="scroll-contain flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-1">
-            <div
-              ref={sliderContainerRef}
-              className="inline-flex max-w-full flex-col items-stretch gap-2"
-            >
-              <div className="flex flex-col gap-2">
-                {sentenceLines.map((line) => {
-                  const isActiveLine =
-                    sentenceLines.length === 1 ||
-                    activeLineFromSlider === line.lineIndex;
-                  const longLine = line.tokens.length >= 7;
-                  const veryLongLine = line.tokens.length >= 10;
+            <div className="flex w-full flex-col items-stretch gap-3">
+              {sentenceLines.map((line, rowIdx) => {
+                const isActiveLine =
+                  sentenceLines.length === 1 ||
+                  activeLineFromSlider === line.lineIndex;
+                const rowGeo = sliderGeos[rowIdx] ?? null;
+                const rowDone = completedRows.includes(rowIdx);
+                const longLine = line.tokens.length >= 6;
 
-                  return (
+                return (
+                  <div
+                    key={`line-${page.page_num}-${line.lineIndex}`}
+                    ref={(el) => {
+                      rowContainerRefs.current[rowIdx] = el;
+                    }}
+                    onClick={() => setSpotlightLineIdx(line.lineIndex)}
+                    className={`flex w-full flex-col items-stretch gap-1 rounded-2xl px-2 py-1.5 transition-all duration-200 ${
+                      sentenceLines.length > 1
+                        ? isActiveLine
+                          ? "bg-amber-50/80 opacity-100 ring-2 ring-amber-200/80"
+                          : rowDone
+                            ? "opacity-85 hover:opacity-100"
+                            : "cursor-pointer opacity-55 hover:opacity-85"
+                        : ""
+                    }`}
+                  >
                     <div
-                      key={`line-${page.page_num}-${line.lineIndex}`}
-                      onClick={() => setSpotlightLineIdx(line.lineIndex)}
-                      className={`flex flex-wrap items-baseline ${
-                        veryLongLine ? "gap-x-1.5" : "gap-x-2"
-                      } gap-y-1.5 rounded-2xl px-7 py-1 transition-all duration-200 ${
-                        sentenceLines.length > 1
-                          ? isActiveLine
-                            ? "bg-amber-50/80 opacity-100 ring-2 ring-amber-200/80"
-                            : "cursor-pointer opacity-45 hover:opacity-80"
-                          : ""
-                      }`}
+                      className={`flex flex-nowrap items-baseline justify-start ${
+                        longLine ? "gap-x-1.5" : "gap-x-2"
+                      } px-5 pt-1 pb-1`}
                     >
                       {line.tokens.map(({ tok, globalIdx }) => {
                         const clean = cleanWordToken(tok.word);
@@ -532,7 +572,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                             ref={(el) => {
                               wordRefs.current[globalIdx] = el;
                             }}
-                            className={`inline-flex ${
+                            className={`inline-flex shrink-0 ${
                               isParentTurnWord ? "opacity-55" : ""
                             }`}
                           >
@@ -555,11 +595,9 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                               onPhonemeTap={(_, w) => autoTagTappedWord(w.word)}
                               size={longLine ? "md" : "lg"}
                               className={`${
-                                veryLongLine
-                                  ? "!text-lg sm:!text-xl lg:!text-[24px]"
-                                  : longLine
-                                    ? "!text-xl sm:!text-2xl lg:!text-[30px]"
-                                    : ""
+                                longLine
+                                  ? "!text-2xl sm:!text-3xl lg:!text-[32px]"
+                                  : ""
                               } ${
                                 isTracked
                                   ? "rounded-2xl bg-amber-50/95 ring-2 ring-amber-300/90 transition-colors duration-150"
@@ -570,42 +608,64 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                         );
                       })}
                     </div>
-                  );
-                })}
-              </div>
 
-              <div className="mt-1 shrink-0 pb-1">
-                <SoundSlider
-                  steps={sliderGeo?.stepSpans.length ?? fallbackStepCount}
-                  stepSpans={sliderGeo?.stepSpans}
-                  wordSpans={sliderGeo?.wordSpans}
-                  mode="sentence"
-                  resetKey={`${book.book_id}-${page.page_num}`}
-                  onProgress={(idx) => {
-                    if (idx === null || !sliderGeo?.stepSpans[idx]) {
-                      setTrackedPos(null);
-                      return;
-                    }
-                    const span = sliderGeo.stepSpans[idx];
-                    setTrackedPos({
-                      wordIdx: span.wordIdx,
-                      segmentIdx: span.segmentIdx,
-                    });
-                  }}
-                  onComplete={() => {
-                    setTrackedPos(null);
-                    setPictureUnlocked(true);
-                    telemetry.track(childId, {
-                      session_id: sessionId,
-                      mode: "together",
-                      node_id: nodeId,
-                      screen: "showtime",
-                      event_type: "sound_slider_complete",
-                      target_id: `${book.book_id}_p${page.page_num}`,
-                    });
-                  }}
-                />
-              </div>
+                    <div className="shrink-0">
+                      <SoundSlider
+                        steps={rowGeo?.stepSpans.length ?? fallbackStepCounts[rowIdx] ?? 1}
+                        stepSpans={rowGeo?.stepSpans}
+                        wordSpans={rowGeo?.wordSpans}
+                        mode="sentence"
+                        resetKey={`${book.book_id}-${page.page_num}-r${rowIdx}`}
+                        onProgress={(idx) => {
+                          if (idx === null || !rowGeo?.stepSpans[idx]) {
+                            setTrackedPos((prev) =>
+                              prev && line.tokens.some((t) => t.globalIdx === prev.wordIdx)
+                                ? null
+                                : prev
+                            );
+                            return;
+                          }
+                          const span = rowGeo.stepSpans[idx];
+                          const tokEntry = line.tokens[span.wordIdx];
+                          if (!tokEntry) return;
+                          setSpotlightLineIdx(line.lineIndex);
+                          setTrackedPos({
+                            wordIdx: tokEntry.globalIdx,
+                            segmentIdx: span.segmentIdx,
+                          });
+                        }}
+                        onComplete={() => {
+                          setTrackedPos(null);
+                          if (!completedRowsRef.current.has(rowIdx)) {
+                            const nextSet = new Set(completedRowsRef.current);
+                            nextSet.add(rowIdx);
+                            completedRowsRef.current = nextSet;
+                            setCompletedRows(Array.from(nextSet));
+                            if (nextSet.size >= sentenceLines.length) {
+                              setPictureUnlocked(true);
+                              telemetry.track(childId, {
+                                session_id: sessionId,
+                                mode: "together",
+                                node_id: nodeId,
+                                screen: "showtime",
+                                event_type: "sound_slider_complete",
+                                target_id: `${book.book_id}_p${page.page_num}`,
+                              });
+                            } else {
+                              const nextIdx = sentenceLines.findIndex(
+                                (_, i) => !nextSet.has(i)
+                              );
+                              if (nextIdx >= 0) {
+                                setSpotlightLineIdx(sentenceLines[nextIdx].lineIndex);
+                              }
+                            }
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
