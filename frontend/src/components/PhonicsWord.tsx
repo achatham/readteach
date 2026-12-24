@@ -595,7 +595,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
                 </svg>
               )}
 
-              {/* Tappable phoneme dot underneath grapheme at S3 (out of flow, clears descenders) */}
+              {/* Tappable phoneme dot underneath grapheme at S3 (out of flow, clears descenders at every font size) */}
               {showDot &&
                 (interactive ? (
                   <button
@@ -603,36 +603,36 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
                     disabled={!seg.audio_url}
                     aria-label={`Sound ${seg.grapheme_id}`}
                     onClick={(e) => handleDotTap(e, seg, idx)}
-                    className={`tappable absolute -bottom-[0.68em] left-1/2 flex h-[0.62em] min-h-[36px] w-[0.62em] min-w-[36px] -translate-x-1/2 items-center justify-center rounded-full focus:outline-none ${
+                    className={`tappable absolute top-[calc(100%+0.14em)] left-1/2 flex h-[0.6em] min-h-[28px] w-[0.9em] min-w-[20px] -translate-x-1/2 items-start justify-center rounded-full pt-[0.04em] focus:outline-none ${
                       seg.audio_url ? "cursor-pointer" : "pointer-events-none"
                     }`}
                   >
                     <span
-                      className={`block h-[10px] w-[10px] rounded-full transition-transform duration-150 ${
+                      className={`block h-[0.24em] min-h-[6px] max-h-[10px] w-[0.24em] min-w-[6px] max-w-[10px] rounded-full transition-transform duration-150 ${
                         seg.kind === "digraph"
-                          ? "bg-teal-500 ring-2 ring-teal-200"
+                          ? "bg-teal-500 ring-[1.5px] ring-teal-200"
                           : seg.kind === "long_vowel_target"
-                            ? "bg-rose-500 ring-2 ring-rose-200"
+                            ? "bg-rose-500 ring-[1.5px] ring-rose-200"
                             : seg.kind === "short_vowel"
-                              ? "bg-violet-500 ring-2 ring-violet-200"
-                              : "bg-amber-500 ring-2 ring-amber-200"
+                              ? "bg-violet-500 ring-[1.5px] ring-violet-200"
+                              : "bg-amber-500 ring-[1.5px] ring-amber-200"
                       } ${activeDotIdx === idx || isActiveSeg ? "scale-150 brightness-110" : ""}`}
                     />
                   </button>
                 ) : (
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute -bottom-[0.58em] left-1/2 flex h-[0.46em] w-[0.46em] -translate-x-1/2 items-center justify-center"
+                    className="pointer-events-none absolute top-[calc(100%+0.18em)] left-1/2 flex -translate-x-1/2 items-center justify-center"
                   >
                     <span
-                      className={`block h-[10px] w-[10px] rounded-full ${
+                      className={`block h-[0.24em] min-h-[6px] max-h-[10px] w-[0.24em] min-w-[6px] max-w-[10px] rounded-full ${
                         seg.kind === "digraph"
-                          ? "bg-teal-500 ring-2 ring-teal-200"
+                          ? "bg-teal-500 ring-[1.5px] ring-teal-200"
                           : seg.kind === "long_vowel_target"
-                            ? "bg-rose-500 ring-2 ring-rose-200"
+                            ? "bg-rose-500 ring-[1.5px] ring-rose-200"
                             : seg.kind === "short_vowel"
-                              ? "bg-violet-500 ring-2 ring-violet-200"
-                              : "bg-amber-500 ring-2 ring-amber-200"
+                              ? "bg-violet-500 ring-[1.5px] ring-violet-200"
+                              : "bg-amber-500 ring-[1.5px] ring-amber-200"
                       }`}
                     />
                   </span>
