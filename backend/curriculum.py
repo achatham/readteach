@@ -11,7 +11,7 @@ PHONEME_IDS: tuple[str, ...] = (
     "s", "t", "p", "n", "m", "d", "g", "c", "k", "r", "h", "b", "f", "l",
     "w", "j", "v", "x", "y", "z",
     "a", "e", "i", "o", "u",
-    "sh", "ch", "ck", "ll", "ss", "ff", "a_e",
+    "sh", "ch", "th", "ck", "ll", "ss", "ff", "a_e",
 )
 
 SINGLE_VOWELS = frozenset({"a", "e", "i", "o", "u"})
@@ -19,7 +19,7 @@ SINGLE_CONSONANTS = frozenset({
     "s", "t", "p", "n", "m", "d", "g", "c", "k", "r", "h", "b", "f", "l",
     "w", "j", "v", "x", "y", "z",
 })
-DIGRAPHS: tuple[str, ...] = ("sh", "ch", "ck", "ll", "ss", "ff")
+DIGRAPHS: tuple[str, ...] = ("sh", "ch", "th", "ck", "ll", "ss", "ff")
 VALID_SEGMENT_KINDS = frozenset({
     "consonant",
     "short_vowel",
@@ -39,6 +39,7 @@ EXPLICIT_DEC_ALLOWLIST = frozenset({"and"})
 BOOK_SPECIAL_WORDS: dict[str, int] = {
     "shell": 1,  # sh + e + ll
     "chick": 3,  # ch + i + ck
+    "thick": 4,  # th + i + ck
 }
 
 NON_MAGIC_E_EXCEPTIONS = frozenset({"have", "are"})
@@ -48,6 +49,7 @@ DRILL_GRAPHEMES_BY_UNIT: dict[int, frozenset[str]] = {
     1: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh"}),
     2: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e"}),
     3: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e", "ch"}),
+    4: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e", "ch", "th"}),
 }
 
 PROMPT_AUDIO_TEXTS: dict[str, str] = {
@@ -121,6 +123,7 @@ VIDEOS: list[dict[str, Any]] = [
     {"skill_id": "sh", "unit": 1, "first_node_id": "u1_l1", "title": "S + H = Sh!", "video_url": "/api/media/videos/sh.mp4"},
     {"skill_id": "a_e", "unit": 2, "first_node_id": "u2_l1", "title": "Magic E Makes A Say Ā!", "video_url": "/api/media/videos/a_e.mp4"},
     {"skill_id": "ch", "unit": 3, "first_node_id": "u3_l1", "title": "C + H = Ch!", "video_url": "/api/media/videos/ch.mp4"},
+    {"skill_id": "th", "unit": 4, "first_node_id": "u4_l1", "title": "T + H = Th!", "video_url": "/api/media/videos/th.mp4"},
 ]
 
 REWARD_VIDEOS: list[dict[str, str]] = [
@@ -266,6 +269,10 @@ NODES: list[dict[str, Any]] = [
     {"node_id": "u3_l2", "unit": 3, "title": "Chick & Chat", "skill_id": "ch", "node_type": "solo", "intro_video_url": None, "book_id": None},
     {"node_id": "u3_l3", "unit": 3, "title": "Ship vs. Chip", "skill_id": "ch", "node_type": "solo", "intro_video_url": None, "book_id": None},
     {"node_id": "u3_show", "unit": 3, "title": "Chick Chat on the Ship", "skill_id": "ch", "node_type": "showtime", "intro_video_url": None, "book_id": "book_u3"},
+    {"node_id": "u4_l1", "unit": 4, "title": "Path & Bath", "skill_id": "th", "node_type": "solo", "intro_video_url": "/api/media/videos/th.mp4", "book_id": None},
+    {"node_id": "u4_l2", "unit": 4, "title": "Thin & With", "skill_id": "th", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u4_l3", "unit": 4, "title": "Digraph Dash", "skill_id": "th", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u4_show", "unit": 4, "title": "The Bath on the Path", "skill_id": "th", "node_type": "showtime", "intro_video_url": None, "book_id": "book_u4"},
 ]
 NODE_BY_ID: dict[str, dict[str, Any]] = {n["node_id"]: n for n in NODES}
 
@@ -402,6 +409,8 @@ def infer_word_skill_id(word: str) -> str | None:
     gids = {seg["grapheme_id"] for seg in segments}
     if "a_e" in gids:
         return "a_e"
+    if "th" in gids:
+        return "th"
     if "ch" in gids:
         return "ch"
     if "sh" in gids:
@@ -589,6 +598,24 @@ RAW_SWITCH_IT_CHAINS: dict[str, dict[str, Any]] = {
         "words": ["dish", "wish", "fish", "fin", "chin", "chip"],
         "extra_tiles": ["ch", "sh", "s"],
         "lesson_start": 3,
+    },
+    "u4_l1": {
+        "chain_id": "u4_chain_1",
+        "skill_id": "th",
+        "words": ["bad", "bat", "bath", "path", "math", "mash"],
+        "extra_tiles": ["th", "sh", "d"],
+    },
+    "u4_l2": {
+        "chain_id": "u4_chain_2",
+        "skill_id": "th",
+        "words": ["pin", "tin", "thin", "then", "them", "hem"],
+        "extra_tiles": ["th", "sh", "ch"],
+    },
+    "u4_l3": {
+        "chain_id": "u4_chain_3",
+        "skill_id": "th",
+        "words": ["dish", "dash", "mash", "math", "path", "bath"],
+        "extra_tiles": ["th", "sh", "d"],
     },
 }
 
@@ -795,6 +822,24 @@ WORD_DOORS_BY_NODE: dict[str, list[WordDoorSpec]] = {
         WordDoorSpec("ch", "chop", (("shop", "ch->sh"), ("cop", "ch->c"))),
         WordDoorSpec("ch", "rich", (("rip", "ch->p"), ("dish", "ch->sh"))),
     ],
+    "u4_l1": [
+        WordDoorSpec("th", "bath", (("bash", "th->sh"), ("bat", "th->t"))),
+        WordDoorSpec("th", "path", (("pat", "th->t"), ("rash", "th->sh"))),
+        WordDoorSpec("th", "math", (("mash", "th->sh"), ("mat", "th->t"))),
+        WordDoorSpec("cvc_bd", "big", (("dig", "b->d"), ("bag", "i->a"))),
+    ],
+    "u4_l2": [
+        WordDoorSpec("th", "thin", (("tin", "th->t"), ("shin", "th->sh"))),
+        WordDoorSpec("th", "then", (("ten", "th->t"), ("than", "e->a"))),
+        WordDoorSpec("th", "this", (("his", "th->h"), ("thin", "s->n"))),
+        WordDoorSpec("sh", "dish", (("fish", "d->f"), ("dash", "i->a"))),
+    ],
+    "u4_l3": [
+        WordDoorSpec("th", "with", (("wish", "th->sh"), ("win", "th->n"))),
+        WordDoorSpec("th", "that", (("chat", "th->ch"), ("hat", "th->h"))),
+        WordDoorSpec("th", "moth", (("mop", "th->p"), ("pot", "th->t"))),
+        WordDoorSpec("ch", "rich", (("dish", "ch->sh"), ("rip", "ch->p"))),
+    ],
 }
 
 CONFUSION_TAG_LOOKUP: dict[tuple[str, str], str] = {}
@@ -939,6 +984,38 @@ SILLY_SENTENCES: list[dict[str, Any]] = [
         "text": "Pam and a fun chick chat at the gate!",
         "distractor_scenes": ["silly_u3_gus_mim_cake", "silly_u3_pip_chest"],
     },
+    {
+        "sentence_id": "s_u4_1",
+        "unit": 4,
+        "skill_id": "th",
+        "scene_id": "silly_u4_gus_bath",
+        "text": "Gus takes a fun bath in a big dish!",
+        "distractor_scenes": ["silly_u4_pam_path", "silly_u4_pip_math"],
+    },
+    {
+        "sentence_id": "s_u4_2",
+        "unit": 4,
+        "skill_id": "th",
+        "scene_id": "silly_u4_pam_path",
+        "text": "Pam has a red moth on that path!",
+        "distractor_scenes": ["silly_u4_gus_bath", "silly_u4_chick_bath"],
+    },
+    {
+        "sentence_id": "s_u4_3",
+        "unit": 4,
+        "skill_id": "th",
+        "scene_id": "silly_u4_pip_math",
+        "text": "Pip sits on a thick mat with Mim!",
+        "distractor_scenes": ["silly_u4_gus_bath", "silly_u4_chick_bath"],
+    },
+    {
+        "sentence_id": "s_u4_4",
+        "unit": 4,
+        "skill_id": "th",
+        "scene_id": "silly_u4_chick_bath",
+        "text": "Then a thin chick hops in the bath!",
+        "distractor_scenes": ["silly_u4_pam_path", "silly_u4_pip_math"],
+    },
 ]
 
 SILLY_BY_ID: dict[str, dict[str, Any]] = {s["sentence_id"]: s for s in SILLY_SENTENCES}
@@ -954,6 +1031,9 @@ NODE_SILLY_IDS: dict[str, list[str]] = {
     "u3_l1": ["s_u3_1", "s_u3_2"],
     "u3_l2": ["s_u3_3", "s_u3_4"],
     "u3_l3": ["s_u3_1", "s_u3_3"],
+    "u4_l1": ["s_u4_1", "s_u4_2"],
+    "u4_l2": ["s_u4_3", "s_u4_4"],
+    "u4_l3": ["s_u4_1", "s_u4_4"],
 }
 
 
@@ -1033,6 +1113,19 @@ MINI_BOOKS: list[dict[str, Any]] = [
             "Gus and Mim chop a rich cake in a dish.",
             "Pip has a big red box on the ship.",
             "The chick, Pip, Pam, Gus, and Mim chat! Much fun!",
+        ],
+    },
+    {
+        "book_id": "book_u4",
+        "title": "The Bath on the Path",
+        "unit": 4,
+        "skill_id": "th",
+        "pages": [
+            "Pam has a big red bath on that fun path.",
+            "Gus and Mim hop in with a dish and a ship!",
+            "Then a thin moth sits on a thick mat!",
+            "This chick chats with Pip and Gus on the path.",
+            "Pip, Pam, Gus, Mim, and the chick hop on that path! Much fun!",
         ],
     },
 ]
@@ -1184,12 +1277,12 @@ def get_all_curriculum_words() -> list[str]:
 
 def validate_curriculum() -> dict[str, Any]:
     """Validate book word counts, strict L55 decodability, segment integrity, and 1-grapheme chains."""
-    if len(NODES) != 12:
-        raise ValueError(f"Expected 12 map nodes, got {len(NODES)}")
-    if len(SILLY_SENTENCES) != 12:
-        raise ValueError(f"Expected 12 silly sentences, got {len(SILLY_SENTENCES)}")
-    if len(MINI_BOOKS) != 3:
-        raise ValueError(f"Expected 3 mini-books, got {len(MINI_BOOKS)}")
+    if len(NODES) != 16:
+        raise ValueError(f"Expected 16 map nodes, got {len(NODES)}")
+    if len(SILLY_SENTENCES) != 16:
+        raise ValueError(f"Expected 16 silly sentences, got {len(SILLY_SENTENCES)}")
+    if len(MINI_BOOKS) != 4:
+        raise ValueError(f"Expected 4 mini-books, got {len(MINI_BOOKS)}")
     if len(STICKERS) != 8 or len(PROPS) != 4 or len(COMPANIONS) != 4:
         raise ValueError("Canonical reward/companion counts mismatch CONTRACT.md")
 

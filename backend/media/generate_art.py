@@ -161,6 +161,19 @@ def build_static_specs() -> list[ArtSpec]:
         ),
         ArtSpec(
             group="realms",
+            rel_path="realms/realm_4.png",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide panoramic children's storybook scene of Cozy Thimble Garden: a magical sunny garden path "
+                "with oversized pastel stepping stones, glowing teal and mint flowerbeds, a whimsical wooden bubble "
+                "bath tub shaped like a giant teacup surrounded by floating iridescent soap bubbles, and warm fairy "
+                "lanterns. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
             rel_path="realms/sticker_castle.png",
             aspect_ratio="16:9",
             target_size=(1280, 720),
@@ -471,6 +484,46 @@ def build_static_specs() -> list[ArtSpec]:
                 + STYLE_BIBLE
             ),
         ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u4_gus_bath.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} laughing happily while taking a silly bubble bath inside a giant pastel porcelain soup dish overflowing with fluffy soap bubbles and a tiny rubber duck. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u4_pam_path.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PAM} kneeling happily beside a sunny cobblestone garden path pointing in delight at a cute fuzzy bright red cartoon moth fluttering above the flowers. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u4_pip_math.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PIP} and {CHAR_MIM} sitting together cheerfully on a big thick woven rainbow picnic mat having tea and giggling in a sunny garden. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u4_chick_bath.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                "A funny slim fluffy yellow baby chick wearing a tiny towel hopping joyfully into a sparkling pastel bubble bath tub surrounded by floating rainbow bubbles. "
+                + STYLE_BIBLE
+            ),
+        ),
     ]
     return specs
 
@@ -483,9 +536,10 @@ def build_book_specs() -> list[ArtSpec]:
         "book_u1": "Setting: sunny Rainbow Meadow, turquoise creek, bright red toy wooden ship, giant pink seashell, and cozy wooden fish shop.",
         "book_u2": "Setting: Fairy Cake Castle beside a sparkling lake, pastel garden gate, glowing crystal cave, and sunny wooden crate.",
         "book_u3": "Setting: wooden toy ship deck and cozy Fuzzy Puppet Theater with warm lantern lights.",
+        "book_u4": "Setting: Cozy Thimble Garden with a sunny stepping-stone path, big red bubble bath tub, thick rainbow mat, cute red moth, and fluffy baby chick.",
     }
     specs: list[ArtSpec] = []
-    for book_id in ("book_u1", "book_u2", "book_u3"):
+    for book_id in ("book_u1", "book_u2", "book_u3", "book_u4"):
         book = BOOK_BY_ID.get(book_id)
         if not book:
             continue
