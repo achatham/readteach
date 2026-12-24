@@ -292,7 +292,25 @@ export const ParentLab: React.FC<ParentLabProps> = ({
             <span>Back to Map</span>
           </button>
           <div>
-            <h1 className="text-xl font-bold text-stone-900">ReadQuest Parent Lab</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-bold text-stone-900">ReadQuest Parent Lab</h1>
+              <span
+                className="rounded-md bg-stone-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-stone-500 ring-1 ring-stone-200"
+                title={`Build ${typeof __READQUEST_BUILD_ID__ === "string" ? __READQUEST_BUILD_ID__ : "dev"}`}
+              >
+                {typeof __READQUEST_BUILT_AT__ === "string"
+                  ? `Built ${new Date(__READQUEST_BUILT_AT__).toLocaleString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}`
+                  : "dev"}
+                {typeof __READQUEST_BUILD_ID__ === "string" && __READQUEST_BUILD_ID__ !== "dev"
+                  ? ` · ${__READQUEST_BUILD_ID__.slice(-8)}`
+                  : ""}
+              </span>
+            </div>
             <p className="text-xs text-stone-500">
               Adaptive Scaffolding, Multimodal Judge & Speech Clip Labeling
             </p>

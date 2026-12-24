@@ -43,15 +43,17 @@ function readquestPwaBuildPlugin(buildId: string): Plugin {
 }
 
 export default defineConfig(({ command }) => {
+  const builtAt = new Date().toISOString();
   const buildId =
     command === "build"
       ? process.env.READQUEST_BUILD_ID ||
-        `${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${crypto.randomBytes(4).toString("hex")}`
+        `${builtAt.replace(/[-:.TZ]/g, "").slice(0, 14)}-${crypto.randomBytes(4).toString("hex")}`
       : "dev";
 
   return {
     define: {
       __READQUEST_BUILD_ID__: JSON.stringify(buildId),
+      __READQUEST_BUILT_AT__: JSON.stringify(builtAt),
     },
     plugins: [react(), tailwindcss(), readquestPwaBuildPlugin(buildId)],
     server: {
