@@ -908,6 +908,89 @@ def render_ch_video(client, out_path: Path) -> None:
     _encode_video(draw_frame, stereo, out_path, "ch")
 
 
+# ---------------------------------------------------------------------------
+# Episode 4: th.mp4 ("T + H = Th!")
+# ---------------------------------------------------------------------------
+
+def render_th_video(client, out_path: Path) -> None:
+    bg = _make_stage_backdrop((216, 250, 240), (226, 244, 255), (20, 148, 136))
+    spr_t = _make_letter_sprite("t", (14, 165, 160), font_size=210)
+    spr_h = _make_letter_sprite("h", (64, 184, 128), font_size=210)
+    spr_th = _make_letter_sprite("th", (15, 118, 110), font_size=210)
+    card_font = _load_font(86, bold=True)
+    title_font = _load_font(44, bold=True)
+
+    cue_1 = _ensure_cue_mp3(client, "th_cue_1", "T and H blow warm bubbles together!")
+
+    def draw_frame(idx: int) -> Image.Image:
+        t = idx / FPS
+        frame = bg.copy()
+        draw = ImageDraw.Draw(frame)
+        _draw_twinkle_stars(draw, t, seed=44)
+
+        draw.rounded_rectangle([390, 26, 890, 90], radius=32, fill=(255, 252, 244), outline=(15, 118, 110), width=5)
+        draw.text((640, 58), "t + h = th", font=title_font, fill=(48, 42, 68), anchor="mm")
+
+        if t < 5.6:
+            u_t = _ease_out_back(t / 0.65)
+            u_h = _ease_out_back((t - 1.1) / 0.65) if t >= 1.1 else 0.0
+            join = _ease_in_out((t - 3.0) / 2.3) if t >= 3.0 else 0.0
+            cx_t = 340 + join * 225
+            cx_h = 940 - join * 225
+            if u_t > 0.01:
+                _paste_character_letter(frame, spr_t, cx_t, 415 - abs(math.sin(t * 7.0)) * 22.0 - (1.0 - u_t) * 165, look_dx=0.8, mouth_open=0.8 if (0.5 <= t <= 1.1) else 0.0)
+            if u_h > 0.01:
+                _paste_character_letter(frame, spr_h, cx_h, 395 - abs(math.sin(t * 7.0 + 1.0)) * 22.0 - (1.0 - u_h) * 165, look_dx=-0.8, mouth_open=0.8 if (1.6 <= t <= 2.2) else 0.0)
+        elif t < 10.2:
+            # Phase 2: th floats gently blowing iridescent bubbles across the garden
+            bob = math.sin(t * 4.5) * 18.0
+            _paste_character_letter(frame, spr_th, 420, 390 + bob, scale_x=0.92, scale_y=0.92, mouth_open=0.6 if int(t * 2) % 2 == 0 else 0.0)
+            _draw_tie_bar(draw, 290, 550, 508 + bob, color=(20, 184, 166))
+            for b_idx in range(6):
+                age = (t - 5.6 - b_idx * 0.65) % 2.6
+                if t > 5.6 + b_idx * 0.25:
+                    bx = 590 + age * 210.0 + math.sin(age * 4.0 + b_idx) * 20.0
+                    by = 380 - age * 70.0 + math.cos(age * 3.0 + b_idx) * 25.0
+                    br = 22 + (b_idx % 3) * 12
+                    draw.ellipse([bx - br, by - br, bx + br, by + br], fill=(220, 252, 252), outline=(45, 212, 191), width=4)
+                    draw.ellipse([bx - br * 0.55, by - br * 0.55, bx - br * 0.2, by - br * 0.2], fill=(255, 255, 255))
+        else:
+            # Phase 3: th word cards ('bath', 'path', 'thin')
+            _paste_character_letter(frame, spr_th, 220, 390 + math.sin(t * 4.0) * 10.0, scale_x=0.80, scale_y=0.80)
+            _draw_tie_bar(draw, 110, 330, 495 + math.sin(t * 4.0) * 10.0, color=(20, 184, 166))
+
+            if t < 11.7:
+                u = _ease_out_back((t - 10.2) / 0.4)
+                _draw_word_card(frame, card_font, "bath", (2, 4), 820, 390, scale=u, accent=(15, 118, 110))
+            elif t < 13.3:
+                u = _ease_out_back((t - 11.7) / 0.4)
+                _draw_word_card(frame, card_font, "path", (2, 4), 820, 390, scale=u, accent=(14, 165, 160))
+            else:
+                u = _ease_out_back((t - 13.3) / 0.4)
+                _draw_word_card(frame, card_font, "thin", (0, 2), 820, 390, scale=u, accent=(64, 184, 128))
+
+        return frame
+
+    notes = [392.00, 440.00, 523.25, 659.25, 587.33, 523.25, 440.00, 392.00]
+    sfx = [
+        (0.45, _synth_boing(260, 500), -0.5),
+        (1.55, _synth_boing(240, 470), 0.5),
+    ]
+    voices = [
+        (0.45, AUDIO_DIR / "phonemes" / "t.mp3"),
+        (1.55, AUDIO_DIR / "phonemes" / "h.mp3"),
+        (2.70, cue_1),
+        (6.40, AUDIO_DIR / "phonemes" / "th.mp3"),
+        (7.60, AUDIO_DIR / "phonemes" / "th.mp3"),
+        (8.80, AUDIO_DIR / "phonemes" / "th.mp3"),
+        (10.30, AUDIO_DIR / "words" / "bath.mp3"),
+        (11.80, AUDIO_DIR / "words" / "path.mp3"),
+        (13.40, AUDIO_DIR / "words" / "thin.mp3"),
+    ]
+    stereo = _mix_stereo_track(notes, sfx, voices)
+    _encode_video(draw_frame, stereo, out_path, "th")
+
+
 def _encode_video(
     frame_fn: Callable[[int], Image.Image],
     stereo: np.ndarray,
@@ -1011,8 +1094,9 @@ def main() -> int:
         "sh": render_sh_video,
         "a_e": render_ae_video,
         "ch": render_ch_video,
+        "th": render_th_video,
     }
-    targets = [s.strip() for s in args.only.split(",")] if args.only else ["sh", "a_e", "ch"]
+    targets = [s.strip() for s in args.only.split(",")] if args.only else ["sh", "a_e", "ch", "th"]
     client = create_client()
 
     for skill_id in targets:

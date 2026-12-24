@@ -48,23 +48,28 @@ interface WorldMapProps {
   musicActive?: boolean;
 }
 
-// 12 stepping-stone positions (% x, % y) curving playfully across the 3 realms
+// 16 stepping-stone positions (% x, % y) curving playfully across the 4 realms
 const NODE_COORDS: { x: number; y: number }[] = [
-  // Unit 1: Rainbow Meadow (left third)
-  { x: 8, y: 66 },
-  { x: 16, y: 42 },
-  { x: 23, y: 64 },
-  { x: 30, y: 36 },
-  // Unit 2: Fairy Cake Castle (middle third)
-  { x: 41, y: 58 },
-  { x: 49, y: 34 },
-  { x: 56, y: 60 },
-  { x: 63, y: 34 },
-  // Unit 3: Fuzzy Puppet Theater (right third)
-  { x: 73, y: 58 },
-  { x: 81, y: 35 },
-  { x: 88, y: 62 },
-  { x: 93, y: 33 },
+  // Unit 1: Rainbow Meadow (0-25%)
+  { x: 5.5, y: 66 },
+  { x: 11, y: 40 },
+  { x: 16.5, y: 64 },
+  { x: 21.5, y: 36 },
+  // Unit 2: Fairy Cake Castle (25-50%)
+  { x: 30, y: 58 },
+  { x: 35.5, y: 34 },
+  { x: 41, y: 60 },
+  { x: 46, y: 34 },
+  // Unit 3: Fuzzy Puppet Theater (50-75%)
+  { x: 55, y: 58 },
+  { x: 60.5, y: 35 },
+  { x: 66, y: 62 },
+  { x: 71, y: 33 },
+  // Unit 4: Cozy Thimble Garden (75-100%)
+  { x: 80, y: 60 },
+  { x: 85.5, y: 36 },
+  { x: 91, y: 62 },
+  { x: 95, y: 34 },
 ];
 
 const DANCE_OPTIONS: DanceStyle[] = ["rainbow_twirl", "muppet_wiggle", "fairy_spin"];
@@ -400,9 +405,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
   return (
     <div className="safe-area-shell relative flex h-full w-full flex-col overflow-hidden bg-gradient-to-b from-[#bae6fd] via-[#fef3c7] to-[#fde68a]">
-      {/* 3 Illustrated Realm Backdrops blended side-by-side with soft feathered seams */}
+      {/* 4 Illustrated Realm Backdrops blended side-by-side with soft feathered seams */}
       <div className="pointer-events-none absolute inset-0">
-        <div className="grid h-full w-full grid-cols-3 opacity-80">
+        <div className="grid h-full w-full grid-cols-4 opacity-80">
           <div className="relative overflow-hidden">
             <img
               src="/api/media/art/realms/realm_1.png"
@@ -427,14 +432,26 @@ export const WorldMap: React.FC<WorldMapProps> = ({
             />
             <div className="absolute inset-0 bg-gradient-to-b from-indigo-200/35 via-transparent to-amber-950/15" />
           </div>
+          <div className="relative overflow-hidden">
+            <img
+              src="/api/media/art/realms/realm_4.png"
+              alt=""
+              className="h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-teal-200/35 via-transparent to-emerald-950/15" />
+          </div>
         </div>
         <div
           aria-hidden="true"
-          className="absolute inset-y-0 left-[33.33%] w-16 -translate-x-1/2 bg-gradient-to-r from-transparent via-amber-50/70 to-transparent"
+          className="absolute inset-y-0 left-[25%] w-14 -translate-x-1/2 bg-gradient-to-r from-transparent via-amber-50/70 to-transparent"
         />
         <div
           aria-hidden="true"
-          className="absolute inset-y-0 left-[66.67%] w-16 -translate-x-1/2 bg-gradient-to-r from-transparent via-pink-50/70 to-transparent"
+          className="absolute inset-y-0 left-[50%] w-14 -translate-x-1/2 bg-gradient-to-r from-transparent via-pink-50/70 to-transparent"
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-y-0 left-[75%] w-14 -translate-x-1/2 bg-gradient-to-r from-transparent via-teal-50/70 to-transparent"
         />
       </div>
 

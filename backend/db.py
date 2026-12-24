@@ -27,6 +27,7 @@ INITIAL_SKILLS: list[tuple[str, float, int]] = [
     ("sh", 0.15, 3),
     ("a_e", 0.65, 3),
     ("ch", 0.10, 3),
+    ("th", 0.10, 3),
 ]
 
 ORDERED_NODE_IDS: list[str] = [
@@ -42,9 +43,13 @@ ORDERED_NODE_IDS: list[str] = [
     "u3_l2",
     "u3_l3",
     "u3_show",
+    "u4_l1",
+    "u4_l2",
+    "u4_l3",
+    "u4_show",
 ]
 
-BOOK_IDS: list[str] = ["book_u1", "book_u2", "book_u3"]
+BOOK_IDS: list[str] = ["book_u1", "book_u2", "book_u3", "book_u4"]
 
 SEED_PROFILES: list[tuple[str, str, str]] = [
     ("iris", "Iris", "pam"),
