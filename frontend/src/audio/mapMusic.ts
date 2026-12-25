@@ -122,6 +122,7 @@ class MapMusicPlayer {
   private masterGain: GainNode | null = null;
   private schedulerId: number | null = null;
   private isPlaying = false;
+  private isBackgrounded = false;
   private muted = false;
   private trackIndex = 0;
   private stepIndex = 0;
@@ -180,15 +181,30 @@ class MapMusicPlayer {
     }
   }
 
+  private startScheduler(): void {
+    if (this.schedulerId !== null) return;
+    this.schedulerId = window.setInterval(() => this.schedule(), 60);
+  }
+
+  private stopScheduler(): void {
+    if (this.schedulerId !== null) {
+      window.clearInterval(this.schedulerId);
+      this.schedulerId = null;
+    }
+  }
+
   private attachUnlockListener(): void {
     if (this.unlockListenerAttached) return;
     this.unlockListenerAttached = true;
     const unlock = () => {
-      if (this.ctx && this.ctx.state === "suspended") {
-        this.ctx.resume().catch(() => undefined);
-      }
-      if (this.isPlaying && this.ctx && this.nextNoteTime < this.ctx.currentTime) {
-        this.nextNoteTime = this.ctx.currentTime + 0.05;
+      if (this.isPlaying && !this.isBackgrounded && !document.hidden && !this.muted) {
+        if (this.ctx && this.ctx.state === "suspended") {
+          this.ctx.resume().catch(() => undefined);
+        }
+        if (this.ctx && this.nextNoteTime < this.ctx.currentTime) {
+          this.nextNoteTime = this.ctx.currentTime + 0.05;
+        }
+        this.startScheduler();
       }
       window.removeEventListener("pointerdown", unlock);
       window.removeEventListener("keydown", unlock);
@@ -198,38 +214,84 @@ class MapMusicPlayer {
     window.addEventListener("keydown", unlock, { passive: true });
   }
 
+  private pauseForBackground = (): void => {
+    this.isBackgrounded = true;
+    this.stopScheduler();
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(0, now);
+    }
+    if (this.ctx && this.ctx.state === "running") {
+      this.ctx.suspend().catch(() => undefined);
+    }
+  };
+
+  private resumeFromBackground = (): void => {
+    if (document.hidden) return;
+    this.isBackgrounded = false;
+    if (!this.isPlaying || this.muted || !this.ctx) return;
+
+    if (this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(1, now, 0.05);
+    }
+    if (this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => undefined);
+    }
+    this.nextNoteTime = this.ctx.currentTime + 0.08;
+    this.startScheduler();
+  };
+
   private handleVisibilityChange = (): void => {
-    if (!this.ctx) return;
     if (document.hidden) {
-      if (this.ctx.state === "running") {
-        this.ctx.suspend().catch(() => undefined);
-      }
-    } else if (this.isPlaying && !this.muted) {
-      if (this.ctx.state === "suspended") {
-        this.ctx.resume().catch(() => undefined);
-      }
-      this.nextNoteTime = this.ctx.currentTime + 0.08;
+      this.pauseForBackground();
+    } else {
+      this.resumeFromBackground();
     }
   };
 
   private handlePageHide = (): void => {
-    if (this.ctx && this.ctx.state === "running") {
-      this.ctx.suspend().catch(() => undefined);
-    }
+    this.pauseForBackground();
+  };
+
+  private handleFreeze = (): void => {
+    this.pauseForBackground();
+  };
+
+  private handleBlur = (): void => {
+    this.pauseForBackground();
+  };
+
+  private handleFocus = (): void => {
+    this.resumeFromBackground();
+  };
+
+  private handlePageShow = (): void => {
+    this.resumeFromBackground();
   };
 
   private attachLifecycleListeners(): void {
     if (this.lifecycleAttached) return;
     this.lifecycleAttached = true;
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
+    document.addEventListener("freeze", this.handleFreeze);
     window.addEventListener("pagehide", this.handlePageHide);
+    window.addEventListener("pageshow", this.handlePageShow);
+    window.addEventListener("blur", this.handleBlur);
+    window.addEventListener("focus", this.handleFocus);
   }
 
   private detachLifecycleListeners(): void {
     if (!this.lifecycleAttached) return;
     this.lifecycleAttached = false;
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
+    document.removeEventListener("freeze", this.handleFreeze);
     window.removeEventListener("pagehide", this.handlePageHide);
+    window.removeEventListener("pageshow", this.handlePageShow);
+    window.removeEventListener("blur", this.handleBlur);
+    window.removeEventListener("focus", this.handleFocus);
   }
 
   start(): void {
@@ -238,23 +300,36 @@ class MapMusicPlayer {
     if (!ctx) return;
 
     this.isPlaying = true;
+    this.isBackgrounded = document.hidden;
     this.attachLifecycleListeners();
-    if (ctx.state === "suspended" && !document.hidden) {
-      ctx.resume().catch(() => undefined);
-      this.attachUnlockListener();
-    }
 
-    this.nextNoteTime = ctx.currentTime + 0.08;
-    this.schedulerId = window.setInterval(() => this.schedule(), 60);
+    if (!document.hidden && !this.muted) {
+      if (this.masterGain) {
+        const now = ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(1, now);
+      }
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => undefined);
+        this.attachUnlockListener();
+      }
+      this.nextNoteTime = ctx.currentTime + 0.08;
+      this.startScheduler();
+    } else {
+      this.pauseForBackground();
+    }
     this.notify();
   }
 
   stop(): void {
     this.isPlaying = false;
+    this.isBackgrounded = false;
     this.detachLifecycleListeners();
-    if (this.schedulerId !== null) {
-      window.clearInterval(this.schedulerId);
-      this.schedulerId = null;
+    this.stopScheduler();
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(0, now);
     }
     if (this.ctx && this.ctx.state === "running") {
       this.ctx.suspend().catch(() => undefined);
@@ -272,9 +347,15 @@ class MapMusicPlayer {
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 1, now, 0.04);
-      if (!this.muted && this.ctx.state === "suspended") {
-        this.ctx.resume().catch(() => undefined);
+      if (this.muted) {
+        this.masterGain.gain.setTargetAtTime(0, now, 0.04);
+      } else if (this.isPlaying && !this.isBackgrounded && !document.hidden) {
+        this.masterGain.gain.setTargetAtTime(1, now, 0.04);
+        if (this.ctx.state === "suspended") {
+          this.ctx.resume().catch(() => undefined);
+        }
+        this.nextNoteTime = this.ctx.currentTime + 0.06;
+        this.startScheduler();
       }
     }
     this.notify();
@@ -292,7 +373,7 @@ class MapMusicPlayer {
   }
 
   private schedule(): void {
-    if (!this.isPlaying || !this.ctx || !this.masterGain) return;
+    if (!this.isPlaying || this.muted || this.isBackgrounded || !this.ctx || !this.masterGain) return;
     if (document.hidden || this.ctx.state !== "running") return;
 
     const lookahead = 0.2;
