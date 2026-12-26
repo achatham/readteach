@@ -2,14 +2,14 @@
 #
 # GitHub repository Actions variables (Settings -> Secrets and variables -> Actions -> Variables):
 #   - GCP_WIF_PROVIDER:
-#       projects/610799471666/locations/global/workloadIdentityPools/github/providers/github-actions
+#       projects/729002373956/locations/global/workloadIdentityPools/github/providers/github-actions
 #   - GCP_DEPLOY_SA:
-#       github-deploy@readteach-294.iam.gserviceaccount.com
+#       github-deploy@readquest-294.iam.gserviceaccount.com
 #
 # WIF attribute condition restricts token exchange strictly to:
 #   assertion.repository == 'achatham/readteach' && assertion.ref == 'refs/heads/main'
 #
-# Required IAM roles on github-deploy@readteach-294.iam.gserviceaccount.com:
+# Required IAM roles on github-deploy@readquest-294.iam.gserviceaccount.com:
 #   - roles/run.admin
 #   - roles/artifactregistry.writer
 #   - roles/cloudbuild.builds.editor
@@ -17,7 +17,7 @@
 #   - roles/firebaserules.admin
 #   - roles/datastore.indexAdmin
 #   - roles/serviceusage.serviceUsageConsumer
-#   - roles/iam.serviceAccountUser (scoped to readteach-api@readteach-294.iam.gserviceaccount.com)
+#   - roles/iam.serviceAccountUser (scoped to readteach-api@readquest-294.iam.gserviceaccount.com)
 
 name: Deploy ReadQuest (Cloud Run + Firebase Hosting)
 
@@ -35,12 +35,12 @@ permissions:
   id-token: write
 
 env:
-  GCP_PROJECT_ID: readteach-294
+  GCP_PROJECT_ID: readquest-294
   GCP_REGION: us-west1
   AR_REPO: readteach
   CLOUD_RUN_SERVICE: readteach-api
-  CLOUD_RUN_SA: readteach-api@readteach-294.iam.gserviceaccount.com
-  GCS_BUCKET: readteach-294-media
+  CLOUD_RUN_SA: readteach-api@readquest-294.iam.gserviceaccount.com
+  GCS_BUCKET: readquest-294-media
 
 jobs:
   test:

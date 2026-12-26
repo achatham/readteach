@@ -16,6 +16,7 @@ SESSION_COOKIE_NAME = "__session"
 SESSION_COOKIE_MAX_AGE_SECONDS = 14 * 24 * 60 * 60  # 14 days
 DEFAULT_ALLOWED_EMAILS: tuple[str, ...] = (
     "andrew@andrewchatham.com",
+    "chatham@gmail.com",
     "cipress@gmail.com",
     "truman.chatham@gmail.com",
     "iris.chatham@gmail.com",

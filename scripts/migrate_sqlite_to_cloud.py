@@ -10,7 +10,7 @@ Examples:
     python3 scripts/migrate_sqlite_to_cloud.py --dry-run
 
     # Migrate everything (Firestore + GCS media/clips):
-    python3 scripts/migrate_sqlite_to_cloud.py --project readteach-294 --bucket readteach-294-media
+    python3 scripts/migrate_sqlite_to_cloud.py --project readquest-294 --bucket readquest-294-media
 
     # Verify cloud state matches SQLite + local media/clips:
     python3 scripts/migrate_sqlite_to_cloud.py --verify
@@ -43,8 +43,8 @@ from backend.store import (
 
 DEFAULT_SOURCE_DATA_DIR = Path("/home/chatham/src/readteach/data")
 DEFAULT_SOURCE_DB_PATH = DEFAULT_SOURCE_DATA_DIR / "readteach.db"
-DEFAULT_PROJECT = "readteach-294"
-DEFAULT_BUCKET = "readteach-294-media"
+DEFAULT_PROJECT = "readquest-294"
+DEFAULT_BUCKET = "readquest-294-media"
 
 ACTIVE_MEDIA_SUBDIRS: tuple[str, ...] = ("art", "audio", "videos")
 SKIPPED_DIR_NAMES: frozenset[str] = frozenset({"reward_gallery_v2", "_preview", "reward_samples"})
@@ -172,16 +172,39 @@ def collect_local_media_files(data_dir: Path) -> list[tuple[Path, str, int, str]
     return items
 
 
-def _load_optional_credentials(use_firebase_cli_token: bool) -> Any:
+def _load_optional_credentials(use_firebase_cli_token: bool, firebase_account: str | None = None) -> Any:
     if not use_firebase_cli_token:
         return None
     token_file = Path.home() / ".config" / "configstore" / "firebase-tools.json"
     if not token_file.is_file():
         raise FileNotFoundError(f"firebase-tools config not found at {token_file}")
     cfg = json.loads(token_file.read_text(encoding="utf-8"))
-    access_token = (cfg.get("tokens") or {}).get("access_token")
+
+    tokens: dict[str, Any] = {}
+    if firebase_account:
+        target = firebase_account.strip().lower()
+        primary_email = str((cfg.get("user") or {}).get("email") or "").strip().lower()
+        if primary_email == target:
+            tokens = cfg.get("tokens") or {}
+        else:
+            for entry in cfg.get("additionalAccounts") or []:
+                email = str((entry.get("user") or {}).get("email") or "").strip().lower()
+                if email == target:
+                    tokens = entry.get("tokens") or {}
+                    break
+            else:
+                raise RuntimeError(
+                    f"Account {firebase_account!r} not found in {token_file}; run `npx firebase-tools login:add` first"
+                )
+    else:
+        tokens = cfg.get("tokens") or {}
+
+    access_token = tokens.get("access_token")
     if not access_token:
-        raise RuntimeError("No access_token in firebase-tools.json; run `npx firebase-tools projects:list` first")
+        acct_flag = f" --account {firebase_account}" if firebase_account else ""
+        raise RuntimeError(
+            f"No access_token in firebase-tools.json; run `npx firebase-tools projects:list{acct_flag}` first"
+        )
     from google.oauth2.credentials import Credentials
 
     return Credentials(token=access_token)
@@ -455,6 +478,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Use OAuth access token from ~/.config/configstore/firebase-tools.json if ADC is absent",
     )
+    parser.add_argument(
+        "--firebase-account",
+        default=None,
+        help="Account email to read from ~/.config/configstore/firebase-tools.json (checks primary user + additionalAccounts)",
+    )
     args = parser.parse_args(argv)
 
     if args.firestore_only and args.media_only:
@@ -485,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, indent=2))
         return 0
 
-    creds = _load_optional_credentials(args.use_firebase_cli_token)
+    creds = _load_optional_credentials(args.use_firebase_cli_token, args.firebase_account)
 
     firestore_client = None
     storage_client = None

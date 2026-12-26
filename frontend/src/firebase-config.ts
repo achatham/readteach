@@ -1,6 +1,6 @@
 import type { FirebaseOptions } from "firebase/app";
 
-// Public Firebase Web SDK config for the readteach-294 (ReadQuest) project.
+// Public Firebase Web SDK config for the readquest-294 (ReadQuest) project.
 // These values are public by design (they identify the project, not secrets);
 // access control is enforced by the Cloud Run backend email allowlist and
 // default-deny Firestore rules.
@@ -10,12 +10,12 @@ const DEFAULT_FIREBASE_CONFIG: Required<
     "apiKey" | "authDomain" | "projectId" | "storageBucket" | "messagingSenderId" | "appId"
   >
 > = {
-  apiKey: "AIzaSyCF5vZKvhlgNUvzIX_sfOxAXZH54CVuRCg",
-  authDomain: "readteach-294.firebaseapp.com",
-  projectId: "readteach-294",
-  storageBucket: "readteach-294.firebasestorage.app",
-  messagingSenderId: "610799471666",
-  appId: "1:610799471666:web:8313395cb720a3df6c002b",
+  apiKey: "AIzaSyBzwz2SY0kxFYDw5FpjcTWtEdW51y83XcM",
+  authDomain: "readquest-294.firebaseapp.com",
+  projectId: "readquest-294",
+  storageBucket: "readquest-294.firebasestorage.app",
+  messagingSenderId: "729002373956",
+  appId: "1:729002373956:web:88d18e49ef7f13c2cfdd11",
 };
 
 const env = import.meta.env;
