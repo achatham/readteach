@@ -280,10 +280,17 @@ _MAGIC_E_RE = re.compile(r"^([a-z]*)a([bcdfghjklmnpqrstvwxz])e(s?)$")
 _TOKEN_STRIP_RE = re.compile(r"^([^A-Za-z]*?)([A-Za-z]+)([^A-Za-z]*?)$")
 
 
+WORD_AUDIO_VERSIONS: dict[str, int] = {
+    "a": 2,
+    "fin": 2,
+}
+
+
 def _word_audio_url(word: str) -> str:
     lower = word.lower()
-    if lower == "a":
-        return "/api/media/audio/words/a.mp3?v=2"
+    ver = WORD_AUDIO_VERSIONS.get(lower)
+    if ver is not None:
+        return f"/api/media/audio/words/{lower}.mp3?v={ver}"
     return f"/api/media/audio/words/{lower}.mp3"
 
 

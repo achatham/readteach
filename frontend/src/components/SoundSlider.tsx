@@ -350,18 +350,22 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
               left: `${progress * 100}%`,
               transform: "translate(-50%, -50%)",
             }}
-            className={`absolute top-1/2 flex h-14 w-14 items-center justify-center rounded-full border-4 border-white shadow-lg transition-transform duration-150 ${
+            className={`absolute top-1/2 flex items-center justify-center rounded-full border-4 border-white shadow-lg transition-transform duration-150 ${
+              mode === "sentence"
+                ? "h-11 w-11 sm:h-12 sm:w-12"
+                : "h-14 w-14"
+            } ${
               completed
                 ? "scale-105 bg-gradient-to-br from-emerald-400 to-teal-500 text-white ring-4 ring-emerald-200"
                 : isSliding
-                  ? "scale-115 bg-gradient-to-br from-pink-500 to-amber-400 text-white ring-6 ring-amber-200/80"
+                  ? `${mode === "sentence" ? "scale-110 ring-4" : "scale-115 ring-6"} bg-gradient-to-br from-pink-500 to-amber-400 text-white ring-amber-200/80`
                   : progress === 0
                     ? "animate-pulse bg-gradient-to-br from-amber-300 to-pink-400 text-white ring-4 ring-amber-200/70"
                     : "bg-gradient-to-br from-amber-400 to-pink-500 text-white"
             }`}
           >
             <Star
-              className={`h-7 w-7 ${
+              className={`${mode === "sentence" ? "h-6 w-6" : "h-7 w-7"} ${
                 completed || isSliding ? "fill-white" : "fill-amber-100"
               }`}
             />

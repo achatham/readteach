@@ -182,8 +182,8 @@ def available_word_audio_set() -> set[str]:
 
 def _word_audio_url(word: str) -> str:
     lower = word.lower()
-    if lower == "a":
-        return "/api/media/audio/words/a.mp3?v=2"
+    if lower in {"a", "fin"}:
+        return f"/api/media/audio/words/{lower}.mp3?v=2"
     return f"/api/media/audio/words/{lower}.mp3"
 
 

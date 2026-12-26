@@ -82,6 +82,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   const [takeTurns, setTakeTurns] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [sliderGeos, setSliderGeos] = useState<Array<MeasuredSliderGeometry | null>>([]);
+  const [rowFontSizes, setRowFontSizes] = useState<Array<number | null>>([]);
   const [completedRows, setCompletedRows] = useState<number[]>([]);
 
   const pendingPageSavesRef = useRef<Promise<unknown>[]>([]);
@@ -90,6 +91,8 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   const completedRowsRef = useRef<Set<number>>(new Set());
   const turnRoleRef = useRef<"child" | "parent_turn" | "shared">("child");
   const rowContainerRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const wordRowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const lastRowWidthsRef = useRef<number[]>([]);
   const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
   const page = book.pages[pageIdx];
@@ -119,22 +122,49 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       groups.push({ lineIndex: groups.length, tokens: current });
     }
 
-    // Split any long sentence into balanced single-line visual rows so each row
-    // gets its own aligned SoundSlider directly underneath its words.
-    const MAX_WORDS_PER_ROW = 6;
+    // Split any long sentence into balanced single-line visual rows (by word count and
+    // character budget) so every word stays fully visible above its aligned SoundSlider.
+    const MAX_WORDS_PER_ROW = 5;
+    const MAX_CHARS_PER_ROW = 21;
     const rows: SentenceLineGroup[] = [];
     for (const group of groups) {
       const n = group.tokens.length;
-      if (n <= MAX_WORDS_PER_ROW) {
+      const totalChars = group.tokens.map((t) => t.tok.word).join(" ").length;
+      if (n <= MAX_WORDS_PER_ROW && totalChars <= MAX_CHARS_PER_ROW) {
         rows.push({ lineIndex: rows.length, tokens: group.tokens });
       } else {
-        const numRows = Math.ceil(n / MAX_WORDS_PER_ROW);
-        const perRow = Math.ceil(n / numRows);
-        for (let i = 0; i < n; i += perRow) {
-          rows.push({
-            lineIndex: rows.length,
-            tokens: group.tokens.slice(i, i + perRow),
-          });
+        const numRows = Math.max(
+          Math.ceil(n / MAX_WORDS_PER_ROW),
+          Math.ceil(totalChars / MAX_CHARS_PER_ROW)
+        );
+        const targetChars = totalChars / numRows;
+        let idx = 0;
+        for (let r = 0; r < numRows && idx < n; r += 1) {
+          const remainingRows = numRows - r;
+          if (remainingRows === 1) {
+            rows.push({
+              lineIndex: rows.length,
+              tokens: group.tokens.slice(idx),
+            });
+            break;
+          }
+          const chunk: { tok: BookPageToken; globalIdx: number }[] = [];
+          let chunkChars = 0;
+          while (idx < n && n - idx > remainingRows - 1) {
+            const nextLen = group.tokens[idx].tok.word.length;
+            const added = chunk.length === 0 ? nextLen : nextLen + 1;
+            if (
+              chunk.length > 0 &&
+              (chunk.length >= MAX_WORDS_PER_ROW ||
+                chunkChars + added > targetChars + 3)
+            ) {
+              break;
+            }
+            chunk.push(group.tokens[idx]);
+            chunkChars += added;
+            idx += 1;
+          }
+          rows.push({ lineIndex: rows.length, tokens: chunk });
         }
       }
     }
@@ -169,6 +199,8 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     setShowMissedPicker(false);
     setTrackedPos(null);
     setSpotlightLineIdx(0);
+    setRowFontSizes([]);
+    lastRowWidthsRef.current = [];
     setCompletedRows([]);
     completedRowsRef.current = new Set();
     turnRoleRef.current = takeTurns ? "shared" : "child";
@@ -204,12 +236,60 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     [sentenceLines]
   );
 
-  // Measure horizontal word & letter spans against each visual row's own SoundSlider rail
+  // Auto-fit wide rows so no word ever clips horizontally, then measure exact letter spans
+  // against each visual row's own SoundSlider rail.
   useLayoutEffect(() => {
     wordRefs.current.length = tokens.length;
     rowContainerRefs.current.length = sentenceLines.length;
+    wordRowRefs.current.length = sentenceLines.length;
+
     const measure = () => {
       if (sentenceLines.length === 0) return;
+
+      let widthGrew = false;
+      sentenceLines.forEach((_, rowIdx) => {
+        const w = wordRowRefs.current[rowIdx]?.clientWidth ?? 0;
+        const prevW = lastRowWidthsRef.current[rowIdx] ?? 0;
+        if (prevW > 0 && w > prevW + 6) {
+          widthGrew = true;
+        }
+        if (w > 0) {
+          lastRowWidthsRef.current[rowIdx] = w;
+        }
+      });
+      if (widthGrew && rowFontSizes.some((s) => s !== null)) {
+        setRowFontSizes([]);
+        return;
+      }
+
+      let fitChanged = false;
+      const nextFonts: Array<number | null> = sentenceLines.map((_, rowIdx) => {
+        const currentOverride = rowFontSizes[rowIdx] ?? null;
+        const wordRow = wordRowRefs.current[rowIdx];
+        if (!wordRow || wordRow.clientWidth <= 40) return currentOverride;
+        const overflow = wordRow.scrollWidth - wordRow.clientWidth;
+        if (overflow <= 1) return currentOverride;
+
+        const sampleWord = wordRow.querySelector<HTMLElement>("[data-word]");
+        const curPx =
+          currentOverride ??
+          (sampleWord ? parseFloat(window.getComputedStyle(sampleWord).fontSize) : 36);
+        if (!Number.isFinite(curPx) || curPx <= 18) return currentOverride;
+
+        const targetWidth = Math.max(40, wordRow.clientWidth - 6);
+        const fitted = Math.max(18, Math.floor(curPx * (targetWidth / wordRow.scrollWidth)));
+        if (fitted < curPx) {
+          fitChanged = true;
+          return fitted;
+        }
+        return currentOverride;
+      });
+
+      if (fitChanged) {
+        setRowFontSizes(nextFonts);
+        return;
+      }
+
       const nextGeos = sentenceLines.map((line, rowIdx) => {
         const container = rowContainerRefs.current[rowIdx];
         if (!container) return null;
@@ -237,7 +317,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       ro?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [curtainOpen, page?.page_num, page?.text, tokens.length, sentenceLines]);
+  }, [curtainOpen, page?.page_num, page?.text, tokens.length, sentenceLines, rowFontSizes]);
 
   const autoTagTappedWord = (rawWord: string) => {
     const clean = cleanWordToken(rawWord);
@@ -499,14 +579,16 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3 overflow-hidden md:grid-cols-12 lg:gap-5">
         <div className="flex min-h-0 flex-col justify-between overflow-hidden rounded-[2rem] border-4 border-white bg-white/95 p-3 shadow-xl md:col-span-6 lg:p-6">
           <div className="scroll-contain flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-1">
-            <div className="flex w-full flex-col items-stretch gap-3">
+            <div className="flex w-full flex-col items-stretch gap-4 lg:gap-5">
               {sentenceLines.map((line, rowIdx) => {
                 const isActiveLine =
                   sentenceLines.length === 1 ||
                   activeLineFromSlider === line.lineIndex;
                 const rowGeo = sliderGeos[rowIdx] ?? null;
                 const rowDone = completedRows.includes(rowIdx);
-                const longLine = line.tokens.length >= 6;
+                const lineChars = line.tokens.map((t) => t.tok.word).join(" ").length;
+                const longLine = line.tokens.length >= 5 || lineChars >= 17;
+                const fittedFontPx = rowFontSizes[rowIdx] ?? undefined;
 
                 return (
                   <div
@@ -515,7 +597,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                       rowContainerRefs.current[rowIdx] = el;
                     }}
                     onClick={() => setSpotlightLineIdx(line.lineIndex)}
-                    className={`flex w-full flex-col items-stretch gap-1 rounded-2xl px-2 py-1.5 transition-all duration-200 ${
+                    className={`flex w-full flex-col items-stretch gap-3.5 sm:gap-4 rounded-2xl px-2 py-2.5 transition-all duration-200 ${
                       sentenceLines.length > 1
                         ? isActiveLine
                           ? "bg-amber-50/80 opacity-100 ring-2 ring-amber-200/80"
@@ -526,9 +608,12 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                     }`}
                   >
                     <div
-                      className={`flex flex-nowrap items-baseline justify-start ${
+                      ref={(el) => {
+                        wordRowRefs.current[rowIdx] = el;
+                      }}
+                      className={`flex w-full flex-nowrap items-baseline justify-start ${
                         longLine ? "gap-x-1.5" : "gap-x-2"
-                      } px-5 pt-1 pb-1`}
+                      } px-5 pt-1.5 pb-2`}
                     >
                       {line.tokens.map(({ tok, globalIdx }) => {
                         const clean = cleanWordToken(tok.word);
@@ -566,8 +651,9 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                               }}
                               onPhonemeTap={(_, w) => autoTagTappedWord(w.word)}
                               size={longLine ? "md" : "lg"}
+                              fontSizePx={fittedFontPx}
                               className={`${
-                                longLine
+                                longLine && !fittedFontPx
                                   ? "!text-2xl sm:!text-3xl lg:!text-[32px]"
                                   : ""
                               } ${

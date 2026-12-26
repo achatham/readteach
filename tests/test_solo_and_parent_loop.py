@@ -1021,3 +1021,46 @@ def test_vowel_pop_matches_lesson_scaffold_and_sight_a_cache_bust(isolated_env) 
                 assert ch["word_token"]["audio_url"] == "/api/media/audio/words/a.mp3?v=2"
                 assert ch["word_token"]["segments"][0]["audio_url"] == "/api/media/audio/words/a.mp3?v=2"
     assert saw_a, "Expected sight_pop warmup/anchor to include word 'a'"
+
+
+def test_tts_fricative_lead_in_and_fin_cache_bust() -> None:
+    import numpy as np
+
+    from backend.curriculum import build_phonics_word, build_switch_it_chain
+    from backend.media.generate_tts import (
+        WORD_SPOKEN_OVERRIDES,
+        _split_speech_bursts,
+        _trim_and_normalize_array,
+    )
+    from backend.solo import _word_audio_url as solo_word_audio_url
+
+    # 1. 'fin' is cache-busted to ?v=2 across curriculum, Switch-It, and Solo
+    assert build_phonics_word("fin", scaffold_level=3)["audio_url"] == "/api/media/audio/words/fin.mp3?v=2"
+    assert solo_word_audio_url("fin") == "/api/media/audio/words/fin.mp3?v=2"
+    u3_l3_steps = build_switch_it_chain("u3_l3", scaffold_level=3, max_steps=3)
+    fin_steps = [s for s in u3_l3_steps if s["target_word"] == "fin"]
+    assert fin_steps and fin_steps[0]["target_audio_url"] == "/api/media/audio/words/fin.mp3?v=2"
+    assert WORD_SPOKEN_OVERRIDES.get("fin") == "Fin."
+
+    # 2. Quiet voiceless fricative (/f/ ~ 2% of vowel peak) is preserved in burst splitting and trimming,
+    #    and lead_silence_ms prepends clean zero-amplitude lead-in samples.
+    sr = 24000
+    lead_sil = np.zeros(int(sr * 0.20), dtype=np.float32)
+    t_fric = np.arange(int(sr * 0.10), dtype=np.float32)
+    fric = 500.0 * np.sin(2.0 * np.pi * 6000.0 * t_fric / sr)  # ~2% of 25000 vowel peak
+    t_vow = np.arange(int(sr * 0.25), dtype=np.float32)
+    vow = 25000.0 * np.sin(2.0 * np.pi * 300.0 * t_vow / sr)
+    tail_sil = np.zeros(int(sr * 0.20), dtype=np.float32)
+    wave = np.concatenate([lead_sil, fric, vow, tail_sil])
+
+    bursts = _split_speech_bursts(wave, sr, min_sil_ms=230)
+    assert len(bursts) == 1
+    # Burst must include the quiet 100ms fricative + 250ms vowel (at least 350ms)
+    assert len(bursts[0]) / sr >= 0.35
+
+    trimmed = _trim_and_normalize_array(bursts[0], sr, lead_silence_ms=70)
+    pad_samples = int(sr * 0.070)
+    assert float(np.max(np.abs(trimmed[: pad_samples - 1]))) == 0.0
+    # After the 70ms lead-in pad, the quiet fricative onset is preserved before the vowel
+    assert len(trimmed) / sr >= 0.42
+
