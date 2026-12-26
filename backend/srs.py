@@ -873,11 +873,8 @@ def get_active_deck(child_id: str) -> dict[str, Any]:
                     "text": card["word"],
                     "grapheme_id": card["word"].lower(),
                     "kind": "sight",
-                    "audio_url": word_token.get("audio_url") or (
-                        "/api/media/audio/words/a.mp3?v=2"
-                        if card["word"].lower() == "a"
-                        else f"/api/media/audio/words/{card['word'].lower()}.mp3"
-                    ),
+                    "audio_url": word_token.get("audio_url")
+                    or f"/api/media/audio/words/{card['word'].lower()}.mp3",
                 }
             ]
         enriched_cards.append({

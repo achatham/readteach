@@ -87,7 +87,7 @@ def test_phonics_word_cake_and_sight_words() -> None:
                 "text": "c",
                 "grapheme_id": "c",
                 "kind": "consonant",
-                "audio_url": "/api/media/audio/phonemes/c.mp3?v=3",
+                "audio_url": "/api/media/audio/phonemes/c.mp3",
             },
             {
                 "text": "a",
@@ -95,13 +95,13 @@ def test_phonics_word_cake_and_sight_words() -> None:
                 "kind": "long_vowel_target",
                 "macron": "ā",
                 "link_group": 1,
-                "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=3",
+                "audio_url": "/api/media/audio/phonemes/a_e.mp3",
             },
             {
                 "text": "k",
                 "grapheme_id": "k",
                 "kind": "consonant",
-                "audio_url": "/api/media/audio/phonemes/k.mp3?v=3",
+                "audio_url": "/api/media/audio/phonemes/k.mp3",
             },
             {
                 "text": "e",
@@ -119,11 +119,7 @@ def test_phonics_word_cake_and_sight_words() -> None:
         assert sw_tok["is_sight_word"] is True
         assert len(sw_tok["segments"]) == 1
         assert sw_tok["segments"][0]["kind"] == "sight"
-        expected_audio = (
-            "/api/media/audio/words/a.mp3?v=2"
-            if sw.lower() == "a"
-            else f"/api/media/audio/words/{sw.lower()}.mp3"
-        )
+        expected_audio = f"/api/media/audio/words/{sw.lower()}.mp3"
         assert sw_tok["segments"][0]["audio_url"] == expected_audio
 
 
@@ -197,7 +193,7 @@ def test_switch_it_chains_one_grapheme_and_magic_e_tiles() -> None:
                 assert e_tile["grapheme_id"] == "magic_e"
                 assert e_tile["audio_url"] is None
                 assert a_tile["grapheme_id"] == "a_e"
-                assert a_tile["audio_url"] == "/api/media/audio/phonemes/a_e.mp3?v=3"
+                assert a_tile["audio_url"] == "/api/media/audio/phonemes/a_e.mp3"
             else:
                 assert all(t["grapheme_id"] != "magic_e" for t in step["tile_bank"])
 

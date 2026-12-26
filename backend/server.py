@@ -1160,7 +1160,7 @@ def serve_media(subpath: str, request: Request) -> Response:
     return get_media_storage().serve_range(
         request,
         f"media/{subpath}",
-        cache_control="public, max-age=31536000, immutable",
+        cache_control="private, no-cache",
     )
 
 

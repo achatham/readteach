@@ -27,6 +27,7 @@ from backend.curriculum import (
     get_all_curriculum_words,
 )
 from backend.media.gemini_client import create_client, generate_tts_audio
+from backend.storage import GcsMediaStorage, LocalMediaStorage, MediaStorage, get_media_storage
 
 MEDIA_AUDIO_DIR = ROOT_DIR / "data" / "media" / "audio"
 DEFAULT_VOICE = "Leda"
@@ -260,13 +261,13 @@ def _process_phoneme_wav(wav_bytes: bytes, pspec: PhonemeSpec) -> bytes:
     return _array_to_wav(arr, sr)
 
 
-def _encode_mp3_24k(wav_bytes: bytes, dest: Path) -> None:
-    """Convert WAV bytes to normalized 24kHz mono 64kbps MP3 atomically via ffmpeg."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
+def _encode_mp3_24k_bytes(wav_bytes: bytes) -> bytes:
+    """Convert WAV bytes to normalized 24kHz mono 64kbps MP3 bytes via ffmpeg."""
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_in:
         tmp_in.write(wav_bytes)
         in_path = Path(tmp_in.name)
-    tmp_out = dest.with_suffix(".tmp.mp3")
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_out:
+        out_path = Path(tmp_out.name)
     try:
         subprocess.run(
             [
@@ -284,14 +285,34 @@ def _encode_mp3_24k(wav_bytes: bytes, dest: Path) -> None:
                 "libmp3lame",
                 "-b:a",
                 "64k",
-                str(tmp_out),
+                str(out_path),
             ],
             check=True,
         )
-        tmp_out.replace(dest)
+        return out_path.read_bytes()
     finally:
         in_path.unlink(missing_ok=True)
+        out_path.unlink(missing_ok=True)
+
+
+def _encode_mp3_24k(wav_bytes: bytes, dest: Path) -> None:
+    """Convert WAV bytes to normalized 24kHz mono 64kbps MP3 atomically via ffmpeg."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    mp3_bytes = _encode_mp3_24k_bytes(wav_bytes)
+    tmp_out = dest.with_suffix(".tmp.mp3")
+    try:
+        tmp_out.write_bytes(mp3_bytes)
+        tmp_out.replace(dest)
+    finally:
         tmp_out.unlink(missing_ok=True)
+
+
+def is_valid_mp3_bytes(data: bytes | None) -> bool:
+    """Fast sanity check that MP3 bytes are non-trivial and have a valid MP3/ID3 header."""
+    if not data or len(data) < 600:
+        return False
+    hdr = data[:4]
+    return hdr.startswith(b"ID3") or (len(hdr) >= 2 and hdr[0] == 0xFF and (hdr[1] & 0xE0) == 0xE0)
 
 
 def is_valid_mp3(path: Path) -> bool:
@@ -301,6 +322,31 @@ def is_valid_mp3(path: Path) -> bool:
     with path.open("rb") as f:
         hdr = f.read(4)
     return hdr.startswith(b"ID3") or (len(hdr) >= 2 and hdr[0] == 0xFF and (hdr[1] & 0xE0) == 0xE0)
+
+
+def _audio_storage_key(rel_path: str) -> str:
+    return f"media/audio/{rel_path.lstrip('/')}"
+
+
+def _is_cached_mp3(storage: MediaStorage, rel_path: str) -> bool:
+    if isinstance(storage, LocalMediaStorage):
+        return is_valid_mp3(MEDIA_AUDIO_DIR / rel_path)
+    return storage.exists(_audio_storage_key(rel_path), min_size=600)
+
+
+def _write_mp3_to_storage(storage: MediaStorage, rel_path: str, wav_bytes: bytes) -> None:
+    mp3_bytes = _encode_mp3_24k_bytes(wav_bytes)
+    if isinstance(storage, LocalMediaStorage):
+        dest = MEDIA_AUDIO_DIR / rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_out = dest.with_suffix(".tmp.mp3")
+        try:
+            tmp_out.write_bytes(mp3_bytes)
+            tmp_out.replace(dest)
+        finally:
+            tmp_out.unlink(missing_ok=True)
+        return
+    storage.write_bytes(_audio_storage_key(rel_path), mp3_bytes, content_type="audio/mpeg")
 
 
 def build_tts_specs() -> list[TTSSpec]:
@@ -364,20 +410,33 @@ def build_tts_specs() -> list[TTSSpec]:
     return specs
 
 
-def generate_one(client, spec: TTSSpec, force: bool = False) -> tuple[str, str]:
-    dest = MEDIA_AUDIO_DIR / spec.rel_path
-    if not force and is_valid_mp3(dest):
+def generate_one(
+    client,
+    spec: TTSSpec,
+    force: bool = False,
+    storage: MediaStorage | None = None,
+) -> tuple[str, str]:
+    store = storage or get_media_storage()
+    if not force and _is_cached_mp3(store, spec.rel_path):
         return spec.rel_path, "cached"
 
     if spec.phoneme_spec is not None and spec.phoneme_spec.mode == "word_slice":
-        src_mp3 = MEDIA_AUDIO_DIR / "words" / f"{spec.phoneme_spec.prompt_text}.mp3"
-        if is_valid_mp3(src_mp3):
-            raw_f32 = subprocess.check_output(
-                ["ffmpeg", "-loglevel", "error", "-i", str(src_mp3), "-f", "f32le", "-ac", "1", "-ar", "24000", "-"]
-            )
+        src_rel = f"words/{spec.phoneme_spec.prompt_text}.mp3"
+        src_bytes = store.read_bytes(_audio_storage_key(src_rel))
+        if is_valid_mp3_bytes(src_bytes):
+            assert src_bytes is not None
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_src:
+                tmp_src.write(src_bytes)
+                tmp_src_path = Path(tmp_src.name)
+            try:
+                raw_f32 = subprocess.check_output(
+                    ["ffmpeg", "-loglevel", "error", "-i", str(tmp_src_path), "-f", "f32le", "-ac", "1", "-ar", "24000", "-"]
+                )
+            finally:
+                tmp_src_path.unlink(missing_ok=True)
             arr = np.frombuffer(raw_f32, dtype=np.float32).copy() * 26000.0
             wav_bytes = _process_phoneme_wav(_array_to_wav(arr, 24000), spec.phoneme_spec)
-            _encode_mp3_24k(wav_bytes, dest)
+            _write_mp3_to_storage(store, spec.rel_path, wav_bytes)
             return spec.rel_path, "generated"
 
     raw_bytes, mime = generate_tts_audio(
@@ -394,20 +453,26 @@ def generate_one(client, spec: TTSSpec, force: bool = False) -> tuple[str, str]:
         )
         wav_bytes = _array_to_wav(arr, sr)
 
-    _encode_mp3_24k(wav_bytes, dest)
+    _write_mp3_to_storage(store, spec.rel_path, wav_bytes)
     return spec.rel_path, "generated"
 
 
-def generate_word_batch(client, batch: list[TTSSpec], force: bool = False) -> list[tuple[str, str]]:
+def generate_word_batch(
+    client,
+    batch: list[TTSSpec],
+    force: bool = False,
+    storage: MediaStorage | None = None,
+) -> list[tuple[str, str]]:
     """Generate a batch of words in 1 TTS request split cleanly by silence; fallback per-word on mismatch."""
-    todo = [s for s in batch if force or not is_valid_mp3(MEDIA_AUDIO_DIR / s.rel_path)]
+    store = storage or get_media_storage()
+    todo = [s for s in batch if force or not _is_cached_mp3(store, s.rel_path)]
     results: list[tuple[str, str]] = [
         (s.rel_path, "cached") for s in batch if s not in todo
     ]
     if not todo:
         return results
     if len(todo) == 1:
-        results.append(generate_one(client, todo[0], force=force))
+        results.append(generate_one(client, todo[0], force=force, storage=store))
         return results
 
     prompt = "\n...\n".join(s.spoken_text for s in todo) + "."
@@ -421,7 +486,7 @@ def generate_word_batch(client, batch: list[TTSSpec], force: bool = False) -> li
             norm = _trim_and_normalize_array(
                 seg, sr, max_dur_s=None, tail_fade_ms=14, lead_silence_ms=70
             )
-            _encode_mp3_24k(_array_to_wav(norm, sr), MEDIA_AUDIO_DIR / spec.rel_path)
+            _write_mp3_to_storage(store, spec.rel_path, _array_to_wav(norm, sr))
             results.append((spec.rel_path, "generated"))
         return results
 
@@ -431,7 +496,7 @@ def generate_word_batch(client, batch: list[TTSSpec], force: bool = False) -> li
         flush=True,
     )
     for spec in todo:
-        results.append(generate_one(client, spec, force=force))
+        results.append(generate_one(client, spec, force=force, storage=store))
     return results
 
 
@@ -457,6 +522,16 @@ def main() -> int:
         help="Comma-separated groups: all,phonemes,words,sentences,prompts",
     )
     parser.add_argument("--only", default=None, help="Substring filter on relative path.")
+    parser.add_argument(
+        "--gcs-bucket",
+        default=None,
+        help="Optional GCS bucket name (e.g. readquest-294-media) to write audio directly to Cloud Storage.",
+    )
+    parser.add_argument(
+        "--spoken-text",
+        default=None,
+        help="Optional spoken prompt override when regenerating a single matched clip (e.g. 'Fin.').",
+    )
     args = parser.parse_args()
 
     specs = collect_specs(args.group.split(","), only=args.only)
@@ -465,6 +540,25 @@ def main() -> int:
     if not specs:
         print("No matching TTS specs found.")
         return 0
+    if args.spoken_text:
+        if len(specs) != 1:
+            print("--spoken-text requires --only to match exactly 1 clip.", file=sys.stderr)
+            return 2
+        s = specs[0]
+        specs = [
+            TTSSpec(
+                group=s.group,
+                rel_path=s.rel_path,
+                spoken_text=args.spoken_text,
+                phoneme_spec=s.phoneme_spec,
+                voice_name=s.voice_name,
+            )
+        ]
+
+    storage: MediaStorage = (
+        GcsMediaStorage(args.gcs_bucket) if args.gcs_bucket else get_media_storage()
+    )
+    target_desc = f"gs://{args.gcs_bucket}/media/audio" if args.gcs_bucket else type(storage).__name__
 
     client = create_client()
     word_specs = [s for s in specs if s.group == "words"]
@@ -474,7 +568,7 @@ def main() -> int:
         for i in range(0, len(word_specs), max(1, args.batch_size))
     ]
     print(
-        f"Processing {len(specs)} TTS clips ({len(word_batches)} word batches + {len(other_specs)} individual) with {args.workers} workers...",
+        f"Processing {len(specs)} TTS clips into {target_desc} ({len(word_batches)} word batches + {len(other_specs)} individual) with {args.workers} workers...",
         flush=True,
     )
 
@@ -483,11 +577,11 @@ def main() -> int:
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futs: dict = {}
         for batch in word_batches:
-            futs[pool.submit(generate_word_batch, client, batch, args.force)] = [
+            futs[pool.submit(generate_word_batch, client, batch, args.force, storage)] = [
                 s.rel_path for s in batch
             ]
         for spec in other_specs:
-            futs[pool.submit(generate_one, client, spec, args.force)] = [spec.rel_path]
+            futs[pool.submit(generate_one, client, spec, args.force, storage)] = [spec.rel_path]
 
         for fut in as_completed(futs):
             label_list = futs[fut]

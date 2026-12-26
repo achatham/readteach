@@ -1006,24 +1006,24 @@ def test_vowel_pop_matches_lesson_scaffold_and_sight_a_cache_bust(isolated_env) 
         if it["kind"] == "word_choice":
             assert all(ch["word_token"]["scaffold_level"] == 3 for ch in it["choices"])
 
-    # 3. Treasure Words (sight_pop) cache-busts 'a.mp3?v=2' whenever 'a' appears as target or choice
+    # 3. Treasure Words (sight_pop) uses canonical unversioned Cloud Storage URLs (ETag-revalidated)
     sp = client.post("/api/profiles/sandbox/solo/sessions/start", json={"game_type": "sight_pop"})
     assert sp.status_code == 200
     saw_a = False
     for it in sp.json()["items"]:
         if it.get("target_word") == "a":
             saw_a = True
-            assert it["target_audio_url"] == "/api/media/audio/words/a.mp3?v=2"
+            assert it["target_audio_url"] == "/api/media/audio/words/a.mp3"
         for ch in it.get("choices", []):
             if ch["word"] == "a":
                 saw_a = True
-                assert ch["audio_url"] == "/api/media/audio/words/a.mp3?v=2"
-                assert ch["word_token"]["audio_url"] == "/api/media/audio/words/a.mp3?v=2"
-                assert ch["word_token"]["segments"][0]["audio_url"] == "/api/media/audio/words/a.mp3?v=2"
+                assert ch["audio_url"] == "/api/media/audio/words/a.mp3"
+                assert ch["word_token"]["audio_url"] == "/api/media/audio/words/a.mp3"
+                assert ch["word_token"]["segments"][0]["audio_url"] == "/api/media/audio/words/a.mp3"
     assert saw_a, "Expected sight_pop warmup/anchor to include word 'a'"
 
 
-def test_tts_fricative_lead_in_and_fin_cache_bust() -> None:
+def test_tts_fricative_lead_in_and_canonical_media_urls() -> None:
     import numpy as np
 
     from backend.curriculum import build_phonics_word, build_switch_it_chain
@@ -1034,12 +1034,14 @@ def test_tts_fricative_lead_in_and_fin_cache_bust() -> None:
     )
     from backend.solo import _word_audio_url as solo_word_audio_url
 
-    # 1. 'fin' is cache-busted to ?v=2 across curriculum, Switch-It, and Solo
-    assert build_phonics_word("fin", scaffold_level=3)["audio_url"] == "/api/media/audio/words/fin.mp3?v=2"
-    assert solo_word_audio_url("fin") == "/api/media/audio/words/fin.mp3?v=2"
+    # 1. Media URLs stay canonical (no hardcoded ?v=N cache-busters; Cloud Storage ETag handles updates)
+    fin_tok = build_phonics_word("fin", scaffold_level=3)
+    assert fin_tok["audio_url"] == "/api/media/audio/words/fin.mp3"
+    assert all("?v=" not in (seg.get("audio_url") or "") for seg in fin_tok["segments"])
+    assert solo_word_audio_url("fin") == "/api/media/audio/words/fin.mp3"
     u3_l3_steps = build_switch_it_chain("u3_l3", scaffold_level=3, max_steps=3)
     fin_steps = [s for s in u3_l3_steps if s["target_word"] == "fin"]
-    assert fin_steps and fin_steps[0]["target_audio_url"] == "/api/media/audio/words/fin.mp3?v=2"
+    assert fin_steps and fin_steps[0]["target_audio_url"] == "/api/media/audio/words/fin.mp3"
     assert WORD_SPOKEN_OVERRIDES.get("fin") == "Fin."
 
     # 2. Quiet voiceless fricative (/f/ ~ 2% of vowel peak) is preserved in burst splitting and trimming,

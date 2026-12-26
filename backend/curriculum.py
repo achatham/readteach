@@ -280,17 +280,8 @@ _MAGIC_E_RE = re.compile(r"^([a-z]*)a([bcdfghjklmnpqrstvwxz])e(s?)$")
 _TOKEN_STRIP_RE = re.compile(r"^([^A-Za-z]*?)([A-Za-z]+)([^A-Za-z]*?)$")
 
 
-WORD_AUDIO_VERSIONS: dict[str, int] = {
-    "a": 2,
-    "fin": 2,
-}
-
-
 def _word_audio_url(word: str) -> str:
     lower = word.lower()
-    ver = WORD_AUDIO_VERSIONS.get(lower)
-    if ver is not None:
-        return f"/api/media/audio/words/{lower}.mp3?v={ver}"
     return f"/api/media/audio/words/{lower}.mp3"
 
 
@@ -314,7 +305,7 @@ def _segment_prefix(orig_slice: str, lower_slice: str) -> list[dict[str, Any]]:
                 "text": orig_slice[i : i + 2],
                 "grapheme_id": dig,
                 "kind": "digraph",
-                "audio_url": f"/api/media/audio/phonemes/{dig}.mp3?v=3",
+                "audio_url": f"/api/media/audio/phonemes/{dig}.mp3",
             })
             i += 2
             continue
@@ -326,10 +317,10 @@ def _segment_prefix(orig_slice: str, lower_slice: str) -> list[dict[str, Any]]:
                 "text": ch_orig,
                 "grapheme_id": ch_lower,
                 "kind": "short_vowel",
-                "audio_url": f"/api/media/audio/phonemes/{ch_lower}.mp3?v=3",
+                "audio_url": f"/api/media/audio/phonemes/{ch_lower}.mp3",
             })
         else:
-            audio = f"/api/media/audio/phonemes/{ch_lower}.mp3?v=3" if ch_lower in SINGLE_CONSONANTS else None
+            audio = f"/api/media/audio/phonemes/{ch_lower}.mp3" if ch_lower in SINGLE_CONSONANTS else None
             segments.append({
                 "text": ch_orig,
                 "grapheme_id": ch_lower,
@@ -376,14 +367,14 @@ def segment_word(word: str) -> tuple[list[dict[str, Any]], bool]:
                     "kind": "long_vowel_target",
                     "macron": "ā",
                     "link_group": 1,
-                    "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=3",
+                    "audio_url": "/api/media/audio/phonemes/a_e.mp3",
                 })
                 c_lower = lower[c_idx]
                 segments.append({
                     "text": clean[c_idx],
                     "grapheme_id": c_lower,
                     "kind": "consonant",
-                    "audio_url": f"/api/media/audio/phonemes/{c_lower}.mp3?v=3" if c_lower in SINGLE_CONSONANTS else None,
+                    "audio_url": f"/api/media/audio/phonemes/{c_lower}.mp3" if c_lower in SINGLE_CONSONANTS else None,
                 })
                 segments.append({
                     "text": clean[e_idx],
@@ -398,7 +389,7 @@ def segment_word(word: str) -> tuple[list[dict[str, Any]], bool]:
                         "text": clean[s_idx],
                         "grapheme_id": "s",
                         "kind": "consonant",
-                        "audio_url": "/api/media/audio/phonemes/s.mp3?v=3",
+                        "audio_url": "/api/media/audio/phonemes/s.mp3",
                     })
                 return segments, False
 
@@ -499,13 +490,13 @@ def _word_tile_dicts(word: str) -> list[dict[str, Any]]:
         if seg["kind"] == "silent_e":
             tiles.append({"grapheme_id": "magic_e", "text": "e", "audio_url": None})
         elif seg["kind"] == "long_vowel_target":
-            tiles.append({"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=3"})
+            tiles.append({"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3"})
         else:
             gid = seg["grapheme_id"]
             tiles.append({
                 "grapheme_id": gid,
                 "text": seg["text"].lower(),
-                "audio_url": f"/api/media/audio/phonemes/{gid}.mp3?v=3",
+                "audio_url": f"/api/media/audio/phonemes/{gid}.mp3",
             })
     return tiles
 
@@ -515,11 +506,11 @@ def _tile_dict_from_id(tile_id: str) -> dict[str, Any]:
     if tile_id == "magic_e":
         return {"grapheme_id": "magic_e", "text": "e", "audio_url": None}
     if tile_id == "a_e":
-        return {"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3?v=3"}
+        return {"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3"}
     return {
         "grapheme_id": tile_id,
         "text": tile_id,
-        "audio_url": f"/api/media/audio/phonemes/{tile_id}.mp3?v=3",
+        "audio_url": f"/api/media/audio/phonemes/{tile_id}.mp3",
     }
 
 

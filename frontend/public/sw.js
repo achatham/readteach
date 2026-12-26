@@ -1,12 +1,14 @@
 // ReadQuest Service Worker
 // - Network-first for HTML navigation (so fresh deployments reach the client)
-// - Cache-first in MEDIA_CACHE for immutable /api/media/* and /fonts/* assets
+// - ETag-revalidated MEDIA_CACHE for /api/media/* (Cloud Storage is source of truth;
+//   audio revalidates via If-None-Match/304 with offline fallback, art uses stale-while-revalidate)
+// - Cache-first in MEDIA_CACHE for static /fonts/*
 // - Cache-first in SHELL_CACHE for /manifest.webmanifest, /icon.svg, and /assets/*
 // - Passthrough for Firebase Hosting /__/* auth handlers and HTTP Range requests
 // - Emits auth-bounce to window clients on 401/403 from protected /api/* routes
 
 const BUILD_ID = "__READQUEST_BUILD_ID__";
-const MEDIA_CACHE = "readquest-media-v4";
+const MEDIA_CACHE = "readquest-media-v5";
 const SHELL_CACHE = `readquest-shell-${BUILD_ID}`;
 
 self.addEventListener("install", (event) => {
@@ -83,8 +85,35 @@ async function reportApiAuthFailure(url, response) {
   return false;
 }
 
-function isImmutableMedia(url) {
-  return url.pathname.startsWith("/api/media/") || url.pathname.startsWith("/fonts/");
+function isStaticFont(url) {
+  return url.pathname.startsWith("/fonts/");
+}
+
+function isCloudMedia(url) {
+  return url.pathname.startsWith("/api/media/");
+}
+
+function isCloudAudio(url) {
+  return url.pathname.startsWith("/api/media/audio/");
+}
+
+async function fetchMediaWithEtag(url, request, cache, cached) {
+  const headers = new Headers(request.headers);
+  const cachedEtag = cached ? cached.headers.get("ETag") : null;
+  if (cachedEtag) {
+    headers.set("If-None-Match", cachedEtag);
+  }
+  const response = await fetch(new Request(request, { headers, cache: "no-cache" }));
+  if (await reportApiAuthFailure(url, response)) {
+    return response;
+  }
+  if (response.status === 304 && cached) {
+    return cached;
+  }
+  if (response.ok && response.status === 200 && !response.redirected) {
+    cache.put(request, response.clone()).catch(() => undefined);
+  }
+  return response;
 }
 
 function isShellStaticAsset(url) {
@@ -128,22 +157,61 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Immutable media & fonts in MEDIA_CACHE
-  if (isImmutableMedia(url)) {
+  // Static fonts: cache-first in MEDIA_CACHE
+  if (isStaticFont(url)) {
     event.respondWith(
       caches.open(MEDIA_CACHE).then(async (cache) => {
         const cached = await cache.match(request);
         if (cached) return cached;
-
         try {
           const response = await fetch(request);
-          if (await reportApiAuthFailure(url, response)) {
-            return response;
-          }
           if (response.ok && response.status === 200 && !response.redirected) {
             cache.put(request, response.clone()).catch(() => undefined);
           }
           return response;
+        } catch {
+          return Response.error();
+        }
+      })
+    );
+    return;
+  }
+
+  // Cloud Storage media (/api/media/*): ETag-revalidated so GCS edits take effect without code changes
+  if (isCloudMedia(url)) {
+    event.respondWith(
+      caches.open(MEDIA_CACHE).then(async (cache) => {
+        const cached = await cache.match(request);
+
+        // Small audio clips (words/phonemes/prompts): revalidate via If-None-Match/304 first
+        // (with fast timeout fallback to cache if offline or slow) so regenerated GCS clips play immediately.
+        if (isCloudAudio(url)) {
+          if (!cached) {
+            try {
+              return await fetchMediaWithEtag(url, request, cache, null);
+            } catch {
+              return Response.error();
+            }
+          }
+          const networkPromise = fetchMediaWithEtag(url, request, cache, cached).catch(
+            () => cached
+          );
+          const timeoutPromise = new Promise((resolve) => {
+            setTimeout(() => resolve(cached), 1500);
+          });
+          event.waitUntil(networkPromise.then(() => undefined));
+          return Promise.race([networkPromise, timeoutPromise]);
+        }
+
+        // Art & other non-range media: instant stale-while-revalidate with ETag
+        if (cached) {
+          event.waitUntil(
+            fetchMediaWithEtag(url, request, cache, cached).catch(() => undefined)
+          );
+          return cached;
+        }
+        try {
+          return await fetchMediaWithEtag(url, request, cache, null);
         } catch {
           return Response.error();
         }

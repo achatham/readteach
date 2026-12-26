@@ -182,8 +182,6 @@ def available_word_audio_set() -> set[str]:
 
 def _word_audio_url(word: str) -> str:
     lower = word.lower()
-    if lower in {"a", "fin"}:
-        return f"/api/media/audio/words/{lower}.mp3?v=2"
     return f"/api/media/audio/words/{lower}.mp3"
 
 
@@ -292,7 +290,7 @@ def _build_vowel_slot_item(
             "vowel": target_vowel,
             "formed_word": target_word,
             "formed_audio_url": _word_audio_url(target_word),
-            "phoneme_audio_url": f"/api/media/audio/phonemes/{target_vowel}.mp3?v=3",
+            "phoneme_audio_url": f"/api/media/audio/phonemes/{target_vowel}.mp3",
             "is_target": True,
         }
     ]
@@ -303,7 +301,7 @@ def _build_vowel_slot_item(
                 "vowel": dv,
                 "formed_word": formed,
                 "formed_audio_url": _word_audio_url(formed),
-                "phoneme_audio_url": f"/api/media/audio/phonemes/{dv}.mp3?v=3",
+                "phoneme_audio_url": f"/api/media/audio/phonemes/{dv}.mp3",
                 "is_target": False,
             })
     rng.shuffle(options)
@@ -832,7 +830,7 @@ def start_solo_session(child_id: str, game_type: str) -> dict[str, Any]:
 
         items = json.loads(pl_row["items_json"] or "[]")
         skill_scaffolds = _load_skill_scaffolds(store, child_id)
-        # Ensure items match current audio availability, lesson scaffold levels, and cache-busted 'a.mp3?v=2'
+        # Ensure items match current audio availability and lesson scaffold levels
         avail = available_word_audio_set()
         def _playlist_items_fresh(candidate_items: list[dict[str, Any]]) -> bool:
             if not candidate_items:
@@ -846,22 +844,9 @@ def start_solo_session(child_id: str, game_type: str) -> dict[str, Any]:
                 tword = str(it.get("target_word") or "").lower()
                 if tword not in avail:
                     return False
-                if tword == "a" and "?v=2" not in str(it.get("target_audio_url") or ""):
-                    return False
                 kind = it.get("kind")
                 if kind == "word_choice":
                     choices = it.get("choices") or []
-                    for c in choices:
-                        cw = str(c.get("word") or "").lower()
-                        wt = c.get("word_token") or {}
-                        if cw == "a":
-                            if "?v=2" not in str(c.get("audio_url") or ""):
-                                return False
-                            if "?v=2" not in str(wt.get("audio_url") or ""):
-                                return False
-                            for seg in wt.get("segments") or []:
-                                if seg.get("kind") == "sight" and "?v=2" not in str(seg.get("audio_url") or ""):
-                                    return False
                     if it.get("variant") != "sight_treasure":
                         expected_scaffold = _resolve_solo_scaffold(
                             skill_scaffolds,
