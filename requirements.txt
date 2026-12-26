@@ -1,0 +1,8 @@
+# Runtime Python dependencies for readteach backend
+fastapi==0.115.12
+uvicorn==0.34.1
+pydantic==2.11.3
+python-multipart==0.0.20
+google-genai==2.8.0
+pillow==12.3.0
+numpy==2.2.5
