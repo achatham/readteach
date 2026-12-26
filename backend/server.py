@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import json
-import mimetypes
 import os
 import re
-import sqlite3
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend import engine, judge, reward_videos, signals, solo, srs
+from backend import auth, engine, judge, reward_videos, signals, solo, srs
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANION_IDS,
@@ -28,12 +26,16 @@ from backend.curriculum import (
 from backend.db import (
     INITIAL_SKILLS,
     PROJECT_ROOT,
-    db_session,
-    get_clips_dir,
     get_db_path,
-    get_media_dir,
     init_db,
     utc_now_iso,
+)
+from backend.storage import MIME_BY_EXT, get_media_storage, guess_content_type
+from backend.store import (
+    DuplicateClipKeyError,
+    ensure_store_ready,
+    get_backend_mode,
+    store_session,
 )
 
 VALID_SKILL_IDS = frozenset(s[0] for s in INITIAL_SKILLS)
@@ -51,34 +53,14 @@ EXT_BY_MIME = {
     "audio/ogg": "ogg",
     "audio/mpeg": "mp3",
 }
-MIME_BY_EXT = {
-    ".webm": "audio/webm",
-    ".m4a": "audio/mp4",
-    ".mp4": "video/mp4",
-    ".wav": "audio/wav",
-    ".ogg": "audio/ogg",
-    ".mp3": "audio/mpeg",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".svg": "image/svg+xml",
-    ".ttf": "font/ttf",
-    ".webmanifest": "application/manifest+json",
-    ".js": "application/javascript",
-    ".mjs": "application/javascript",
-    ".css": "text/css",
-    ".html": "text/html",
-    ".json": "application/json",
-    ".ico": "image/x-icon",
-    ".txt": "text/plain",
-}
-
 _INITIALIZED_DB_PATHS: set[str] = set()
 
 
 def _ensure_db_ready() -> None:
-    """Ensure the active READTEACH_DB_PATH has been initialized and seeded."""
+    """Ensure the active backend store (SQLite or Firestore) has been initialized and seeded."""
+    if get_backend_mode() == "firestore":
+        ensure_store_ready()
+        return
     db_path = get_db_path()
     key = str(db_path.resolve())
     if key not in _INITIALIZED_DB_PATHS or not db_path.exists():
@@ -96,7 +78,8 @@ def get_frontend_dist_dir() -> Path:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _ensure_db_ready()
-    reward_videos.trigger_startup_refill_if_needed("iris")
+    if os.environ.get("READTEACH_DISABLE_STARTUP_REFILL") != "1":
+        reward_videos.trigger_startup_refill_if_needed("iris")
     yield
 
 
@@ -105,8 +88,26 @@ app = FastAPI(title="ReadQuest Chapter 1 API", version="0.1.0", lifespan=lifespa
 
 @app.middleware("http")
 async def db_init_middleware(request: Request, call_next):
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith("/api/") and request.url.path not in {
+        "/api/health",
+        "/api/auth/session",
+        "/api/auth/logout",
+        "/api/auth/me",
+    }:
         _ensure_db_ready()
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def firebase_auth_middleware(request: Request, call_next):
+    """Gate all /api/* endpoints (except health/session/logout) when READTEACH_AUTH_MODE=firebase."""
+    if auth.is_firebase_auth_enabled() and not auth.is_auth_exempt_path(
+        request.url.path, request.method
+    ):
+        try:
+            request.state.auth_user = auth.verify_request(request)
+        except auth.AuthError as exc:
+            return exc.to_response()
     return await call_next(request)
 
 
@@ -244,104 +245,6 @@ class SrsRewardStartRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Range File Streaming Helper
-# ---------------------------------------------------------------------------
-
-def _iter_file_range(file_path: Path, start: int, end: int, chunk_size: int = 65536) -> Iterator[bytes]:
-    remaining = end - start + 1
-    with file_path.open("rb") as fh:
-        fh.seek(start)
-        while remaining > 0:
-            data = fh.read(min(chunk_size, remaining))
-            if not data:
-                break
-            remaining -= len(data)
-            yield data
-
-
-def _guess_media_type(file_path: Path) -> str:
-    ext = file_path.suffix.lower()
-    if ext in MIME_BY_EXT:
-        return MIME_BY_EXT[ext]
-    guessed, _ = mimetypes.guess_type(str(file_path))
-    return guessed or "application/octet-stream"
-
-
-def _serve_range_file(
-    request: Request,
-    file_path: Path,
-    cache_control: str | None = None,
-) -> Response:
-    """Serve a file with HTTP 206 Range support and HEAD support."""
-    if not file_path.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-
-    file_size = file_path.stat().st_size
-    media_type = _guess_media_type(file_path)
-    base_headers: dict[str, str] = {"Accept-Ranges": "bytes"}
-    if cache_control:
-        base_headers["Cache-Control"] = cache_control
-
-    range_header = request.headers.get("range")
-    if range_header:
-        m = re.match(r"^bytes=(\d*)-(\d*)$", range_header.strip())
-        if not m or (m.group(1) == "" and m.group(2) == ""):
-            raise HTTPException(
-                status_code=416,
-                detail="Invalid Range header",
-                headers={"Content-Range": f"bytes */{file_size}"},
-            )
-        start_s, end_s = m.group(1), m.group(2)
-        if file_size == 0:
-            raise HTTPException(
-                status_code=416,
-                detail="Empty file range",
-                headers={"Content-Range": "bytes */0"},
-            )
-        if start_s == "":
-            # Suffix byte range: bytes=-N
-            suffix_len = int(end_s)
-            if suffix_len <= 0:
-                raise HTTPException(
-                    status_code=416,
-                    detail="Invalid suffix range",
-                    headers={"Content-Range": f"bytes */{file_size}"},
-                )
-            start = max(0, file_size - suffix_len)
-            end = file_size - 1
-        else:
-            start = int(start_s)
-            end = int(end_s) if end_s != "" else file_size - 1
-            if start >= file_size or end < start:
-                raise HTTPException(
-                    status_code=416,
-                    detail="Requested range not satisfiable",
-                    headers={"Content-Range": f"bytes */{file_size}"},
-                )
-            end = min(end, file_size - 1)
-
-        content_length = end - start + 1
-        headers = {
-            **base_headers,
-            "Content-Range": f"bytes {start}-{end}/{file_size}",
-            "Content-Length": str(content_length),
-        }
-        if request.method == "HEAD":
-            return Response(status_code=206, headers=headers, media_type=media_type)
-        return StreamingResponse(
-            _iter_file_range(file_path, start, end),
-            status_code=206,
-            headers=headers,
-            media_type=media_type,
-        )
-
-    headers = {**base_headers, "Content-Length": str(file_size)}
-    if request.method == "HEAD":
-        return Response(status_code=200, headers=headers, media_type=media_type)
-    return FileResponse(file_path, media_type=media_type, headers=headers)
-
-
-# ---------------------------------------------------------------------------
 # API Endpoints (CONTRACT.md §5)
 # ---------------------------------------------------------------------------
 
@@ -350,12 +253,71 @@ def get_health() -> dict[str, Any]:
     return {"ok": True, "version": "0.1.0"}
 
 
+@app.post("/api/auth/session")
+async def create_auth_session(request: Request) -> Response:
+    if not auth.is_firebase_auth_enabled():
+        return JSONResponse({"ok": True, "email": "local@dev", "auth_mode": "none"})
+
+    token = auth.extract_bearer_token(request)
+    if not token:
+        try:
+            body = await request.json()
+            if isinstance(body, dict) and body.get("id_token"):
+                token = str(body["id_token"]).strip()
+        except Exception:  # noqa: BLE001
+            token = None
+    if not token:
+        return auth.AuthError(401, "unauthenticated").to_response()
+
+    try:
+        cookie_val, user = auth.create_session_cookie_from_id_token(token)
+    except auth.AuthError as exc:
+        return exc.to_response()
+
+    resp = JSONResponse({"ok": True, "email": user["email"]})
+    resp.set_cookie(
+        key=auth.SESSION_COOKIE_NAME,
+        value=cookie_val,
+        max_age=auth.SESSION_COOKIE_MAX_AGE_SECONDS,
+        httponly=True,
+        secure=auth.is_cookie_secure(),
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def logout_auth_session() -> Response:
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(
+        key=auth.SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=auth.is_cookie_secure(),
+        samesite="lax",
+    )
+    return resp
+
+
+@app.get("/api/auth/me")
+def get_auth_me(request: Request) -> dict[str, Any]:
+    mode = auth.get_auth_mode()
+    if mode != "firebase":
+        return {"ok": True, "email": "local@dev", "auth_mode": "none"}
+    user = getattr(request.state, "auth_user", None)
+    if not user:
+        try:
+            user = auth.verify_request(request)
+        except auth.AuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return {"ok": True, "email": user["email"], "auth_mode": "firebase"}
+
+
 @app.get("/api/profiles")
 def list_profiles() -> dict[str, Any]:
-    with db_session() as conn:
-        rows = conn.execute(
-            "SELECT id, name, avatar_id, equipped_props, stars, COALESCE(solo_stars, 0) AS solo_stars FROM profiles ORDER BY CASE id WHEN 'iris' THEN 0 ELSE 1 END, id"
-        ).fetchall()
+    with store_session() as store:
+        rows = store.list_profiles()
         profiles = [
             {
                 "id": r["id"],
@@ -363,7 +325,7 @@ def list_profiles() -> dict[str, Any]:
                 "avatar_id": r["avatar_id"],
                 "equipped_props": json.loads(r["equipped_props"] or "[]"),
                 "stars": int(r["stars"]),
-                "solo_stars": int(r["solo_stars"]),
+                "solo_stars": int(r.get("solo_stars") or 0),
             }
             for r in rows
         ]
@@ -372,8 +334,8 @@ def list_profiles() -> dict[str, Any]:
 
 @app.post("/api/profiles/{child_id}/companion")
 def update_companion(child_id: str, body: CompanionUpdateRequest) -> dict[str, Any]:
-    with db_session() as conn:
-        prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
 
@@ -390,10 +352,7 @@ def update_companion(child_id: str, body: CompanionUpdateRequest) -> dict[str, A
                 raise HTTPException(status_code=400, detail=f"Invalid equipped_props: {invalid}")
             equipped = list(dict.fromkeys(body.equipped_props))
 
-        conn.execute(
-            "UPDATE profiles SET avatar_id = ?, equipped_props = ? WHERE id = ?",
-            (avatar_id, json.dumps(equipped), child_id),
-        )
+        store.update_profile_companion(child_id, avatar_id, json.dumps(equipped))
         return {
             "id": prof["id"],
             "name": prof["name"],
@@ -523,46 +482,32 @@ def log_showtime_page(child_id: str, book_id: str, body: ShowtimePageRequest) ->
         raise HTTPException(status_code=400, detail="turn_role must be 'child', 'parent_turn', or 'shared'")
 
     now = utc_now_iso()
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
 
-        cur = conn.execute(
-            """
-            INSERT INTO showtime_pages (
-                child_id, session_id, book_id, page_num, page_text,
-                adult_rating, missed_words_json, audio_clip_id, human_transcript,
-                turn_role, skipped, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                child_id,
-                body.session_id,
-                book_id,
-                body.page_num,
-                body.page_text,
-                body.adult_rating,
-                json.dumps(body.missed_words or []),
-                body.audio_clip_id,
-                body.human_transcript,
-                body.turn_role,
-                1 if body.skipped else 0,
-                now,
-            ),
+        page_id = store.insert_showtime_page(
+            child_id,
+            {
+                "session_id": body.session_id,
+                "book_id": book_id,
+                "page_num": body.page_num,
+                "page_text": body.page_text,
+                "adult_rating": body.adult_rating,
+                "missed_words_json": json.dumps(body.missed_words or []),
+                "audio_clip_id": body.audio_clip_id,
+                "human_transcript": body.human_transcript,
+                "turn_role": body.turn_role,
+                "skipped": 1 if body.skipped else 0,
+                "created_at": now,
+            },
         )
-        page_id = int(cur.lastrowid)
 
         if body.audio_clip_id:
             verdict = "got_it" if body.adult_rating == "got_it" else body.adult_rating
-            conn.execute(
-                """
-                UPDATE audio_clips
-                SET adult_verdict = CASE WHEN adult_verdict = '' THEN ? ELSE adult_verdict END,
-                    human_label_text = CASE WHEN human_label_text = '' AND ? != '' THEN ? ELSE human_label_text END
-                WHERE id = ? AND child_id = ?
-                """,
-                (verdict, body.human_transcript, body.human_transcript, body.audio_clip_id, child_id),
+            store.update_audio_clip_from_showtime(
+                child_id, body.audio_clip_id, verdict, body.human_transcript
             )
 
     return {
@@ -581,8 +526,8 @@ def ingest_ui_events(child_id: str, body: UiEventsBatchRequest) -> dict[str, Any
     if len(body.events) > 200:
         raise HTTPException(status_code=400, detail="Maximum 200 events per batch")
     now = utc_now_iso()
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
 
@@ -590,33 +535,22 @@ def ingest_ui_events(child_id: str, body: UiEventsBatchRequest) -> dict[str, Any
             return {"ok": True, "inserted": 0}
 
         rows = [
-            (
-                child_id,
-                str(ev.session_id or ""),
-                str(ev.mode or "together"),
-                str(ev.node_id or ""),
-                str(ev.screen or ""),
-                str(ev.event_type),
-                str(ev.target_id or ""),
-                int(ev.client_seq),
-                int(ev.client_ts_ms),
-                int(ev.duration_ms) if ev.duration_ms is not None else None,
-                json.dumps(ev.payload or {}),
-                now,
-            )
+            {
+                "session_id": str(ev.session_id or ""),
+                "mode": str(ev.mode or "together"),
+                "node_id": str(ev.node_id or ""),
+                "screen": str(ev.screen or ""),
+                "event_type": str(ev.event_type),
+                "target_id": str(ev.target_id or ""),
+                "client_seq": int(ev.client_seq),
+                "client_ts_ms": int(ev.client_ts_ms),
+                "duration_ms": int(ev.duration_ms) if ev.duration_ms is not None else None,
+                "payload_json": json.dumps(ev.payload or {}),
+                "created_at": now,
+            }
             for ev in body.events
         ]
-        before = conn.total_changes
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO ui_events (
-                child_id, session_id, mode, node_id, screen, event_type,
-                target_id, client_seq, client_ts_ms, duration_ms, payload_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows,
-        )
-        inserted = conn.total_changes - before
+        inserted = store.insert_ui_events_batch(child_id, rows)
 
     return {"ok": True, "inserted": inserted}
 
@@ -647,15 +581,12 @@ async def upload_audio_clip(
         clean_mode = "together"
     clean_clip_key = (client_clip_key or "").strip()[:128]
 
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
         if clean_clip_key:
-            existing = conn.execute(
-                "SELECT id, file_path, playback_url FROM audio_clips WHERE child_id = ? AND client_clip_key = ? LIMIT 1",
-                (child_id, clean_clip_key),
-            ).fetchone()
+            existing = store.get_audio_clip_by_client_key(child_id, clean_clip_key)
             if existing:
                 return {
                     "clip_id": existing["id"],
@@ -685,71 +616,59 @@ async def upload_audio_clip(
 
     clip_id = str(uuid.uuid4())
     filename = f"{clip_id}.{ext}"
-
-    clips_root = get_clips_dir().resolve()
-    child_dir = (clips_root / child_id).resolve()
-    if not child_dir.is_relative_to(clips_root):
-        raise HTTPException(status_code=400, detail="Invalid clip directory")
-    child_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = (child_dir / filename).resolve()
-    if not dest_path.is_relative_to(child_dir):
-        raise HTTPException(status_code=400, detail="Invalid clip filename")
-    dest_path.write_bytes(raw_bytes)
-
     rel_file_path = f"clips/{child_id}/{filename}"
     playback_url = f"/api/clips/{child_id}/{filename}"
     mime_type = MIME_BY_EXT.get(f".{ext}", content_type or "audio/webm")
     clean_duration_ms = max(0, int(duration_ms))
     now = utc_now_iso()
 
+    storage = get_media_storage()
     try:
-        with db_session() as conn:
-            conn.execute(
-                """
-                INSERT INTO audio_clips (
-                    id, child_id, session_id, node_id, context_type, expected_text,
-                    file_path, playback_url, mime_type, duration_ms, transcript_status,
-                    chunk_index, is_final, segment_start_ms, segment_end_ms, mode, client_clip_key,
-                    created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    clip_id,
-                    child_id,
-                    session_id,
-                    node_id,
-                    context_type,
-                    expected_text,
-                    rel_file_path,
-                    playback_url,
-                    mime_type,
-                    clean_duration_ms,
-                    "",
-                    max(0, int(chunk_index)),
-                    1 if is_final else 0,
-                    max(0, int(segment_start_ms)),
-                    max(0, int(segment_end_ms)),
-                    clean_mode,
-                    clean_clip_key,
-                    now,
-                ),
+        storage.write_bytes(rel_file_path, raw_bytes, content_type=mime_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        with store_session() as store:
+            store.insert_audio_clip(
+                child_id,
+                {
+                    "id": clip_id,
+                    "session_id": session_id,
+                    "node_id": node_id,
+                    "context_type": context_type,
+                    "expected_text": expected_text,
+                    "file_path": rel_file_path,
+                    "playback_url": playback_url,
+                    "mime_type": mime_type,
+                    "duration_ms": clean_duration_ms,
+                    "transcript_status": "",
+                    "chunk_index": max(0, int(chunk_index)),
+                    "is_final": 1 if is_final else 0,
+                    "segment_start_ms": max(0, int(segment_start_ms)),
+                    "segment_end_ms": max(0, int(segment_end_ms)),
+                    "mode": clean_mode,
+                    "client_clip_key": clean_clip_key,
+                    "created_at": now,
+                },
             )
-    except sqlite3.IntegrityError:
-        dest_path.unlink(missing_ok=True)
-        if clean_clip_key:
-            with db_session() as conn:
-                existing = conn.execute(
-                    "SELECT id, file_path, playback_url FROM audio_clips WHERE child_id = ? AND client_clip_key = ? LIMIT 1",
-                    (child_id, clean_clip_key),
-                ).fetchone()
-                if existing:
-                    return {
-                        "clip_id": existing["id"],
-                        "file_path": existing["file_path"],
-                        "playback_url": existing["playback_url"],
-                        "transcript_queued": False,
-                        "deduplicated": True,
-                    }
+    except DuplicateClipKeyError as exc:
+        storage.delete(rel_file_path)
+        existing = exc.existing
+        if not existing and clean_clip_key:
+            with store_session() as store:
+                existing = store.get_audio_clip_by_client_key(child_id, clean_clip_key)
+        if existing:
+            return {
+                "clip_id": existing["id"],
+                "file_path": existing["file_path"],
+                "playback_url": existing["playback_url"],
+                "transcript_queued": False,
+                "deduplicated": True,
+            }
+        raise
+    except Exception:
+        storage.delete(rel_file_path)
         raise
 
     return {
@@ -764,31 +683,19 @@ async def upload_audio_clip(
 def get_audio_clip(child_id: str, filename: str, request: Request) -> Response:
     if not SAFE_ID_RE.match(child_id):
         raise HTTPException(status_code=400, detail="Invalid child_id")
-    clips_root = get_clips_dir().resolve()
-    target = (clips_root / child_id / filename).resolve()
-    if not target.is_relative_to(clips_root) or target.parent.name != child_id:
+    if not filename or "/" in filename or "\\" in filename or filename in {".", ".."}:
         raise HTTPException(status_code=400, detail="Invalid clip path")
-    return _serve_range_file(request, target)
+    return get_media_storage().serve_range(request, f"clips/{child_id}/{filename}")
 
 
 @app.get("/api/profiles/{child_id}/books")
 def get_profile_books(child_id: str) -> dict[str, Any]:
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
-        unlocks = {
-            r["book_id"]: bool(r["unlocked"])
-            for r in conn.execute(
-                "SELECT book_id, unlocked FROM book_unlocks WHERE child_id = ?", (child_id,)
-            ).fetchall()
-        }
-        scaffolds = {
-            r["skill_id"]: int(r["scaffold_level"])
-            for r in conn.execute(
-                "SELECT skill_id, scaffold_level FROM skill_state WHERE child_id = ?", (child_id,)
-            ).fetchall()
-        }
+        unlocks = {r["book_id"]: bool(r["unlocked"]) for r in store.list_book_unlocks(child_id)}
+        scaffolds = {r["skill_id"]: int(r["scaffold_level"]) for r in store.list_skill_states(child_id)}
 
     books = [
         build_book_payload(
@@ -807,20 +714,15 @@ def get_single_book(book_id: str, scaffold_level: int = 3, child_id: str | None 
     if book_id not in BOOK_BY_ID:
         raise HTTPException(status_code=404, detail=f"Unknown book_id '{book_id}'")
     if child_id:
-        with db_session() as conn:
-            prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+        with store_session() as store:
+            prof = store.get_profile(child_id)
             if not prof:
                 raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
             scaffolds = {
                 r["skill_id"]: int(r["scaffold_level"])
-                for r in conn.execute(
-                    "SELECT skill_id, scaffold_level FROM skill_state WHERE child_id = ?", (child_id,)
-                ).fetchall()
+                for r in store.list_skill_states(child_id)
             }
-            b_row = conn.execute(
-                "SELECT unlocked FROM book_unlocks WHERE child_id = ? AND book_id = ?",
-                (child_id, book_id),
-            ).fetchone()
+            b_row = store.get_book_unlock(child_id, book_id)
             return build_book_payload(
                 book_id,
                 scaffold_level=scaffold_level,
@@ -834,64 +736,24 @@ def get_single_book(book_id: str, scaffold_level: int = 3, child_id: str | None 
 def place_sticker(child_id: str, body: StickerPlaceRequest) -> dict[str, Any]:
     x = max(0.0, min(1.0, float(body.placed_x)))
     y = max(0.0, min(1.0, float(body.placed_y)))
-    with db_session() as conn:
-        cur = conn.execute(
-            """
-            UPDATE rewards
-            SET placed_x = ?, placed_y = ?
-            WHERE id = ? AND child_id = ? AND reward_type = 'sticker'
-            """,
-            (x, y, body.reward_id, child_id),
-        )
-        if cur.rowcount == 0:
+    with store_session() as store:
+        updated = store.place_sticker(child_id, body.reward_id, x, y)
+        if not updated:
             raise HTTPException(status_code=404, detail="Sticker reward not found")
     return {"ok": True}
 
 
 @app.get("/api/profiles/{child_id}/lab/overview")
 def get_lab_overview(child_id: str) -> dict[str, Any]:
-    with db_session() as conn:
-        prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
 
-        skills = engine.get_skills_summary(conn, child_id)
+        skills = engine.get_skills_summary(store, child_id)
+        total_trials_cnt, hasty_taps_cnt, confusions = store.get_trial_lab_stats(child_id)
 
-        conf_rows = conn.execute(
-            """
-            SELECT confusion_tag AS pair, COUNT(*) AS count
-            FROM trials
-            WHERE child_id = ? AND correct = 0 AND confusion_tag IS NOT NULL AND confusion_tag != ''
-            GROUP BY confusion_tag
-            ORDER BY count DESC, pair ASC
-            """,
-            (child_id,),
-        ).fetchall()
-        confusions = [{"pair": r["pair"], "count": int(r["count"])} for r in conf_rows]
-
-        trial_counts = conn.execute(
-            """
-            SELECT COUNT(*) AS total_cnt, COALESCE(SUM(hasty_tap), 0) AS hasty_cnt
-            FROM trials
-            WHERE child_id = ?
-            """,
-            (child_id,),
-        ).fetchone()
-
-        judgment_rows = conn.execute(
-            """
-            SELECT id, created_at, model_id, summary_text, skill_adjustments_json, recommended_words_json,
-                   COALESCE(phonetic_signals_json, '[]') AS phonetic_signals_json,
-                   COALESCE(word_observations_json, '[]') AS word_observations_json,
-                   ready_to_advance,
-                   COALESCE(mastery_rationale, '') AS mastery_rationale
-            FROM llm_judgments
-            WHERE child_id = ?
-            ORDER BY id DESC
-            LIMIT 10
-            """,
-            (child_id,),
-        ).fetchall()
+        judgment_rows = store.list_llm_judgments(child_id, limit=10)
         judgments = [
             {
                 "id": int(r["id"]),
@@ -900,31 +762,15 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
                 "summary_text": r["summary_text"],
                 "skill_adjustments": json.loads(r["skill_adjustments_json"] or "{}"),
                 "recommended_words": json.loads(r["recommended_words_json"] or "[]"),
-                "phonetic_signals": json.loads(r["phonetic_signals_json"] or "[]"),
-                "word_observations": json.loads(r["word_observations_json"] or "[]"),
-                "ready_to_advance": None if r["ready_to_advance"] is None else bool(r["ready_to_advance"]),
-                "mastery_rationale": str(r["mastery_rationale"] or ""),
+                "phonetic_signals": json.loads(r.get("phonetic_signals_json") or "[]"),
+                "word_observations": json.loads(r.get("word_observations_json") or "[]"),
+                "ready_to_advance": None if r.get("ready_to_advance") is None else bool(r["ready_to_advance"]),
+                "mastery_rationale": str(r.get("mastery_rationale") or ""),
             }
             for r in judgment_rows
         ]
 
-        clip_rows = conn.execute(
-            """
-            SELECT id, node_id, context_type, expected_text, playback_url,
-                   duration_ms, human_label_text, adult_verdict,
-                   COALESCE(chunk_index, 0) AS chunk_index,
-                   COALESCE(is_final, 1) AS is_final,
-                   COALESCE(segment_start_ms, 0) AS segment_start_ms,
-                   COALESCE(segment_end_ms, 0) AS segment_end_ms,
-                   COALESCE(mode, 'together') AS mode,
-                   created_at
-            FROM audio_clips
-            WHERE child_id = ?
-            ORDER BY created_at DESC
-            LIMIT 100
-            """,
-            (child_id,),
-        ).fetchall()
+        clip_rows = store.list_audio_clips(child_id, order_asc=False, limit=100)
         clips = [
             {
                 "id": r["id"],
@@ -935,24 +781,19 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
                 "duration_ms": int(r["duration_ms"]),
                 "human_label_text": r["human_label_text"],
                 "adult_verdict": r["adult_verdict"],
-                "chunk_index": int(r["chunk_index"]),
-                "is_final": bool(r["is_final"]),
-                "segment_start_ms": int(r["segment_start_ms"]),
-                "segment_end_ms": int(r["segment_end_ms"]),
-                "mode": r["mode"],
+                "chunk_index": int(r.get("chunk_index") or 0),
+                "is_final": bool(r.get("is_final", 1)),
+                "segment_start_ms": int(r.get("segment_start_ms") or 0),
+                "segment_end_ms": int(r.get("segment_end_ms") or 0),
+                "mode": r.get("mode") or "together",
                 "created_at": r["created_at"],
             }
             for r in clip_rows
         ]
 
-        learner_signals = signals.get_signals_summary(conn, child_id, limit=25)
-        ui_events_count = int(
-            conn.execute(
-                "SELECT COUNT(*) AS cnt FROM ui_events WHERE child_id = ?",
-                (child_id,),
-            ).fetchone()["cnt"]
-        )
-        solo_stars = int(prof["solo_stars"] or 0)
+        learner_signals = signals.get_signals_summary(store, child_id, limit=25)
+        ui_events_count = store.count_ui_events(child_id)
+        solo_stars = int(prof.get("solo_stars") or 0)
 
         return {
             "profile": {
@@ -965,8 +806,8 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
             },
             "skills": skills,
             "confusions": confusions,
-            "recent_trials_count": int(trial_counts["total_cnt"]),
-            "hasty_taps_count": int(trial_counts["hasty_cnt"]),
+            "recent_trials_count": total_trials_cnt,
+            "hasty_taps_count": hasty_taps_cnt,
             "judgments": judgments,
             "clips": clips,
             "learner_signals": learner_signals,
@@ -985,19 +826,15 @@ def run_lab_judge(child_id: str) -> dict[str, Any]:
 
 @app.patch("/api/profiles/{child_id}/lab/clips/{clip_id}")
 def patch_lab_clip(child_id: str, clip_id: str, body: ClipPatchRequest) -> dict[str, Any]:
-    with db_session() as conn:
-        row = conn.execute(
-            "SELECT * FROM audio_clips WHERE id = ? AND child_id = ?",
-            (clip_id, child_id),
-        ).fetchone()
+    with store_session() as store:
+        row = store.get_audio_clip(child_id, clip_id)
         if not row:
             raise HTTPException(status_code=404, detail="Clip not found")
 
         human_label = body.human_label_text if body.human_label_text is not None else row["human_label_text"]
         verdict = body.adult_verdict if body.adult_verdict is not None else row["adult_verdict"]
-        conn.execute(
-            "UPDATE audio_clips SET human_label_text = ?, adult_verdict = ? WHERE id = ? AND child_id = ?",
-            (human_label, verdict, clip_id, child_id),
+        store.update_audio_clip(
+            child_id, clip_id, {"human_label_text": human_label, "adult_verdict": verdict}
         )
     return {"ok": True}
 
@@ -1008,11 +845,8 @@ def override_lab_skill(child_id: str, skill_id: str, body: SkillOverrideRequest)
         raise HTTPException(status_code=404, detail=f"Unknown skill_id '{skill_id}'")
 
     now = utc_now_iso()
-    with db_session() as conn:
-        row = conn.execute(
-            "SELECT * FROM skill_state WHERE child_id = ? AND skill_id = ?",
-            (child_id, skill_id),
-        ).fetchone()
+    with store_session() as store:
+        row = store.get_skill_state(child_id, skill_id)
         if not row:
             raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' for '{child_id}' not found")
 
@@ -1026,65 +860,45 @@ def override_lab_skill(child_id: str, skill_id: str, body: SkillOverrideRequest)
             if body.extra_rep_weight is not None
             else float(row["extra_rep_weight"])
         )
-        conn.execute(
-            """
-            UPDATE skill_state
-            SET scaffold_level = ?, extra_rep_weight = ?, updated_at = ?
-            WHERE child_id = ? AND skill_id = ?
-            """,
-            (new_scaffold, new_weight, now, child_id, skill_id),
+        store.update_skill_state(
+            child_id,
+            skill_id,
+            {
+                "scaffold_level": new_scaffold,
+                "extra_rep_weight": new_weight,
+                "updated_at": now,
+            },
         )
 
         if body.unlock_all:
-            conn.execute(
-                "UPDATE node_progress SET status = 'unlocked' WHERE child_id = ? AND status = 'locked'",
-                (child_id,),
-            )
-            conn.execute(
-                "UPDATE book_unlocks SET unlocked = 1, unlocked_at = COALESCE(unlocked_at, ?) WHERE child_id = ?",
-                (now, child_id),
-            )
+            store.unlock_all_locked_nodes(child_id)
+            store.unlock_all_books(child_id, now)
         elif body.unlock_node_id:
             if body.unlock_node_id not in NODE_BY_ID:
                 raise HTTPException(status_code=400, detail=f"Unknown node_id '{body.unlock_node_id}'")
-            conn.execute(
-                """
-                UPDATE node_progress
-                SET status = 'unlocked'
-                WHERE child_id = ? AND node_id = ? AND status = 'locked'
-                """,
-                (child_id, body.unlock_node_id),
-            )
+            store.unlock_node_if_locked(child_id, body.unlock_node_id)
 
-        updated_skills = {s["skill_id"]: s for s in engine.get_skills_summary(conn, child_id)}
+        updated_skills = {s["skill_id"]: s for s in engine.get_skills_summary(store, child_id)}
         return {"ok": True, "skill": updated_skills[skill_id]}
 
 
 @app.get("/api/profiles/{child_id}/lab/export.jsonl")
 def export_lab_jsonl(child_id: str) -> StreamingResponse:
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
 
-        clips = conn.execute(
-            "SELECT * FROM audio_clips WHERE child_id = ? ORDER BY created_at ASC",
-            (child_id,),
-        ).fetchall()
-
+        clips = store.list_audio_clips(child_id, order_asc=True)
         trials_by_clip = {
-            r["audio_clip_id"]: dict(r)
-            for r in conn.execute(
-                "SELECT * FROM trials WHERE child_id = ? AND audio_clip_id IS NOT NULL",
-                (child_id,),
-            ).fetchall()
+            r["audio_clip_id"]: r
+            for r in store.list_trials(child_id, has_audio_clip=True)
+            if r.get("audio_clip_id")
         }
         pages_by_clip = {
-            r["audio_clip_id"]: dict(r)
-            for r in conn.execute(
-                "SELECT * FROM showtime_pages WHERE child_id = ? AND audio_clip_id IS NOT NULL",
-                (child_id,),
-            ).fetchall()
+            r["audio_clip_id"]: r
+            for r in store.list_showtime_pages(child_id, has_audio_clip=True)
+            if r.get("audio_clip_id")
         }
 
         lines: list[str] = []
@@ -1102,11 +916,11 @@ def export_lab_jsonl(child_id: str) -> StreamingResponse:
                 "file_path": c["file_path"],
                 "playback_url": c["playback_url"],
                 "duration_ms": int(c["duration_ms"]),
-                "chunk_index": int(c["chunk_index"]) if "chunk_index" in c.keys() else 0,
-                "is_final": bool(c["is_final"]) if "is_final" in c.keys() else True,
-                "segment_start_ms": int(c["segment_start_ms"]) if "segment_start_ms" in c.keys() else 0,
-                "segment_end_ms": int(c["segment_end_ms"]) if "segment_end_ms" in c.keys() else 0,
-                "mode": c["mode"] if "mode" in c.keys() else "together",
+                "chunk_index": int(c.get("chunk_index") or 0),
+                "is_final": bool(c.get("is_final", 1)),
+                "segment_start_ms": int(c.get("segment_start_ms") or 0),
+                "segment_end_ms": int(c.get("segment_end_ms") or 0),
+                "mode": c.get("mode") or "together",
                 "created_at": c["created_at"],
             }
             if cid in trials_by_clip:
@@ -1308,11 +1122,11 @@ def post_srs_rewards_refill(
     background_tasks: BackgroundTasks,
     target: int = srs.REWARD_BUFFER_TARGET,
 ) -> dict[str, Any]:
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
-        current = srs._count_buffered_rewards(conn, child_id)
+        current = srs._count_buffered_rewards(store, child_id)
     clamped = max(1, min(10, int(target)))
     if current < clamped:
         background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id, clamped)
@@ -1341,13 +1155,11 @@ def get_srs_rewards_gallery(child_id: str) -> dict[str, Any]:
 
 @app.api_route("/api/media/{subpath:path}", methods=["GET", "HEAD"])
 def serve_media(subpath: str, request: Request) -> Response:
-    media_root = get_media_dir().resolve()
-    target = (media_root / subpath).resolve()
-    if not target.is_relative_to(media_root):
+    if not subpath or subpath.startswith("/"):
         raise HTTPException(status_code=400, detail="Invalid media path")
-    return _serve_range_file(
+    return get_media_storage().serve_range(
         request,
-        target,
+        f"media/{subpath}",
         cache_control="public, max-age=31536000, immutable",
     )
 
@@ -1375,6 +1187,6 @@ def serve_spa(full_path: str) -> Response:
                 headers = no_cache_headers
             elif full_path.startswith("assets/"):
                 headers = {"Cache-Control": "public, max-age=31536000, immutable"}
-            return FileResponse(candidate, media_type=_guess_media_type(candidate), headers=headers)
+            return FileResponse(candidate, media_type=guess_content_type(candidate), headers=headers)
 
     return FileResponse(index_file, media_type="text/html", headers=no_cache_headers)

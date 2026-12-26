@@ -16,6 +16,7 @@ from backend.db import (
     seed_initial_signals_for_iris,
     utc_now_iso,
 )
+from backend.store import DataStore, as_store
 
 __all__ = [
     "CANONICAL_SIGNAL_KEYS",
@@ -197,7 +198,7 @@ def _normalize_contrast_pairs(raw_pairs: list[Any] | None, limit: int = 8) -> li
 
 
 def upsert_signal(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     signal_key: str,
     *,
@@ -210,6 +211,7 @@ def upsert_signal(
     now_iso: str | None = None,
 ) -> dict[str, Any]:
     """Insert or reinforce a learner_signal row with recency-decayed weighting."""
+    store = as_store(conn)
     norm_key = normalize_signal_key(signal_key)
     cat = (category or "").strip() or infer_signal_category(norm_key)
     sev = _clamp(float(severity), 0.05, 1.0)
@@ -217,34 +219,29 @@ def upsert_signal(
     clean_words = _clean_word_list(evidence_words)
     clean_pairs = _normalize_contrast_pairs(contrast_pairs)
 
-    existing = conn.execute(
-        "SELECT * FROM learner_signals WHERE child_id = ? AND signal_key = ?",
-        (child_id, norm_key),
-    ).fetchone()
+    existing = store.get_learner_signal(child_id, norm_key)
 
     if existing is None:
         err_score = round(sev * 2.0, 3)
-        conn.execute(
-            """
-            INSERT INTO learner_signals (
-                child_id, signal_key, category, error_score, severity, evidence_count,
-                solo_attempts, solo_correct, solo_non_hasty_attempts, solo_non_hasty_correct,
-                readiness_state, last_evidence_source, contrast_pairs_json, evidence_words_json,
-                notes, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 1, 0, 0, 0, 0, 'needs_practice', ?, ?, ?, ?, ?)
-            """,
-            (
-                child_id,
-                norm_key,
-                cat,
-                err_score,
-                round(sev, 3),
-                source,
-                json.dumps(clean_pairs),
-                json.dumps(clean_words),
-                notes.strip(),
-                now,
-            ),
+        store.insert_learner_signal(
+            child_id,
+            {
+                "signal_key": norm_key,
+                "category": cat,
+                "error_score": err_score,
+                "severity": round(sev, 3),
+                "evidence_count": 1,
+                "solo_attempts": 0,
+                "solo_correct": 0,
+                "solo_non_hasty_attempts": 0,
+                "solo_non_hasty_correct": 0,
+                "readiness_state": "needs_practice",
+                "last_evidence_source": source,
+                "contrast_pairs_json": json.dumps(clean_pairs),
+                "evidence_words_json": json.dumps(clean_words),
+                "notes": notes.strip(),
+                "updated_at": now,
+            },
         )
         return {
             "signal_key": norm_key,
@@ -267,30 +264,22 @@ def upsert_signal(
     if sev >= 0.65 and source in ("neon_judge", "together_trial"):
         readiness = "needs_practice"
 
-    conn.execute(
-        """
-        UPDATE learner_signals
-        SET category = ?, error_score = ?, severity = ?, evidence_count = evidence_count + 1,
-            readiness_state = ?, last_evidence_source = ?,
-            contrast_pairs_json = ?, evidence_words_json = ?,
-            notes = CASE WHEN ? != '' THEN ? ELSE notes END,
-            updated_at = ?
-        WHERE child_id = ? AND signal_key = ?
-        """,
-        (
-            cat,
-            new_err,
-            round(new_sev, 3),
-            readiness,
-            source,
-            json.dumps(merged_pairs),
-            json.dumps(merged_words),
-            notes.strip(),
-            notes.strip(),
-            now,
-            child_id,
-            norm_key,
-        ),
+    store.update_learner_signal(
+        child_id,
+        norm_key,
+        {
+            "category": cat,
+            "error_score": new_err,
+            "severity": round(new_sev, 3),
+            "readiness_state": readiness,
+            "last_evidence_source": source,
+            "contrast_pairs_json": json.dumps(merged_pairs),
+            "evidence_words_json": json.dumps(merged_words),
+            "notes": notes.strip(),
+            "updated_at": now,
+        },
+        increment_evidence=True,
+        keep_notes_if_empty=True,
     )
     return {
         "signal_key": norm_key,
@@ -318,7 +307,7 @@ def _infer_solo_signal_key(solo_game_type: str, target_word: str) -> str:
 
 
 def record_solo_trial_signal(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     signal_key: str,
     target_word: str,
@@ -333,6 +322,7 @@ def record_solo_trial_signal(
     positive non-hasty credit, severity reduction, or readiness promotion.
     Promotes readiness_state to 'ready_for_retest' at >=6 non-hasty attempts with >=0.80 accuracy.
     """
+    store = as_store(conn)
     raw_key = (signal_key or "").strip()
     if not raw_key or raw_key in {"sight_anchor", "solo_warmup", "solo_finale"}:
         norm_key = _infer_solo_signal_key(solo_game_type, target_word)
@@ -344,36 +334,31 @@ def record_solo_trial_signal(
     _, clean_word, _ = strip_word_punctuation(target_word)
     clean_lower = clean_word.lower()
 
-    row = conn.execute(
-        "SELECT * FROM learner_signals WHERE child_id = ? AND signal_key = ?",
-        (child_id, norm_key),
-    ).fetchone()
+    row = store.get_learner_signal(child_id, norm_key)
 
     if row is None:
         init_sev = 0.50
-        conn.execute(
-            """
-            INSERT INTO learner_signals (
-                child_id, signal_key, category, error_score, severity, evidence_count,
-                solo_attempts, solo_correct, solo_non_hasty_attempts, solo_non_hasty_correct,
-                readiness_state, last_evidence_source, contrast_pairs_json, evidence_words_json,
-                notes, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 'needs_practice', 'solo_play', '[]', ?, '', ?)
-            """,
-            (
-                child_id,
-                norm_key,
-                cat,
-                round(init_sev * 2.0, 3),
-                init_sev,
-                json.dumps([clean_lower] if clean_lower else []),
-                now,
-            ),
+        store.insert_learner_signal(
+            child_id,
+            {
+                "signal_key": norm_key,
+                "category": cat,
+                "error_score": round(init_sev * 2.0, 3),
+                "severity": init_sev,
+                "evidence_count": 0,
+                "solo_attempts": 0,
+                "solo_correct": 0,
+                "solo_non_hasty_attempts": 0,
+                "solo_non_hasty_correct": 0,
+                "readiness_state": "needs_practice",
+                "last_evidence_source": "solo_play",
+                "contrast_pairs_json": "[]",
+                "evidence_words_json": json.dumps([clean_lower] if clean_lower else []),
+                "notes": "",
+                "updated_at": now,
+            },
         )
-        row = conn.execute(
-            "SELECT * FROM learner_signals WHERE child_id = ? AND signal_key = ?",
-            (child_id, norm_key),
-        ).fetchone()
+        row = store.get_learner_signal(child_id, norm_key)
     assert row is not None
 
     solo_attempts = int(row["solo_attempts"]) + 1
@@ -399,30 +384,23 @@ def record_solo_trial_signal(
         else:
             readiness = "needs_practice"
 
-    conn.execute(
-        """
-        UPDATE learner_signals
-        SET solo_attempts = ?, solo_correct = ?,
-            solo_non_hasty_attempts = ?, solo_non_hasty_correct = ?,
-            severity = ?, readiness_state = ?, updated_at = ?
-        WHERE child_id = ? AND signal_key = ?
-        """,
-        (
-            solo_attempts,
-            solo_correct,
-            non_hasty_attempts,
-            non_hasty_correct,
-            round(severity, 3),
-            readiness,
-            now,
-            child_id,
-            norm_key,
-        ),
+    store.update_learner_signal(
+        child_id,
+        norm_key,
+        {
+            "solo_attempts": solo_attempts,
+            "solo_correct": solo_correct,
+            "solo_non_hasty_attempts": non_hasty_attempts,
+            "solo_non_hasty_correct": non_hasty_correct,
+            "severity": round(severity, 3),
+            "readiness_state": readiness,
+            "updated_at": now,
+        },
     )
 
     if hasty_tap and not correct:
         upsert_signal(
-            conn,
+            store,
             child_id,
             "hasty_tap_tendency",
             severity=0.45,
@@ -505,7 +483,7 @@ def infer_signals_from_word_error(
 
 
 def record_together_trial_signal(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     target_word: str,
     distractor_chosen: str | None,
@@ -515,10 +493,11 @@ def record_together_trial_signal(
     now_iso: str | None = None,
 ) -> None:
     """Record signals inferred from a Together trial miss or hasty tap."""
+    store = as_store(conn)
     now = now_iso or utc_now_iso()
     if hasty_tap:
         upsert_signal(
-            conn,
+            store,
             child_id,
             "hasty_tap_tendency",
             severity=0.55,
@@ -541,7 +520,7 @@ def record_together_trial_signal(
 
     for sig_key, sev, pairs in inferred:
         upsert_signal(
-            conn,
+            store,
             child_id,
             sig_key,
             severity=sev,
@@ -554,7 +533,7 @@ def record_together_trial_signal(
 
 
 def sync_from_judgment(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     phonetic_signals: list[dict[str, Any]],
     word_observations: list[dict[str, Any]],
@@ -562,6 +541,7 @@ def sync_from_judgment(
     now_iso: str | None = None,
 ) -> dict[str, int]:
     """Persist Neon phonetic_signals into learner_signals and sync word misses into SRS without inflating lapse_count."""
+    store = as_store(conn)
     now = now_iso or utc_now_iso()
     signals_upserted = 0
     srs_synced = 0
@@ -573,7 +553,7 @@ def sync_from_judgment(
         if not sig_key:
             continue
         upsert_signal(
-            conn,
+            store,
             child_id,
             sig_key,
             category=str(sig.get("category") or ""),
@@ -604,7 +584,7 @@ def sync_from_judgment(
         # Ensure signal exists for missed sight or phonics word
         for sig_key, sev, pairs in infer_signals_from_word_error(word, child_said):
             upsert_signal(
-                conn,
+                store,
                 child_id,
                 sig_key,
                 severity=sev,
@@ -618,58 +598,67 @@ def sync_from_judgment(
 
         # Sync to srs_cards & srs_reviews(mode='neon_audio_eval') WITHOUT incrementing lapse_count!
         card_id = f"card_{word}"
-        existing_card = conn.execute(
-            "SELECT * FROM srs_cards WHERE child_id = ? AND card_id = ?",
-            (child_id, card_id),
-        ).fetchone()
+        existing_card = store.get_srs_card(child_id, card_id)
 
         if existing_card is None:
             card_type, skill_id, graphemes = classify_srs_word(word)
             scaffold_level = 0 if card_type == "sight" else 3
-            conn.execute(
-                """
-                INSERT INTO srs_cards (
-                    child_id, card_id, word, card_type, skill_id, graphemes_json, source_tag,
-                    scaffold_level, stability_days, ease, difficulty, streak, lapse_count,
-                    total_reviews, last_rating, last_reviewed_at, due_at, active, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'neon_audio_eval', ?, 1.0, 2.0, 5.5, 0, 0, 0, '', NULL, ?, 1, ?)
-                """,
-                (
-                    child_id,
-                    card_id,
-                    word,
-                    card_type,
-                    skill_id,
-                    json.dumps(graphemes),
-                    scaffold_level,
-                    now,
-                    now,
-                ),
+            store.insert_srs_card(
+                child_id,
+                {
+                    "card_id": card_id,
+                    "word": word,
+                    "card_type": card_type,
+                    "skill_id": skill_id,
+                    "graphemes_json": json.dumps(graphemes),
+                    "source_tag": "neon_audio_eval",
+                    "scaffold_level": scaffold_level,
+                    "stability_days": 1.0,
+                    "ease": 2.0,
+                    "difficulty": 5.5,
+                    "streak": 0,
+                    "lapse_count": 0,
+                    "total_reviews": 0,
+                    "last_rating": "",
+                    "last_reviewed_at": None,
+                    "due_at": now,
+                    "active": 1,
+                    "created_at": now,
+                },
             )
         else:
             # Make card due promptly and gently nudge difficulty WITHOUT touching lapse_count
             new_diff = min(10.0, round(float(existing_card["difficulty"]) + 0.25, 2))
-            conn.execute(
-                """
-                UPDATE srs_cards
-                SET difficulty = ?,
-                    due_at = CASE WHEN due_at > ? THEN ? ELSE due_at END,
-                    active = 1
-                WHERE child_id = ? AND card_id = ?
-                """,
-                (new_diff, now, now, child_id, card_id),
+            store.update_srs_card(
+                child_id,
+                card_id,
+                {
+                    "difficulty": new_diff,
+                    "due_at": now,
+                    "active": 1,
+                },
+                keep_earlier_due_at=True,
             )
 
-        conn.execute(
-            """
-            INSERT INTO srs_reviews (
-                child_id, plan_id, session_id, card_id, word, rating, source, mode,
-                scaffold_level, rt_ms, used_slider, used_audio_hint,
-                child_actually_said, phonetic_note, audio_clip_id, created_at
-            ) VALUES (?, NULL, 'neon_audio_eval', ?, ?, ?, 'neon_audio_eval', 'neon_audio_eval',
-                      0, NULL, 0, 0, ?, ?, NULL, ?)
-            """,
-            (child_id, card_id, word, rating, child_said, note, now),
+        store.insert_srs_review(
+            child_id,
+            {
+                "plan_id": None,
+                "session_id": "neon_audio_eval",
+                "card_id": card_id,
+                "word": word,
+                "rating": rating,
+                "source": "neon_audio_eval",
+                "mode": "neon_audio_eval",
+                "scaffold_level": 0,
+                "rt_ms": None,
+                "used_slider": 0,
+                "used_audio_hint": 0,
+                "child_actually_said": child_said,
+                "phonetic_note": note,
+                "audio_clip_id": None,
+                "created_at": now,
+            },
         )
         srs_synced += 1
 
@@ -677,17 +666,15 @@ def sync_from_judgment(
 
 
 def get_signals_summary(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     *,
     limit: int = 25,
 ) -> list[dict[str, Any]]:
     """Return recency-weighted learner signals ordered by decayed severity DESC."""
+    store = as_store(conn)
     now_dt = datetime.now(timezone.utc)
-    rows = conn.execute(
-        "SELECT * FROM learner_signals WHERE child_id = ?",
-        (child_id,),
-    ).fetchall()
+    rows = store.list_learner_signals(child_id)
 
     enriched: list[tuple[float, dict[str, Any]]] = []
     for r in rows:

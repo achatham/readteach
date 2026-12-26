@@ -6,6 +6,13 @@ import {
   subscribeAuthBounce,
   type AuthBounceEvent,
 } from "./api";
+import {
+  getAuthState,
+  signInWithGoogle,
+  signOutUser,
+  subscribeAuthState,
+  type AuthState,
+} from "./auth";
 import { player } from "./audio/player";
 import { recorder } from "./audio/recorder";
 import { AuthOverlay } from "./components/AuthOverlay";
@@ -59,6 +66,7 @@ export const App: React.FC = () => {
   const [soloHubOpen, setSoloHubOpen] = useState(false);
   const [soloLocked, setSoloLocked] = useState(false);
   const [theaterVideo, setTheaterVideo] = useState<VideoItem | null>(null);
+  const [authState, setAuthState] = useState<AuthState>(() => getAuthState());
   const [authEvent, setAuthEvent] = useState<AuthBounceEvent | null>(null);
   const [loading, setLoading] = useState(true);
   const [updateAvailable, setUpdateAvailable] = useState<boolean>(() =>
@@ -66,6 +74,20 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
+    const unsubscribeAuthState = subscribeAuthState((next) => {
+      setAuthState(next);
+      if (next.status === "signed_in") {
+        setAuthEvent((prev) => (prev?.kind === "offline" ? prev : null));
+      } else if (next.status === "signed_out" || next.status === "unauthorized") {
+        setProfiles([]);
+        setMapData(null);
+        setLoading(true);
+        setView({ kind: "map" });
+        setBookshelfOpen(false);
+        setSoloHubOpen(false);
+        setTheaterVideo(null);
+      }
+    });
     const unsubscribeAuth = subscribeAuthBounce((evt) => {
       setAuthEvent(evt);
     });
@@ -73,6 +95,7 @@ export const App: React.FC = () => {
     const unsubscribePwa = pwaUpdater.subscribe(setUpdateAvailable);
     const releaseWakeLock = installWakeLock();
     return () => {
+      unsubscribeAuthState();
       unsubscribeAuth();
       unsubscribePwa();
       pwaUpdater.setBeforeReloadHook(null);
@@ -80,7 +103,10 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const authReady = !authState.enabled || authState.status === "signed_in";
+
   const safeToReload =
+    authReady &&
     !loading &&
     Boolean(mapData) &&
     view.kind === "map" &&
@@ -110,8 +136,10 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!authReady) return;
+    setLoading(true);
     void refreshAll(activeChildId);
-  }, [activeChildId, refreshAll]);
+  }, [activeChildId, authReady, refreshAll]);
 
   const handleSelectProfile = (childId: string) => {
     setActiveChildId(childId);
@@ -139,6 +167,41 @@ export const App: React.FC = () => {
     void refreshAll(activeChildId);
   };
 
+  const handleSignIn = () => {
+    void signInWithGoogle();
+  };
+
+  const handleSignOut = () => {
+    player.stop();
+    setAuthEvent(null);
+    void signOutUser();
+  };
+
+  if (authState.enabled && authState.status === "loading") {
+    return (
+      <div className="safe-area-shell flex h-full w-full flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-[#ffe6f2] via-[#fff5d6] to-[#d9f7ff] p-6 text-center">
+        <div className="mb-4 h-20 w-20 animate-bounce rounded-full border-4 border-white bg-gradient-to-br from-pink-400 to-amber-400 shadow-xl" />
+        <p className="text-2xl font-bold text-[#2a2138]">Loading ReadQuest...</p>
+      </div>
+    );
+  }
+
+  if (
+    authState.enabled &&
+    (authState.status === "signed_out" || authState.status === "unauthorized")
+  ) {
+    return (
+      <div className="safe-area-shell flex h-full w-full flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-[#ffe6f2] via-[#fff5d6] to-[#d9f7ff] p-6 text-center">
+        <AuthOverlay
+          authState={authState}
+          event={null}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+        />
+      </div>
+    );
+  }
+
   if (loading || !mapData) {
     return (
       <>
@@ -157,7 +220,13 @@ export const App: React.FC = () => {
         </button>
       )}
 
-      <AuthOverlay event={authEvent} onDismissOffline={() => setAuthEvent(null)} />
+      <AuthOverlay
+        authState={authState}
+        event={authEvent}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onDismissOffline={() => setAuthEvent(null)}
+      />
       </>
     );
   }
@@ -270,6 +339,8 @@ export const App: React.FC = () => {
           childId={activeChildId}
           profiles={profiles}
           nodes={mapData.nodes}
+          authEmail={authState.email}
+          onSignOut={authState.enabled ? handleSignOut : undefined}
           onSelectProfile={handleSelectProfile}
           onBackToMap={handleExitToMap}
           onDataMutated={() => void refreshAll(activeChildId)}
@@ -322,7 +393,13 @@ export const App: React.FC = () => {
         </button>
       )}
 
-      <AuthOverlay event={authEvent} onDismissOffline={() => setAuthEvent(null)} />
+      <AuthOverlay
+        authState={authState}
+        event={authEvent}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onDismissOffline={() => setAuthEvent(null)}
+      />
     </div>
   );
 };
