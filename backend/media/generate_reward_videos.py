@@ -388,36 +388,43 @@ def generate_one_reward_video(
         raise last_exc
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        raw_path = Path(tmpdir) / f"{vid_id}_raw.mp4"
+        tmp_root = Path(tmpdir)
+        raw_path = tmp_root / f"{vid_id}_raw.mp4"
         raw_path.write_bytes(video_bytes)
-        tmp_mp4 = target_dir / f".{vid_id}.tmp.mp4"
-        tmp_jpg = target_dir / f".{vid_id}.tmp.jpg"
+        tmp_mp4 = tmp_root / f"{vid_id}.mp4"
+        tmp_jpg = tmp_root / f"{vid_id}.jpg"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-i", str(raw_path),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium", "-crf", "20",
+                "-c:a", "aac", "-b:a", "128k",
+                "-movflags", "+faststart",
+                str(tmp_mp4),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-ss", "1.5", "-i", str(tmp_mp4),
+                "-vframes", "1", "-q:v", "2",
+                str(tmp_jpg),
+            ],
+            check=True,
+        )
+        mp4_bytes = tmp_mp4.read_bytes()
+        jpg_bytes = tmp_jpg.read_bytes()
+        stage_mp4 = target_dir / f".{vid_id}.tmp.mp4"
+        stage_jpg = target_dir / f".{vid_id}.tmp.jpg"
         try:
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-loglevel", "error",
-                    "-i", str(raw_path),
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium", "-crf", "20",
-                    "-c:a", "aac", "-b:a", "128k",
-                    "-movflags", "+faststart",
-                    str(tmp_mp4),
-                ],
-                check=True,
-            )
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-loglevel", "error",
-                    "-ss", "1.5", "-i", str(tmp_mp4),
-                    "-vframes", "1", "-q:v", "2",
-                    str(tmp_jpg),
-                ],
-                check=True,
-            )
-            tmp_mp4.replace(mp4_path)
-            tmp_jpg.replace(jpg_path)
+            stage_mp4.write_bytes(mp4_bytes)
+            stage_jpg.write_bytes(jpg_bytes)
+            stage_mp4.replace(mp4_path)
+            stage_jpg.replace(jpg_path)
         finally:
-            tmp_mp4.unlink(missing_ok=True)
-            tmp_jpg.unlink(missing_ok=True)
+            stage_mp4.unlink(missing_ok=True)
+            stage_jpg.unlink(missing_ok=True)
 
     elapsed = round(time.monotonic() - t0, 2)
     usage = _usage_summary(interaction)
