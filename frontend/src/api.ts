@@ -1,3 +1,11 @@
+import {
+  getAuthState,
+  getAuthToken,
+  isFirebaseAuthEnabled,
+  markAuthRequired,
+  markUnauthorized,
+  syncSessionCookie,
+} from "./auth";
 import type {
   AudioClipUploadResponse,
   BookDetail,
@@ -29,7 +37,9 @@ import type {
 } from "./types";
 
 export interface AuthBounceEvent {
-  loginUrl: string | null;
+  kind: "unauthenticated" | "unauthorized" | "offline";
+  email?: string | null;
+  message?: string | null;
   offline: boolean;
 }
 
@@ -38,38 +48,17 @@ const authListeners = new Set<AuthListener>();
 let swListenerAttached = false;
 
 export class AuthBouncedError extends Error {
-  loginUrl: string | null;
-  constructor(loginUrl: string | null) {
-    super("Session expired — authentication required");
+  kind: "unauthenticated" | "unauthorized";
+  email: string | null;
+  constructor(kind: "unauthenticated" | "unauthorized", email: string | null = null) {
+    super(
+      kind === "unauthorized"
+        ? "Account not authorized for ReadQuest"
+        : "Session expired — authentication required"
+    );
     this.name = "AuthBouncedError";
-    this.loginUrl = loginUrl;
-  }
-}
-
-export function withReturn(loginUrl: string): string {
-  try {
-    const u = new URL(loginUrl, window.location.origin);
-    u.searchParams.set("rd", window.location.href);
-    return u.toString();
-  } catch {
-    return loginUrl;
-  }
-}
-
-/**
- * Synchronous, body-free check matching storyteller's auth.js:
- * 1) Cross-origin redirect (r.redirected -> r.url)
- * 2) 401/403 + X-Auth-Login header (with ?rd= set to current location)
- */
-export function loginUrlFor(r: Response | null | undefined): string | null {
-  if (!r) return null;
-  if (r.redirected) return r.url || null;
-  if (r.status !== 401 && r.status !== 403) return null;
-  try {
-    const header = r.headers?.get("X-Auth-Login");
-    return header ? withReturn(header) : null;
-  } catch {
-    return null;
+    this.kind = kind;
+    this.email = email;
   }
 }
 
@@ -79,16 +68,39 @@ function emitAuthBounce(event: AuthBounceEvent): void {
   }
 }
 
+async function handleSwAuthBounce(status: number): Promise<void> {
+  if (status === 403) {
+    const email = getAuthState().email;
+    markUnauthorized(email);
+    emitAuthBounce({ kind: "unauthorized", email, offline: false });
+    return;
+  }
+
+  if (isFirebaseAuthEnabled()) {
+    const synced = await syncSessionCookie(true);
+    if (synced.ok) {
+      return;
+    }
+    if (synced.status === 403) {
+      markUnauthorized(synced.email);
+      emitAuthBounce({ kind: "unauthorized", email: synced.email, offline: false });
+      return;
+    }
+    markAuthRequired("Your session expired. Please sign in again.");
+  }
+
+  emitAuthBounce({ kind: "unauthenticated", offline: false });
+}
+
 export function subscribeAuthBounce(listener: AuthListener): () => void {
   authListeners.add(listener);
   if (!swListenerAttached && typeof navigator !== "undefined" && navigator.serviceWorker) {
     swListenerAttached = true;
     try {
       navigator.serviceWorker.addEventListener("message", (event: MessageEvent) => {
-        const data = event.data as { type?: string; loginUrl?: string | null } | null;
+        const data = event.data as { type?: string; status?: number } | null;
         if (data?.type === "auth-bounce") {
-          const url = data.loginUrl ? withReturn(data.loginUrl) : null;
-          emitAuthBounce({ loginUrl: url, offline: false });
+          void handleSwAuthBounce(typeof data.status === "number" ? data.status : 401);
         }
       });
     } catch {
@@ -100,13 +112,29 @@ export function subscribeAuthBounce(listener: AuthListener): () => void {
   };
 }
 
-export function bounced(r: Response): boolean {
-  const login = loginUrlFor(r);
-  if (login) {
-    emitAuthBounce({ loginUrl: login, offline: false });
-    return true;
+async function parseErrorEmail(response: Response): Promise<string | null> {
+  try {
+    const body = (await response.clone().json()) as { email?: unknown } | null;
+    if (body && typeof body.email === "string" && body.email) {
+      return body.email;
+    }
+  } catch {
+    // Non-JSON error body
   }
-  return false;
+  return getAuthState().email;
+}
+
+async function buildFetchInit(init: RequestInit, token: string | null): Promise<RequestInit> {
+  const headers = new Headers(init.headers);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  return {
+    cache: "no-store",
+    credentials: "same-origin",
+    ...init,
+    headers,
+  };
 }
 
 async function apiFetch<T>(
@@ -114,22 +142,55 @@ async function apiFetch<T>(
   init: RequestInit = {},
   options: { reportOffline?: boolean } = { reportOffline: true }
 ): Promise<T> {
+  const firebaseEnabled = isFirebaseAuthEnabled();
+  const initialToken = firebaseEnabled ? await getAuthToken(false) : null;
+
   let response: Response;
   try {
-    response = await fetch(input, {
-      cache: "no-store",
-      credentials: "same-origin",
-      ...init,
-    });
+    response = await fetch(input, await buildFetchInit(init, initialToken));
   } catch (err) {
     if (options.reportOffline !== false) {
-      emitAuthBounce({ loginUrl: null, offline: true });
+      emitAuthBounce({ kind: "offline", offline: true });
     }
     throw err;
   }
 
-  if (bounced(response)) {
-    throw new AuthBouncedError(loginUrlFor(response));
+  if (response.status === 401 && firebaseEnabled) {
+    const refreshedToken = await getAuthToken(true);
+    if (refreshedToken) {
+      const syncResult = await syncSessionCookie(false);
+      if (syncResult.status === 403) {
+        markUnauthorized(syncResult.email);
+        emitAuthBounce({
+          kind: "unauthorized",
+          email: syncResult.email,
+          offline: false,
+        });
+        throw new AuthBouncedError("unauthorized", syncResult.email);
+      }
+
+      try {
+        response = await fetch(input, await buildFetchInit(init, refreshedToken));
+      } catch (err) {
+        if (options.reportOffline !== false) {
+          emitAuthBounce({ kind: "offline", offline: true });
+        }
+        throw err;
+      }
+    }
+  }
+
+  if (response.status === 401) {
+    markAuthRequired("Your session expired. Please sign in again.");
+    emitAuthBounce({ kind: "unauthenticated", offline: false });
+    throw new AuthBouncedError("unauthenticated");
+  }
+
+  if (response.status === 403) {
+    const email = await parseErrorEmail(response);
+    markUnauthorized(email);
+    emitAuthBounce({ kind: "unauthorized", email, offline: false });
+    throw new AuthBouncedError("unauthorized", email);
   }
 
   if (!response.ok) {

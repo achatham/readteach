@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field
 
 from backend import signals
 from backend.curriculum import SIGHT_WORDS, SILLY_BY_ID, get_all_curriculum_words, infer_word_skill_id
-from backend.db import INITIAL_SKILLS, db_session, get_clips_dir, utc_now_iso
+from backend.db import INITIAL_SKILLS, get_clips_dir, utc_now_iso
+from backend.storage import get_media_storage
+from backend.store import as_store, store_session
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +120,14 @@ def load_gemini_api_key() -> str | None:
     except OSError as exc:
         logger.warning("Could not read %s: %s", env_path, exc)
     return None
+
+
+def _read_clip_bytes(child_id: str, file_path: str) -> bytes | None:
+    """Read clip audio bytes from active storage (local filesystem or GCS)."""
+    filename = Path(file_path).name
+    if not filename or "/" in filename or "\\" in filename:
+        raise ValueError("Unsafe clip path")
+    return get_media_storage().read_bytes(f"clips/{child_id}/{filename}")
 
 
 def _resolve_clip_path(child_id: str, file_path: str) -> Path:
@@ -548,26 +558,24 @@ def _call_gemini_judge(
     attached_bytes = 0
     for clip in clips:
         try:
-            clip_path = _resolve_clip_path(clip["child_id"], clip["file_path"])
-            if clip_path.is_file():
-                audio_bytes = clip_path.read_bytes()
-                if audio_bytes and (attached_bytes + len(audio_bytes) <= 14 * 1024 * 1024):
-                    attached_bytes += len(audio_bytes)
-                    chunk_idx = int(clip.get("chunk_index") or 0)
-                    seg_start = int(clip.get("segment_start_ms") or 0)
-                    seg_end = int(clip.get("segment_end_ms") or 0)
-                    contents.append(
-                        f"Audio clip {clip['id']} (session={clip.get('session_id') or ''}, chunk_index={chunk_idx}, "
-                        f"segment_ms={seg_start}..{seg_end}, type={clip['context_type']}, duration_ms={clip['duration_ms']}, "
-                        f"timeline_or_expected:\n{clip['expected_text']}\n"
-                        f"adult_verdict='{clip['adult_verdict']}', human_label='{clip['human_label_text']}'):"
+            audio_bytes = _read_clip_bytes(clip["child_id"], clip["file_path"])
+            if audio_bytes and (attached_bytes + len(audio_bytes) <= 14 * 1024 * 1024):
+                attached_bytes += len(audio_bytes)
+                chunk_idx = int(clip.get("chunk_index") or 0)
+                seg_start = int(clip.get("segment_start_ms") or 0)
+                seg_end = int(clip.get("segment_end_ms") or 0)
+                contents.append(
+                    f"Audio clip {clip['id']} (session={clip.get('session_id') or ''}, chunk_index={chunk_idx}, "
+                    f"segment_ms={seg_start}..{seg_end}, type={clip['context_type']}, duration_ms={clip['duration_ms']}, "
+                    f"timeline_or_expected:\n{clip['expected_text']}\n"
+                    f"adult_verdict='{clip['adult_verdict']}', human_label='{clip['human_label_text']}'):"
+                )
+                contents.append(
+                    types.Part.from_bytes(
+                        data=audio_bytes,
+                        mime_type=clip.get("mime_type") or "audio/webm",
                     )
-                    contents.append(
-                        types.Part.from_bytes(
-                            data=audio_bytes,
-                            mime_type=clip.get("mime_type") or "audio/webm",
-                        )
-                    )
+                )
         except (OSError, ValueError) as exc:
             logger.warning("Skipping unreadable audio clip %s: %s", clip.get("id"), exc)
 
@@ -591,18 +599,19 @@ def _call_gemini_judge(
 
 def _select_ordered_clips(conn, child_id: str, limit: int = 8) -> list[dict[str, Any]]:
     """Select unjudged clips only and keep multi-chunk session segments ordered by chunk_index ASC."""
-    primary_rows = conn.execute(
-        """
-        SELECT * FROM audio_clips
-        WHERE child_id = ? AND judged = 0
-        ORDER BY
-            CASE WHEN context_type IN ('reading_session', 'showtime_session') THEN 0 ELSE 1 END,
-            created_at DESC,
-            chunk_index ASC
-        LIMIT ?
-        """,
-        (child_id, limit),
-    ).fetchall()
+    store = as_store(conn)
+    all_unjudged = store.list_audio_clips(child_id, judged=0)
+
+    def _primary_sort_key(c: dict[str, Any]) -> tuple[int, str, int]:
+        is_non_session = 0 if c.get("context_type") in ("reading_session", "showtime_session") else 1
+        # Invert created_at descending via separate sort pass below
+        return (is_non_session, str(c.get("created_at") or ""), int(c.get("chunk_index") or 0))
+
+    # Stable multi-key sort: chunk_index ASC, then created_at DESC, then session-type priority ASC
+    ordered = sorted(all_unjudged, key=lambda c: int(c.get("chunk_index") or 0))
+    ordered.sort(key=lambda c: str(c.get("created_at") or ""), reverse=True)
+    ordered.sort(key=lambda c: 0 if c.get("context_type") in ("reading_session", "showtime_session") else 1)
+    primary_rows = ordered[:limit]
     by_id: dict[str, dict[str, Any]] = {str(r["id"]): dict(r) for r in primary_rows}
 
     # Expand full multi-chunk sequence for any session_id present in primary_rows
@@ -610,27 +619,20 @@ def _select_ordered_clips(conn, child_id: str, limit: int = 8) -> list[dict[str,
         dict.fromkeys(
             str(r["session_id"])
             for r in primary_rows
-            if str(r["session_id"] or "").strip()
+            if str(r.get("session_id") or "").strip()
         )
     )
     for sid in sess_ids[:2]:
         if len(by_id) >= limit:
             break
-        chunk_rows = conn.execute(
-            """
-            SELECT * FROM audio_clips
-            WHERE child_id = ? AND session_id = ? AND judged = 0
-            ORDER BY chunk_index ASC, created_at ASC
-            """,
-            (child_id, sid),
-        ).fetchall()
+        chunk_rows = [c for c in all_unjudged if str(c.get("session_id") or "") == sid]
+        chunk_rows.sort(key=lambda c: (int(c.get("chunk_index") or 0), str(c.get("created_at") or "")))
         for cr in chunk_rows:
             if len(by_id) >= limit:
                 break
             by_id.setdefault(str(cr["id"]), dict(cr))
 
     clips = list(by_id.values())
-    # Keep session chunks ordered chronologically by chunk_index ASC
     sess_first_ts: dict[str, str] = {}
     for c in clips:
         key = str(c.get("session_id") or c["id"])
@@ -651,14 +653,12 @@ def _select_ordered_clips(conn, child_id: str, limit: int = 8) -> list[dict[str,
 
 def run_judgment(child_id: str) -> dict[str, Any]:
     """Run multimodal pedagogical evaluation for child_id, persist judgment & sync signals/SRS/playlists."""
-    with db_session() as conn:
-        prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        skill_rows = conn.execute(
-            "SELECT * FROM skill_state WHERE child_id = ?", (child_id,)
-        ).fetchall()
+        skill_rows = store.list_skill_states(child_id)
         skills_list = [
             {
                 "skill_id": r["skill_id"],
@@ -674,31 +674,9 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         ]
         skills_by_id = {s["skill_id"]: s for s in skills_list}
 
-        last_judgment_row = conn.execute(
-            """
-            SELECT MAX(created_at) AS ts FROM llm_judgments
-            WHERE child_id = ? AND COALESCE(raw_response, '') NOT LIKE '%"fallback_%'
-            """,
-            (child_id,),
-        ).fetchone()
-        last_judgment_at: str | None = (
-            str(last_judgment_row["ts"])
-            if last_judgment_row and last_judgment_row["ts"]
-            else None
-        )
+        last_judgment_at = store.get_last_non_fallback_judgment_at(child_id)
 
-        trial_rows = conn.execute(
-            """
-            SELECT id, node_id, skill_id, activity_type, target_word, prompt_text, scaffold_level,
-                   correct, rt_ms, first_tap_ms, hasty_tap, distractor_chosen, confusion_tag,
-                   COALESCE(mode, 'together') AS mode, created_at
-            FROM trials
-            WHERE child_id = ?
-            ORDER BY id DESC
-            LIMIT 30
-            """,
-            (child_id,),
-        ).fetchall()
+        trial_rows = store.list_trials(child_id, order_desc=True, limit=30)
         trials_list = [
             {
                 "id": int(r["id"]),
@@ -718,7 +696,7 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 "hasty_tap": bool(r["hasty_tap"]),
                 "distractor_chosen": r["distractor_chosen"],
                 "confusion_tag": _clean_confusion_tag(r["confusion_tag"]),
-                "mode": r["mode"],
+                "mode": r.get("mode") or "together",
                 "created_at": r["created_at"],
                 "is_new_since_last_judgment": bool(
                     last_judgment_at is None or str(r["created_at"]) > last_judgment_at
@@ -727,17 +705,7 @@ def run_judgment(child_id: str) -> dict[str, Any]:
             for r in trial_rows
         ]
 
-        page_rows = conn.execute(
-            """
-            SELECT book_id, page_num, page_text, adult_rating, missed_words_json, human_transcript,
-                   COALESCE(turn_role, 'child') AS turn_role, COALESCE(skipped, 0) AS skipped, created_at
-            FROM showtime_pages
-            WHERE child_id = ?
-            ORDER BY id DESC
-            LIMIT 10
-            """,
-            (child_id,),
-        ).fetchall()
+        page_rows = store.list_showtime_pages(child_id, order_desc=True, limit=10)
         pages_list = [
             {
                 "book_id": r["book_id"],
@@ -746,8 +714,8 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 "adult_rating": r["adult_rating"],
                 "missed_words": json.loads(r["missed_words_json"] or "[]"),
                 "human_transcript": r["human_transcript"],
-                "turn_role": r["turn_role"],
-                "skipped": bool(r["skipped"]),
+                "turn_role": r.get("turn_role") or "child",
+                "skipped": bool(r.get("skipped") or 0),
                 "created_at": r["created_at"],
                 "is_new_since_last_judgment": bool(
                     last_judgment_at is None or str(r["created_at"]) > last_judgment_at
@@ -756,7 +724,7 @@ def run_judgment(child_id: str) -> dict[str, Any]:
             for r in page_rows
         ]
 
-        clips_list = _select_ordered_clips(conn, child_id, limit=8)
+        clips_list = _select_ordered_clips(store, child_id, limit=8)
 
     api_key = load_gemini_api_key()
     service_logger = logging.getLogger("uvicorn.error")
@@ -807,39 +775,31 @@ def run_judgment(child_id: str) -> dict[str, Any]:
     )
     now = utc_now_iso()
 
-    with db_session() as conn:
+    with store_session() as store:
         for sid, adj in normalized["skill_adjustments"].items():
             snap = skills_by_id.get(sid)
             if not snap or (int(snap["total_trials"]) <= 0 and sid not in observed_skills):
                 continue
             # Optimistic concurrency guard: do not overwrite if skill was updated since judgment started
-            conn.execute(
-                """
-                UPDATE skill_state
-                SET extra_rep_weight = ?, scaffold_level = ?, updated_at = ?
-                WHERE child_id = ? AND skill_id = ? AND updated_at = ? AND total_trials = ?
-                """,
-                (
-                    adj["extra_rep_weight"],
-                    adj["recommended_scaffold"],
-                    now,
-                    child_id,
-                    sid,
-                    snap["updated_at"],
-                    int(snap["total_trials"]),
-                ),
+            store.update_skill_state_if_unchanged(
+                child_id,
+                sid,
+                expected_updated_at=snap["updated_at"],
+                expected_total_trials=int(snap["total_trials"]),
+                fields={
+                    "extra_rep_weight": adj["extra_rep_weight"],
+                    "scaffold_level": adj["recommended_scaffold"],
+                    "updated_at": now,
+                },
             )
 
         # Only mark clips judged when real/mocked Gemini ran (preserve unjudged on offline fallback)
         if used_gemini:
             for clip in clips_list:
-                conn.execute(
-                    "UPDATE audio_clips SET judged = 1 WHERE id = ? AND child_id = ?",
-                    (clip["id"], child_id),
-                )
+                store.update_audio_clip(child_id, str(clip["id"]), {"judged": 1})
 
         signals.sync_from_judgment(
-            conn,
+            store,
             child_id,
             normalized["phonetic_signals"],
             normalized["word_observations"],
@@ -850,35 +810,27 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         from backend import solo
 
         solo.refresh_playlists_for_child(
-            conn,
+            store,
             child_id,
             source_summary=normalized["summary_text"],
         )
 
         ready_db_val = None if normalized["ready_to_advance"] is None else (1 if normalized["ready_to_advance"] else 0)
-        cur = conn.execute(
-            """
-            INSERT INTO llm_judgments (
-                child_id, created_at, model_id, summary_text,
-                skill_adjustments_json, recommended_words_json, raw_response,
-                phonetic_signals_json, word_observations_json, ready_to_advance, mastery_rationale
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                child_id,
-                now,
-                JUDGE_MODEL,
-                normalized["summary_text"],
-                json.dumps(normalized["skill_adjustments"]),
-                json.dumps(normalized["recommended_words"]),
-                raw_response,
-                json.dumps(normalized["phonetic_signals"]),
-                json.dumps(normalized["word_observations"]),
-                ready_db_val,
-                normalized["mastery_rationale"],
-            ),
+        judgment_id = store.insert_llm_judgment(
+            child_id,
+            {
+                "created_at": now,
+                "model_id": JUDGE_MODEL,
+                "summary_text": normalized["summary_text"],
+                "skill_adjustments_json": json.dumps(normalized["skill_adjustments"]),
+                "recommended_words_json": json.dumps(normalized["recommended_words"]),
+                "raw_response": raw_response,
+                "phonetic_signals_json": json.dumps(normalized["phonetic_signals"]),
+                "word_observations_json": json.dumps(normalized["word_observations"]),
+                "ready_to_advance": ready_db_val,
+                "mastery_rationale": normalized["mastery_rationale"],
+            },
         )
-        judgment_id = int(cur.lastrowid)
 
     service_logger.info(
         "[judge] Finished judgment id=%d for child=%s (model=%s, used_gemini=%s, clips_judged=%d, signals=%d, ready_to_advance=%s)",

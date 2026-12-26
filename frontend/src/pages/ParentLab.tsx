@@ -8,6 +8,7 @@ import {
   Gem,
   Layers,
   LockOpen,
+  LogOut,
   Plus,
   RefreshCw,
   Save,
@@ -38,6 +39,8 @@ interface ParentLabProps {
   childId: string;
   profiles: Profile[];
   nodes: MapNode[];
+  authEmail?: string | null;
+  onSignOut?: () => void;
   onSelectProfile: (childId: string) => void;
   onBackToMap: () => void;
   onDataMutated: () => void;
@@ -100,6 +103,8 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   childId,
   profiles,
   nodes,
+  authEmail,
+  onSignOut,
   onSelectProfile,
   onBackToMap,
   onDataMutated,
@@ -344,6 +349,19 @@ export const ParentLab: React.FC<ParentLabProps> = ({
             <Download className="h-4 w-4" />
             <span>Export JSONL</span>
           </a>
+
+          {onSignOut && (
+            <button
+              type="button"
+              data-testid="parent-lab-sign-out"
+              onClick={onSignOut}
+              title={authEmail ? `Signed in as ${authEmail}` : "Sign out"}
+              className="tactile-btn flex h-11 items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-100 px-3.5 text-sm font-bold text-stone-700 hover:bg-stone-200"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Sign out</span>
+            </button>
+          )}
         </div>
       </header>
 
