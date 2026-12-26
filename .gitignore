@@ -1,11 +1,26 @@
+# Python
+**/__pycache__/
 __pycache__/
+*.pyc
 *.py[cod]
 .pytest_cache/
 .venv/
+
+# Secrets & environment
+.env
+.env.*
+
+# Frontend & build artifacts
 node_modules/
+frontend/node_modules/
 frontend/dist/
+.wrangler/
+
+# Local runtime data & SQLite
 data/
 *.db
 *.db-wal
 *.db-shm
+
+# OS
 .DS_Store
