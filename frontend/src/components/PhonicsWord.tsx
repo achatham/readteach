@@ -26,6 +26,7 @@ export interface PhonicsWordProps {
   onWordTap?: (word: PhonicsWordData) => void;
   onPhonemeTap?: (segment: WordSegment, word: PhonicsWordData) => void;
   telemetryContext?: PhonicsTelemetryContext;
+  fontSizePx?: number;
   className?: string;
 }
 
@@ -94,7 +95,9 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
 
   if (SIGHT_WORDS.has(lower)) {
     const wordAudioUrl =
-      lower === "a" ? "/api/media/audio/words/a.mp3?v=2" : `/api/media/audio/words/${lower}.mp3`;
+      lower === "a" || lower === "fin"
+        ? `/api/media/audio/words/${lower}.mp3?v=2`
+        : `/api/media/audio/words/${lower}.mp3`;
     segments.push({
       text: core,
       grapheme_id: lower,
@@ -210,7 +213,9 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
     word,
     scaffold_level: scaffoldLevel,
     audio_url:
-      lower === "a" ? "/api/media/audio/words/a.mp3?v=2" : `/api/media/audio/words/${lower}.mp3`,
+      lower === "a" || lower === "fin"
+        ? `/api/media/audio/words/${lower}.mp3?v=2`
+        : `/api/media/audio/words/${lower}.mp3`,
     segments,
   };
 }
@@ -245,6 +250,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
   onWordTap,
   onPhonemeTap,
   telemetryContext,
+  fontSizePx,
   className = "",
 }) => {
   const [timedHint, setTimedHint] = useState(false);
@@ -403,6 +409,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
       data-word={normalizedWord.word}
       data-scaffold={effectiveScaffold}
       data-sight={hasSightWord ? "true" : undefined}
+      style={fontSizePx ? { fontSize: `${fontSizePx}px` } : undefined}
       onClick={interactive && !disableWordTap ? handleWordClick : undefined}
       role={interactive && !disableWordTap ? "button" : undefined}
       tabIndex={interactive && !disableWordTap ? 0 : undefined}

@@ -43,6 +43,7 @@ WORD_SPOKEN_OVERRIDES: dict[str, str] = {
     "yum": "Yum!",
     "crunch": "Crunch!",
     "splash": "Splash!",
+    "fin": "Fin.",
 }
 
 
@@ -159,15 +160,17 @@ def _split_speech_bursts(arr: np.ndarray, sr: int, min_sil_ms: int = 230) -> lis
     peak = float(np.max(env))
     if peak < 1e-3:
         return [arr]
-    th = max(peak * 0.035, 140.0)
+    # Keep threshold low and left-pad generous so quiet voiceless fricatives (/f/, /th/, /s/, /h/)
+    # are never clipped when a batch shares a louder vowel peak.
+    th = max(peak * 0.015, 90.0)
     active = env > th
     gap = int(sr * min_sil_ms / 1000)
     segs: list[np.ndarray] = []
     in_seg = False
     s0 = 0
     sil = 0
-    pad_l = int(0.015 * sr)
-    pad_r = int(0.030 * sr)
+    pad_l = int(0.055 * sr)
+    pad_r = int(0.035 * sr)
     for i, a in enumerate(active):
         if a:
             if not in_seg:
@@ -189,9 +192,13 @@ def _split_speech_bursts(arr: np.ndarray, sr: int, min_sil_ms: int = 230) -> lis
 
 
 def _trim_and_normalize_array(
-    arr: np.ndarray, sr: int, max_dur_s: float | None = None, tail_fade_ms: int = 20
+    arr: np.ndarray,
+    sr: int,
+    max_dur_s: float | None = None,
+    tail_fade_ms: int = 20,
+    lead_silence_ms: int = 0,
 ) -> np.ndarray:
-    """Trim leading/trailing silence safely, optionally cap duration, fade edges, and peak-normalize."""
+    """Trim leading/trailing silence safely, optionally cap duration, fade edges, pad lead-in, and peak-normalize."""
     if len(arr) == 0:
         return arr
     win = max(1, int(sr * 0.008))
@@ -200,13 +207,13 @@ def _trim_and_normalize_array(
     if peak_env < 1e-3:
         return arr
 
-    # Very gentle start threshold so quiet voiceless consonants (/s/, /sh/, /f/, /h/) are preserved
-    start_th = peak_env * 0.015
+    # Very gentle start threshold and generous pre-roll so quiet voiceless consonants (/f/, /s/, /sh/, /th/, /h/) are preserved
+    start_th = peak_env * 0.008
     end_th = peak_env * 0.025
     idx_start = np.where(env > start_th)[0]
     idx_end = np.where(env > end_th)[0]
     if len(idx_start) and len(idx_end):
-        s0 = max(0, int(idx_start[0]) - int(0.012 * sr))
+        s0 = max(0, int(idx_start[0]) - int(0.035 * sr))
         s1 = min(len(arr), int(idx_end[-1]) + int(0.030 * sr))
         if s1 > s0:
             arr = arr[s0:s1].copy()
@@ -226,6 +233,12 @@ def _trim_and_normalize_array(
     peak = float(np.max(np.abs(arr)))
     if peak > 1.0:
         arr = arr * (27500.0 / peak)
+
+    # Prepend clean leading silence so tablet/Bluetooth audio wake-up and MP3 priming
+    # never swallow initial voiceless consonants like /f/ in "fin".
+    if lead_silence_ms > 0:
+        pad = np.zeros(int(sr * (lead_silence_ms / 1000.0)), dtype=np.float32)
+        arr = np.concatenate([pad, arr])
     return arr
 
 
@@ -376,7 +389,9 @@ def generate_one(client, spec: TTSSpec, force: bool = False) -> tuple[str, str]:
         wav_bytes = _process_phoneme_wav(wav_bytes, spec.phoneme_spec)
     else:
         arr, sr = _wav_to_array(wav_bytes)
-        arr = _trim_and_normalize_array(arr, sr, max_dur_s=None, tail_fade_ms=14)
+        arr = _trim_and_normalize_array(
+            arr, sr, max_dur_s=None, tail_fade_ms=14, lead_silence_ms=70
+        )
         wav_bytes = _array_to_wav(arr, sr)
 
     _encode_mp3_24k(wav_bytes, dest)
@@ -403,7 +418,9 @@ def generate_word_batch(client, batch: list[TTSSpec], force: bool = False) -> li
     valid_durs = all(0.16 <= (len(b) / sr) <= 1.35 for b in bursts)
     if len(bursts) == len(todo) and valid_durs:
         for spec, seg in zip(todo, bursts):
-            norm = _trim_and_normalize_array(seg, sr, max_dur_s=None, tail_fade_ms=14)
+            norm = _trim_and_normalize_array(
+                seg, sr, max_dur_s=None, tail_fade_ms=14, lead_silence_ms=70
+            )
             _encode_mp3_24k(_array_to_wav(norm, sr), MEDIA_AUDIO_DIR / spec.rel_path)
             results.append((spec.rel_path, "generated"))
         return results
