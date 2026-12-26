@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manage Firebase Auth authorized domains for the demo-project project.
+"""Manage Firebase Auth authorized domains for the readquest-294 project.
 
 Firebase seeds authorizedDomains with localhost and the two *.firebaseapp.com /
 *.web.app names only, so Google sign-in from a custom domain (e.g.
@@ -7,7 +7,7 @@ read.example.com) fails with auth/unauthorized-domain until added here.
 
 The config does not exist until Firebase Auth has been turned on once in the
 console:
-  https://console.firebase.google.com/project/demo-project/authentication/providers
+  https://console.firebase.google.com/project/readquest-294/authentication/providers
 
 Credentials come from the firebase CLI's stored login
 (~/.config/configstore/firebase-tools.json) or GOOGLE_OAUTH_ACCESS_TOKEN.
@@ -15,7 +15,7 @@ Credentials come from the firebase CLI's stored login
 Usage:
     ./tools/authdomain.py                          # show current authorized domains
     ./tools/authdomain.py --apply                  # add read.example.com
-    ./tools/authdomain.py --domain example.com --apply
+    ./tools/authdomain.py --account reader@example.com --domain example.com --apply
 """
 from __future__ import annotations
 
@@ -28,16 +28,33 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PROJECT = "demo-project"
+DEFAULT_PROJECT = "readquest-294"
+DEFAULT_ACCOUNT = "reader@example.com"
 DEFAULT_DOMAIN = "read.example.com"
 CONFIGSTORE = os.path.expanduser("~/.config/configstore/firebase-tools.json")
 # Public OAuth client ID of firebase-tools CLI; supply matching secret via
 # FIREBASE_CLI_CLIENT_SECRET only when refreshing an expired token directly.
 CLIENT_ID = "563584335869-fgrhgmd47bqnekij5i8b5pr03ho849e6.apps.googleusercontent.com"
-BASE = f"https://identitytoolkit.googleapis.com/admin/v2/projects/{PROJECT}/config"
 
 
-def get_access_token() -> str:
+def _select_account_tokens(cfg: dict, account: str | None) -> dict:
+    if not account:
+        return cfg.get("tokens") or {}
+    target = account.strip().lower()
+    primary_email = str((cfg.get("user") or {}).get("email") or "").strip().lower()
+    if primary_email == target:
+        return cfg.get("tokens") or {}
+    for entry in cfg.get("additionalAccounts") or []:
+        email = str((entry.get("user") or {}).get("email") or "").strip().lower()
+        if email == target:
+            return entry.get("tokens") or {}
+    sys.exit(
+        f"Account {account!r} not found in {CONFIGSTORE}. "
+        f"Run `npx firebase-tools login:add` or pass --account with a logged-in email."
+    )
+
+
+def get_access_token(account: str | None = None) -> str:
     env_tok = os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip()
     if env_tok:
         return env_tok
@@ -48,7 +65,8 @@ def get_access_token() -> str:
         )
 
     with open(CONFIGSTORE, encoding="utf-8") as fh:
-        tokens = json.load(fh).get("tokens", {})
+        cfg = json.load(fh)
+    tokens = _select_account_tokens(cfg, account)
 
     access_token = str(tokens.get("access_token") or "")
     expires_at_ms = float(tokens.get("expires_at") or 0)
@@ -58,9 +76,10 @@ def get_access_token() -> str:
     client_secret = os.environ.get("FIREBASE_CLI_CLIENT_SECRET", "").strip()
     refresh_token = str(tokens.get("refresh_token") or "")
     if not client_secret or not refresh_token:
+        acct_flag = f" --account {account}" if account else ""
         sys.exit(
             "Stored firebase-tools access_token is expired. Refresh it by running "
-            "`npx firebase-tools projects:list` (or set FIREBASE_CLI_CLIENT_SECRET)."
+            f"`npx firebase-tools projects:list{acct_flag}` (or set FIREBASE_CLI_CLIENT_SECRET)."
         )
 
     body = urllib.parse.urlencode(
@@ -75,7 +94,7 @@ def get_access_token() -> str:
         return str(json.load(resp)["access_token"])
 
 
-def call(url: str, tok: str, payload: dict | None = None, method: str = "GET") -> dict:
+def call(url: str, tok: str, project: str, payload: dict | None = None, method: str = "GET") -> dict:
     req = urllib.request.Request(
         url,
         method=method,
@@ -91,7 +110,7 @@ def call(url: str, tok: str, payload: dict | None = None, method: str = "GET") -
             sys.exit(
                 "Firebase Auth has not been initialized for this project yet.\n"
                 "Enable Google sign-in once in the Firebase Console:\n"
-                f"  https://console.firebase.google.com/project/{PROJECT}/authentication/providers\n"
+                f"  https://console.firebase.google.com/project/{project}/authentication/providers\n"
                 "then re-run this script with --apply."
             )
         sys.exit(f"HTTP {exc.code}: {body[:400]}")
@@ -99,12 +118,19 @@ def call(url: str, tok: str, payload: dict | None = None, method: str = "GET") -
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inspect or update Firebase Auth authorizedDomains.")
+    parser.add_argument("--project", default=DEFAULT_PROJECT, help=f"Firebase project ID (default: {DEFAULT_PROJECT})")
+    parser.add_argument(
+        "--account",
+        default=DEFAULT_ACCOUNT,
+        help=f"Firebase CLI account email to authenticate as (default: {DEFAULT_ACCOUNT})",
+    )
     parser.add_argument("--domain", default=DEFAULT_DOMAIN, help=f"Domain to authorize (default: {DEFAULT_DOMAIN})")
     parser.add_argument("--apply", action="store_true", help="Patch authorizedDomains if missing")
     args = parser.parse_args()
 
-    tok = get_access_token()
-    cfg = call(BASE, tok)
+    base = f"https://identitytoolkit.googleapis.com/admin/v2/projects/{args.project}/config"
+    tok = get_access_token(args.account)
+    cfg = call(base, tok, args.project)
     domains = list(cfg.get("authorizedDomains", []))
     print("current:", ", ".join(domains) or "(none)")
 
@@ -116,8 +142,9 @@ def main() -> None:
         return
 
     updated = call(
-        f"{BASE}?updateMask=authorizedDomains",
+        f"{base}?updateMask=authorizedDomains",
         tok,
+        args.project,
         {"authorizedDomains": domains + [args.domain]},
         method="PATCH",
     )

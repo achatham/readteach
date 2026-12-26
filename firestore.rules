@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data & Access Model — demo-project (ReadQuest)
+// Assumed Data & Access Model — readquest-294 (ReadQuest)
 // ===============================================================
 //
 // Server-Only Architecture:
