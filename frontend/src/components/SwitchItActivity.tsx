@@ -89,7 +89,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
           grapheme_id: bankMatch?.grapheme_id ?? g,
           audio_url:
             bankMatch?.audio_url ??
-            `/api/media/audio/phonemes/${encodeURIComponent(g)}.mp3?v=3`,
+            `/api/media/audio/phonemes/${encodeURIComponent(g)}.mp3`,
         };
       }
       return null;

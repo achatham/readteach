@@ -94,10 +94,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
   }
 
   if (SIGHT_WORDS.has(lower)) {
-    const wordAudioUrl =
-      lower === "a" || lower === "fin"
-        ? `/api/media/audio/words/${lower}.mp3?v=2`
-        : `/api/media/audio/words/${lower}.mp3`;
+    const wordAudioUrl = `/api/media/audio/words/${lower}.mp3`;
     segments.push({
       text: core,
       grapheme_id: lower,
@@ -137,7 +134,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: prefix.slice(i, i + 2),
           grapheme_id: two,
           kind: "digraph",
-          audio_url: `/api/media/audio/phonemes/${two}.mp3?v=3`,
+          audio_url: `/api/media/audio/phonemes/${two}.mp3`,
         });
         i += 2;
       } else {
@@ -147,7 +144,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: ch,
           grapheme_id: low,
           kind: VOWELS.has(low) ? "short_vowel" : "consonant",
-          audio_url: `/api/media/audio/phonemes/${low}.mp3?v=3`,
+          audio_url: `/api/media/audio/phonemes/${low}.mp3`,
         });
         i += 1;
       }
@@ -159,13 +156,13 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
       kind: "long_vowel_target",
       macron: vowelChar === "A" ? "Ā" : "ā",
       link_group: 1,
-      audio_url: "/api/media/audio/phonemes/a_e.mp3?v=3",
+      audio_url: "/api/media/audio/phonemes/a_e.mp3",
     });
     segments.push({
       text: midChar,
       grapheme_id: midChar.toLowerCase(),
       kind: "consonant",
-      audio_url: `/api/media/audio/phonemes/${midChar.toLowerCase()}.mp3?v=3`,
+      audio_url: `/api/media/audio/phonemes/${midChar.toLowerCase()}.mp3`,
     });
     segments.push({
       text: endChar,
@@ -183,7 +180,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: core.slice(i, i + 2),
           grapheme_id: two,
           kind: "digraph",
-          audio_url: `/api/media/audio/phonemes/${two}.mp3?v=3`,
+          audio_url: `/api/media/audio/phonemes/${two}.mp3`,
         });
         i += 2;
       } else {
@@ -193,7 +190,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
           text: ch,
           grapheme_id: low,
           kind: VOWELS.has(low) ? "short_vowel" : "consonant",
-          audio_url: `/api/media/audio/phonemes/${low}.mp3?v=3`,
+          audio_url: `/api/media/audio/phonemes/${low}.mp3`,
         });
         i += 1;
       }
@@ -212,10 +209,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
   return {
     word,
     scaffold_level: scaffoldLevel,
-    audio_url:
-      lower === "a" || lower === "fin"
-        ? `/api/media/audio/words/${lower}.mp3?v=2`
-        : `/api/media/audio/words/${lower}.mp3`,
+    audio_url: `/api/media/audio/words/${lower}.mp3`,
     segments,
   };
 }

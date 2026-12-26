@@ -126,6 +126,26 @@ def parse_range_header(range_header: str, file_size: int) -> tuple[int, int]:
     return start, end
 
 
+def _etag_matches(if_none_match: str | None, current_etag: str | None) -> bool:
+    """Return True if an HTTP If-None-Match header matches current_etag (RFC 9110 weak comparison)."""
+    if not if_none_match or not current_etag:
+        return False
+    norm_cur = current_etag.strip()
+    if norm_cur.startswith("W/"):
+        norm_cur = norm_cur[2:].strip()
+    for raw_tag in if_none_match.split(","):
+        tag = raw_tag.strip()
+        if not tag:
+            continue
+        if tag == "*":
+            return True
+        if tag.startswith("W/"):
+            tag = tag[2:].strip()
+        if tag == norm_cur:
+            return True
+    return False
+
+
 class MediaStorage:
     """Abstract storage interface for active media (`media/...`) and private clips (`clips/...`)."""
 
@@ -263,6 +283,10 @@ class LocalMediaStorage(MediaStorage):
             base_headers["Cache-Control"] = cache_control
 
         range_header = request.headers.get("range")
+        if not range_header and _etag_matches(
+            request.headers.get("if-none-match"), base_headers.get("ETag")
+        ):
+            return Response(status_code=304, headers=base_headers)
         if range_header:
             start, end = parse_range_header(range_header, file_size)
             content_length = end - start + 1
@@ -446,6 +470,10 @@ class GcsMediaStorage(MediaStorage):
             base_headers["Cache-Control"] = cache_control
 
         range_header = request.headers.get("range")
+        if not range_header and _etag_matches(
+            request.headers.get("if-none-match"), base_headers.get("ETag")
+        ):
+            return Response(status_code=304, headers=base_headers)
         if range_header:
             start, end = parse_range_header(range_header, file_size)
             content_length = end - start + 1

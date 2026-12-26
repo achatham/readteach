@@ -446,8 +446,30 @@ def test_gcs_storage_range_head_cache_and_clips(cloud_env) -> None:
     assert r_head.headers["accept-ranges"] == "bytes"
     assert r_head.headers["content-length"] == "256"
     assert r_head.headers["content-type"] == "video/mp4"
-    assert r_head.headers.get("etag")
+    assert r_head.headers["cache-control"] == "private, no-cache"
+    etag_v1 = r_head.headers.get("etag")
+    assert etag_v1
     assert r_head.content == b""
+
+    # Conditional GET with matching ETag -> 304 Not Modified (zero bytes streamed)
+    r_304 = client.get("/api/media/videos/test_range.mp4", headers={"If-None-Match": etag_v1})
+    assert r_304.status_code == 304
+    assert r_304.headers.get("etag") == etag_v1
+    assert r_304.content == b""
+
+    # Overwriting a GCS media object (e.g. regenerated fin.mp3) changes ETag and immediately serves fresh 200
+    gcs_storage.write_bytes("media/audio/words/fin.mp3", b"ID3fin_v1_bytes", content_type="audio/mpeg")
+    r_fin1 = client.get("/api/media/audio/words/fin.mp3")
+    assert r_fin1.status_code == 200
+    assert r_fin1.content == b"ID3fin_v1_bytes"
+    fin_etag1 = r_fin1.headers["etag"]
+    assert client.get("/api/media/audio/words/fin.mp3", headers={"If-None-Match": fin_etag1}).status_code == 304
+
+    gcs_storage.write_bytes("media/audio/words/fin.mp3", b"ID3fin_v2_fresh_bytes", content_type="audio/mpeg")
+    r_fin2 = client.get("/api/media/audio/words/fin.mp3", headers={"If-None-Match": fin_etag1})
+    assert r_fin2.status_code == 200
+    assert r_fin2.content == b"ID3fin_v2_fresh_bytes"
+    assert r_fin2.headers["etag"] != fin_etag1
 
     # GET Range 0-15
     r_206 = client.get("/api/media/videos/test_range.mp4", headers={"Range": "bytes=0-15"})
