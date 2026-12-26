@@ -68,7 +68,7 @@ PHONEME_SPECS: dict[str, PhonemeSpec] = {
     "f": PhonemeSpec("[whispering] fff", mode="direct", max_dur_s=0.36),
     "ff": PhonemeSpec("[whispering] fff", mode="direct", max_dur_s=0.36),
     "sh": PhonemeSpec("shh", mode="direct", max_dur_s=0.40),
-    "th": PhonemeSpec("[whispering] thhh", mode="direct", max_dur_s=0.38),
+    "th": PhonemeSpec("bath, path, math.\n...\nthhh.\n...\nthhh.", mode="last_burst", max_dur_s=0.42),
     "h": PhonemeSpec("hat.\n...\nhuh.\n...\nhuh.", mode="last_burst", max_dur_s=0.18),
     # Voiced continuants
     "m": PhonemeSpec("map.\n...\nmmm.\n...\nmmm.", mode="last_burst", max_dur_s=0.38),
