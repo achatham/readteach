@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import tempfile
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -21,9 +22,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from backend.curriculum import REWARD_VIDEO_BY_ID, REWARD_VIDEOS
-from backend.db import db_session, get_media_dir, utc_now_iso
+from backend.db import get_media_dir, utc_now_iso
 from backend.media.gemini_client import load_gemini_api_key
 from backend.media.generate_reward_videos import generate_one_reward_video
+from backend.storage import LocalMediaStorage, get_media_storage
+from backend.store import DataStore, as_store, store_session
 
 logger = logging.getLogger(__name__)
 
@@ -248,9 +251,18 @@ def _rewards_dir(media_dir: Path | None = None) -> Path:
 
 
 def reward_video_files_exist(video_id: str, media_dir: Path | None = None) -> bool:
-    """Return True iff the reward video's MP4 exists and is non-empty on disk."""
-    mp4_path = _rewards_dir(media_dir) / f"{video_id}.mp4"
-    return mp4_path.is_file() and mp4_path.stat().st_size > 1000
+    """Return True iff the reward video's MP4 exists and is non-empty in storage."""
+    if media_dir is not None:
+        mp4_path = _rewards_dir(media_dir) / f"{video_id}.mp4"
+        return mp4_path.is_file() and mp4_path.stat().st_size > 1000
+
+    storage = get_media_storage()
+    if isinstance(storage, LocalMediaStorage):
+        mp4_path = _rewards_dir(None) / f"{video_id}.mp4"
+        return mp4_path.is_file() and mp4_path.stat().st_size > 1000
+
+    sizes = storage.list_sizes_prefix("media/videos/rewards/")
+    return sizes.get(f"media/videos/rewards/{video_id}.mp4", 0) > 1000
 
 
 def _has_gemini_api_key() -> bool:
@@ -274,7 +286,7 @@ def auto_generation_enabled() -> bool:
 
 
 def get_catalog_reward_videos(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     *,
     unlocked_ids: set[str] | None = None,
     include_missing_files: bool = False,
@@ -282,9 +294,10 @@ def get_catalog_reward_videos(
 ) -> list[dict[str, str]]:
     """Return the ordered unified catalog of curated + auto-generated ready reward videos.
 
-    Only includes videos whose MP4 actually exists on disk (or that the child has already
+    Only includes videos whose MP4 actually exists in storage (or that the child has already
     unlocked, or when `include_missing_files=True`), preventing 404 playback errors.
     """
+    store = as_store(conn)
     keep_unlocked = unlocked_ids or set()
     catalog: list[dict[str, str]] = []
     seen_ids: set[str] = set()
@@ -295,14 +308,7 @@ def get_catalog_reward_videos(
             catalog.append(dict(vid))
             seen_ids.add(vid_id)
 
-    rows = conn.execute(
-        """
-        SELECT video_id, title, subtitle, video_url, poster_url, status
-        FROM reward_videos_catalog
-        WHERE status = 'ready'
-        ORDER BY created_at ASC, video_id ASC
-        """
-    ).fetchall()
+    rows = store.list_reward_videos_catalog(status="ready")
     for row in rows:
         vid_id = str(row["video_id"])
         if vid_id in seen_ids:
@@ -322,18 +328,12 @@ def get_catalog_reward_videos(
     return catalog
 
 
-def get_reward_video_meta(conn: sqlite3.Connection, video_id: str) -> dict[str, str] | None:
+def get_reward_video_meta(conn: DataStore | sqlite3.Connection, video_id: str) -> dict[str, str] | None:
     """Look up metadata for a reward video ID across curated and dynamic catalogs."""
     if video_id in REWARD_VIDEO_BY_ID:
         return dict(REWARD_VIDEO_BY_ID[video_id])
-    row = conn.execute(
-        """
-        SELECT video_id, title, subtitle, video_url, poster_url
-        FROM reward_videos_catalog
-        WHERE video_id = ?
-        """,
-        (video_id,),
-    ).fetchone()
+    store = as_store(conn)
+    row = store.get_reward_video_catalog_item(video_id)
     if not row:
         return None
     return {
@@ -345,40 +345,30 @@ def get_reward_video_meta(conn: sqlite3.Connection, video_id: str) -> dict[str, 
     }
 
 
-def _cleanup_stale_pending(conn: sqlite3.Connection) -> None:
+def _cleanup_stale_pending(conn: DataStore | sqlite3.Connection) -> None:
+    store = as_store(conn)
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=_STALE_PENDING_MINUTES)).isoformat()
-    conn.execute(
-        """
-        UPDATE reward_videos_catalog
-        SET status = 'failed'
-        WHERE status = 'pending' AND created_at < ?
-        """,
-        (cutoff,),
-    )
+    store.fail_stale_pending_reward_videos(cutoff)
 
 
-def count_pending_reward_videos(conn: sqlite3.Connection) -> int:
-    _cleanup_stale_pending(conn)
-    row = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM reward_videos_catalog WHERE status = 'pending'"
-    ).fetchone()
-    return int(row["cnt"]) if row else 0
+def count_pending_reward_videos(conn: DataStore | sqlite3.Connection) -> int:
+    store = as_store(conn)
+    _cleanup_stale_pending(store)
+    return len(store.list_reward_videos_catalog(status="pending"))
 
 
 def count_unviewed_ready_videos(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     *,
     media_dir: Path | None = None,
 ) -> int:
+    store = as_store(conn)
     unlocked_ids = {
         str(r["video_id"])
-        for r in conn.execute(
-            "SELECT video_id FROM reward_video_unlocks WHERE child_id = ?",
-            (child_id,),
-        ).fetchall()
+        for r in store.list_reward_video_unlocks(child_id)
     }
-    catalog = get_catalog_reward_videos(conn, unlocked_ids=unlocked_ids, media_dir=media_dir)
+    catalog = get_catalog_reward_videos(store, unlocked_ids=unlocked_ids, media_dir=media_dir)
     return sum(
         1
         for v in catalog
@@ -466,8 +456,8 @@ def refill_reward_videos(
     global _REFILL_IN_PROGRESS
 
     if generator_fn is None and not auto_generation_enabled():
-        with db_session() as conn:
-            rem = count_unviewed_ready_videos(conn, child_id, media_dir=media_dir)
+        with store_session() as store:
+            rem = count_unviewed_ready_videos(store, child_id, media_dir=media_dir)
         return {
             "ok": True,
             "skipped": True,
@@ -484,21 +474,21 @@ def refill_reward_videos(
         _REFILL_IN_PROGRESS = True
         try:
             api_key = "" if generator_fn is not None else load_gemini_api_key()
+            storage = get_media_storage()
+            use_cloud_upload = media_dir is None and not isinstance(storage, LocalMediaStorage)
             out_dir = _rewards_dir(media_dir)
 
             while len(generated_ids) < max_generate:
-                with db_session() as conn:
-                    prof = conn.execute(
-                        "SELECT name FROM profiles WHERE id = ?", (child_id,)
-                    ).fetchone()
+                with store_session() as store:
+                    prof = store.get_profile(child_id)
                     if not prof:
                         raise KeyError(f"Unknown child_id: {child_id}")
                     child_name = str(prof["name"])
 
                     unviewed_ready = count_unviewed_ready_videos(
-                        conn, child_id, media_dir=media_dir
+                        store, child_id, media_dir=media_dir
                     )
-                    pending_cnt = count_pending_reward_videos(conn)
+                    pending_cnt = count_pending_reward_videos(store)
                     if unviewed_ready + pending_cnt >= target_unviewed:
                         return {
                             "ok": True,
@@ -509,63 +499,71 @@ def refill_reward_videos(
                         }
 
                     used_subtitles = {v["subtitle"].lower() for v in REWARD_VIDEOS}
-                    cat_rows = conn.execute(
-                        "SELECT subtitle FROM reward_videos_catalog WHERE status IN ('ready', 'pending')"
-                    ).fetchall()
+                    cat_rows = store.list_reward_videos_catalog(statuses=("ready", "pending"))
                     used_subtitles.update(str(r["subtitle"]).lower() for r in cat_rows)
                     serial_index = len(cat_rows)
 
                     spec = build_next_auto_video_spec(child_name, used_subtitles, serial_index)
                     now_iso = utc_now_iso()
-                    conn.execute(
-                        """
-                        INSERT INTO reward_videos_catalog (
-                            video_id, title, subtitle, prompt, video_url, poster_url,
-                            source, status, child_id, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, 'auto', 'pending', ?, ?)
-                        """,
-                        (
-                            spec["video_id"],
-                            spec["title"],
-                            spec["subtitle"],
-                            spec["prompt"],
-                            spec["video_url"],
-                            spec["poster_url"],
-                            child_id,
-                            now_iso,
-                        ),
-                    )
+                    store.insert_reward_video_catalog_item({
+                        "video_id": spec["video_id"],
+                        "title": spec["title"],
+                        "subtitle": spec["subtitle"],
+                        "prompt": spec["prompt"],
+                        "video_url": spec["video_url"],
+                        "poster_url": spec["poster_url"],
+                        "source": "auto",
+                        "status": "pending",
+                        "child_id": child_id,
+                        "created_at": now_iso,
+                    })
 
                 try:
                     gen = generator_fn or generate_one_reward_video
-                    gen(spec, api_key=api_key, force=False, out_dir=out_dir)
-                    if not reward_video_files_exist(spec["video_id"], media_dir):
-                        raise RuntimeError(
-                            f"Generator finished without producing {spec['video_id']}.mp4"
-                        )
-                    with db_session() as conn:
-                        conn.execute(
-                            "UPDATE reward_videos_catalog SET status = 'ready' WHERE video_id = ?",
-                            (spec["video_id"],),
-                        )
+                    if use_cloud_upload:
+                        with tempfile.TemporaryDirectory(prefix="rt_reward_vid_") as tmpdir:
+                            tmp_out = Path(tmpdir)
+                            gen(spec, api_key=api_key, force=False, out_dir=tmp_out)
+                            mp4_file = tmp_out / f"{spec['video_id']}.mp4"
+                            jpg_file = tmp_out / f"{spec['video_id']}.jpg"
+                            if not mp4_file.is_file() or mp4_file.stat().st_size <= 1000:
+                                raise RuntimeError(
+                                    f"Generator finished without producing {spec['video_id']}.mp4"
+                                )
+                            storage.write_bytes(
+                                f"media/videos/rewards/{spec['video_id']}.mp4",
+                                mp4_file.read_bytes(),
+                                content_type="video/mp4",
+                            )
+                            if jpg_file.is_file():
+                                storage.write_bytes(
+                                    f"media/videos/rewards/{spec['video_id']}.jpg",
+                                    jpg_file.read_bytes(),
+                                    content_type="image/jpeg",
+                                )
+                    else:
+                        gen(spec, api_key=api_key, force=False, out_dir=out_dir)
+                        if not reward_video_files_exist(spec["video_id"], media_dir):
+                            raise RuntimeError(
+                                f"Generator finished without producing {spec['video_id']}.mp4"
+                            )
+                    with store_session() as store:
+                        store.update_reward_video_catalog_status(spec["video_id"], "ready")
                     generated_ids.append(spec["video_id"])
                     consecutive_failures = 0
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Auto reward video generation failed for %s: %s", spec["video_id"], exc
                     )
-                    with db_session() as conn:
-                        conn.execute(
-                            "UPDATE reward_videos_catalog SET status = 'failed' WHERE video_id = ?",
-                            (spec["video_id"],),
-                        )
+                    with store_session() as store:
+                        store.update_reward_video_catalog_status(spec["video_id"], "failed")
                     consecutive_failures += 1
                     if consecutive_failures >= 2:
                         break
 
-            with db_session() as conn:
-                unviewed_ready = count_unviewed_ready_videos(conn, child_id, media_dir=media_dir)
-                pending_cnt = count_pending_reward_videos(conn)
+            with store_session() as store:
+                unviewed_ready = count_unviewed_ready_videos(store, child_id, media_dir=media_dir)
+                pending_cnt = count_pending_reward_videos(store)
             return {
                 "ok": True,
                 "child_id": child_id,
@@ -591,15 +589,17 @@ def refill_reward_videos_background(
 
 def trigger_startup_refill_if_needed(child_id: str = "reader") -> None:
     """Kick off a non-blocking daemon refill on startup if `child_id` is below watermark."""
+    if os.environ.get("READTEACH_DISABLE_STARTUP_REFILL") == "1":
+        return
     if not auto_generation_enabled():
         return
     try:
-        with db_session() as conn:
-            prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+        with store_session() as store:
+            prof = store.get_profile(child_id)
             if not prof:
                 return
-            unviewed = count_unviewed_ready_videos(conn, child_id)
-            pending = count_pending_reward_videos(conn)
+            unviewed = count_unviewed_ready_videos(store, child_id)
+            pending = count_pending_reward_videos(store)
             if unviewed + pending > REWARD_VIDEO_LOW_WATERMARK:
                 return
     except Exception as exc:  # noqa: BLE001

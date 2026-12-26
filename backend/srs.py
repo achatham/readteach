@@ -20,9 +20,11 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from backend.curriculum import build_phonics_word
-from backend.db import classify_srs_word, db_session, get_media_dir, utc_now_iso
+from backend.db import classify_srs_word, utc_now_iso
 from backend.judge import load_gemini_api_key
 from backend.media.gemini_client import MODEL_ART, create_client, generate_image_bytes
+from backend.storage import get_media_storage
+from backend.store import DataStore, as_store, store_session
 
 logger = logging.getLogger(__name__)
 
@@ -185,28 +187,21 @@ def _card_row_to_summary(row: sqlite3.Row | dict[str, Any], now: datetime) -> di
 # ---------------------------------------------------------------------------
 
 def build_llm_prompt_payload(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Build compact JSON payload for the LLM planner with ZERO raw ISO timestamps."""
+    store = as_store(conn)
     ref = now or datetime.now(timezone.utc)
     if ref.tzinfo is None:
         ref = ref.replace(tzinfo=timezone.utc)
 
-    prof = conn.execute("SELECT id, name, stars FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    prof = store.get_profile(child_id)
     if not prof:
         raise KeyError(f"Unknown child_id: {child_id}")
 
-    skill_rows = conn.execute(
-        """
-        SELECT skill_id, mastery_score, scaffold_level, streak, total_trials, correct_trials
-        FROM skill_state
-        WHERE child_id = ?
-        ORDER BY skill_id
-        """,
-        (child_id,),
-    ).fetchall()
+    skill_rows = store.list_skill_states(child_id)
     skills = [
         {
             "skill_id": str(r["skill_id"]),
@@ -220,16 +215,7 @@ def build_llm_prompt_payload(
 
     # Cross-app misses from recent trials & Showtime pages (strictly days_ago)
     cross_app_misses: list[dict[str, Any]] = []
-    trial_miss_rows = conn.execute(
-        """
-        SELECT target_word, skill_id, confusion_tag, created_at
-        FROM trials
-        WHERE child_id = ? AND correct = 0
-        ORDER BY id DESC
-        LIMIT 20
-        """,
-        (child_id,),
-    ).fetchall()
+    trial_miss_rows = store.list_trials(child_id, correct=0, order_desc=True, limit=20)
     for tr in trial_miss_rows:
         tw = str(tr["target_word"] or "").strip()
         if tw and not tw.startswith("s_u"):
@@ -243,16 +229,9 @@ def build_llm_prompt_payload(
                 entry["confusion"] = str(tr["confusion_tag"])
             cross_app_misses.append(entry)
 
-    showtime_rows = conn.execute(
-        """
-        SELECT book_id, missed_words_json, adult_rating, created_at
-        FROM showtime_pages
-        WHERE child_id = ? AND (missed_words_json != '[]' OR adult_rating = 'tricky')
-        ORDER BY id DESC
-        LIMIT 12
-        """,
-        (child_id,),
-    ).fetchall()
+    showtime_rows = store.list_showtime_pages(
+        child_id, missed_or_tricky=True, order_desc=True, limit=12
+    )
     for sp in showtime_rows:
         d_str = format_days_ago(sp["created_at"], now=ref)
         for mw in json.loads(sp["missed_words_json"] or "[]"):
@@ -265,27 +244,10 @@ def build_llm_prompt_payload(
                 })
 
     # Load all active cards and select up to MAX_CANDIDATE_CARDS prioritized candidates
-    card_rows = conn.execute(
-        """
-        SELECT *
-        FROM srs_cards
-        WHERE child_id = ? AND active = 1
-        ORDER BY due_at ASC, lapse_count DESC, word ASC
-        """,
-        (child_id,),
-    ).fetchall()
+    card_rows = store.list_srs_cards(child_id, active_only=True)
 
     # Load recent reviews per card (up to 8 per card)
-    review_rows = conn.execute(
-        """
-        SELECT card_id, rating, rt_ms, used_slider, used_audio_hint,
-               child_actually_said, phonetic_note, created_at
-        FROM srs_reviews
-        WHERE child_id = ?
-        ORDER BY created_at DESC, id DESC
-        """,
-        (child_id,),
-    ).fetchall()
+    review_rows = store.list_srs_reviews(child_id)
 
     reviews_by_card: dict[str, list[str]] = {}
     for rr in review_rows:
@@ -417,16 +379,7 @@ def build_llm_prompt_payload(
         if int(r["lapse_count"]) >= 6
     ][:12]
 
-    signal_rows = conn.execute(
-        """
-        SELECT signal_key, category, severity, readiness_state, evidence_words_json
-        FROM learner_signals
-        WHERE child_id = ?
-        ORDER BY severity DESC, signal_key ASC
-        LIMIT 12
-        """,
-        (child_id,),
-    ).fetchall()
+    signal_rows = store.list_learner_signals(child_id)[:12]
     active_signals = [
         {
             "signal_key": str(sr["signal_key"]),
@@ -817,16 +770,13 @@ def generate_srs_plan(child_id: str, use_llm: bool = True) -> dict[str, Any]:
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.isoformat()
 
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        prompt_payload = build_llm_prompt_payload(conn, child_id, now=now_dt)
-        all_rows = conn.execute(
-            "SELECT * FROM srs_cards WHERE child_id = ? AND active = 1",
-            (child_id,),
-        ).fetchall()
+        prompt_payload = build_llm_prompt_payload(store, child_id, now=now_dt)
+        all_rows = store.list_srs_cards(child_id, active_only=True)
         cards_by_id = {str(r["card_id"]): _card_row_to_summary(r, now_dt) for r in all_rows}
         candidate_ids = [c["card_id"] for c in prompt_payload["candidate_cards"]]
 
@@ -849,34 +799,21 @@ def generate_srs_plan(child_id: str, use_llm: bool = True) -> dict[str, Any]:
 
     guarded = _apply_deck_guardrails(raw_plan, cards_by_id)
 
-    with db_session() as conn:
-        conn.execute(
-            """
-            UPDATE srs_plans
-            SET status = 'superseded'
-            WHERE child_id = ? AND status IN ('ready', 'in_progress')
-            """,
-            (child_id,),
+    with store_session() as store:
+        store.supersede_active_srs_plans(child_id)
+        plan_id = store.insert_srs_plan(
+            child_id,
+            {
+                "created_at": now_iso,
+                "model_id": model_id,
+                "status": "ready",
+                "diagnosis_summary": guarded["diagnosis_summary"],
+                "parent_tip": guarded["parent_tip"],
+                "pattern_clusters_json": json.dumps(guarded["pattern_clusters"]),
+                "deck_json": json.dumps(guarded["deck"]),
+                "raw_response": raw_response,
+            },
         )
-        cur = conn.execute(
-            """
-            INSERT INTO srs_plans (
-                child_id, created_at, model_id, status, diagnosis_summary,
-                parent_tip, pattern_clusters_json, deck_json, raw_response
-            ) VALUES (?, ?, ?, 'ready', ?, ?, ?, ?, ?)
-            """,
-            (
-                child_id,
-                now_iso,
-                model_id,
-                guarded["diagnosis_summary"],
-                guarded["parent_tip"],
-                json.dumps(guarded["pattern_clusters"]),
-                json.dumps(guarded["deck"]),
-                raw_response,
-            ),
-        )
-        plan_id = int(cur.lastrowid)
 
     return {
         "plan_id": plan_id,
@@ -894,52 +831,25 @@ def generate_srs_plan(child_id: str, use_llm: bool = True) -> dict[str, Any]:
 def get_active_deck(child_id: str) -> dict[str, Any]:
     """Return the active SRS deck enriched with PhonicsWord tokens and live card stats."""
     now_dt = datetime.now(timezone.utc)
-    now_iso = now_dt.isoformat()
 
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        plan = conn.execute(
-            """
-            SELECT *
-            FROM srs_plans
-            WHERE child_id = ? AND status IN ('ready', 'in_progress')
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (child_id,),
-        ).fetchone()
+        plan = store.get_latest_active_srs_plan(child_id)
 
     if plan is None:
         generate_srs_plan(child_id, use_llm=False)
-        with db_session() as conn:
-            plan = conn.execute(
-                """
-                SELECT *
-                FROM srs_plans
-                WHERE child_id = ? AND status IN ('ready', 'in_progress')
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (child_id,),
-            ).fetchone()
+        with store_session() as store:
+            plan = store.get_latest_active_srs_plan(child_id)
 
     assert plan is not None
 
-    with db_session() as conn:
-        all_active_rows = conn.execute(
-            "SELECT * FROM srs_cards WHERE child_id = ? AND active = 1",
-            (child_id,),
-        ).fetchall()
-        cards_by_id = {str(r["card_id"]): _card_row_to_summary(r, now_dt) for r in all_active_rows}
-        # Also allow lookup of inactive cards if they were in an older plan
-        all_rows = conn.execute(
-            "SELECT * FROM srs_cards WHERE child_id = ?",
-            (child_id,),
-        ).fetchall()
+    with store_session() as store:
+        all_rows = store.list_srs_cards(child_id, active_only=False)
         all_cards_by_id = {str(r["card_id"]): _card_row_to_summary(r, now_dt) for r in all_rows}
+        cards_by_id = {cid: c for cid, c in all_cards_by_id.items() if c["active"]}
 
     due_count = sum(1 for c in cards_by_id.values() if c["is_due"])
     total_active_cards = len(cards_by_id)
@@ -1016,15 +926,12 @@ def record_srs_review(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.isoformat()
 
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        card_row = conn.execute(
-            "SELECT * FROM srs_cards WHERE child_id = ? AND card_id = ?",
-            (child_id, card_id),
-        ).fetchone()
+        card_row = store.get_srs_card(child_id, card_id)
         if not card_row:
             raise KeyError(f"Unknown card_id '{card_id}' for child '{child_id}'")
 
@@ -1040,17 +947,7 @@ def record_srs_review(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         # Prior-derived "Silent Hesitation" guard: if a got_it took >2.5x rolling median RT (and >6s),
         # keep streak/pass credit for encouragement but cap interval growth like 'helped'.
         rt_ms_val = int(payload["rt_ms"]) if payload.get("rt_ms") is not None else None
-        recent_rts = sorted(
-            int(r["rt_ms"])
-            for r in conn.execute(
-                """
-                SELECT rt_ms FROM srs_reviews
-                WHERE child_id = ? AND rt_ms IS NOT NULL AND rt_ms BETWEEN 200 AND 120000
-                ORDER BY id DESC LIMIT 40
-                """,
-                (child_id,),
-            ).fetchall()
-        )
+        recent_rts = sorted(store.list_recent_srs_review_rts(child_id, limit=40))
         rolling_med_rt = recent_rts[len(recent_rts) // 2] if len(recent_rts) >= 5 else None
         hesitation_downgraded = False
         if (
@@ -1095,71 +992,49 @@ def record_srs_review(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         phonetic_note = str(payload.get("phonetic_note") or "").strip()
         audio_clip_id = payload.get("audio_clip_id")
 
-        cur = conn.execute(
-            """
-            INSERT INTO srs_reviews (
-                child_id, plan_id, session_id, card_id, word, rating, source,
-                scaffold_level, rt_ms, used_slider, used_audio_hint,
-                child_actually_said, phonetic_note, audio_clip_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                child_id,
-                plan_id,
-                session_id,
-                card_id,
-                str(card_row["word"]),
-                rating,
-                source,
-                scaffold_level,
-                rt_ms,
-                used_slider,
-                used_audio_hint,
-                child_actually_said,
-                phonetic_note,
-                audio_clip_id,
-                now_iso,
-            ),
+        review_id = store.insert_srs_review(
+            child_id,
+            {
+                "plan_id": plan_id,
+                "session_id": session_id,
+                "card_id": card_id,
+                "word": str(card_row["word"]),
+                "rating": rating,
+                "source": source,
+                "mode": "card_adult",
+                "scaffold_level": scaffold_level,
+                "rt_ms": rt_ms,
+                "used_slider": used_slider,
+                "used_audio_hint": used_audio_hint,
+                "child_actually_said": child_actually_said,
+                "phonetic_note": phonetic_note,
+                "audio_clip_id": audio_clip_id,
+                "created_at": now_iso,
+            },
         )
-        review_id = int(cur.lastrowid)
 
-        conn.execute(
-            """
-            UPDATE srs_cards
-            SET stability_days = ?, ease = ?, difficulty = ?, streak = ?,
-                lapse_count = ?, total_reviews = ?, last_rating = ?,
-                last_reviewed_at = ?, due_at = ?
-            WHERE child_id = ? AND card_id = ?
-            """,
-            (
-                stability,
-                ease,
-                difficulty,
-                streak,
-                lapse_count,
-                total_reviews,
-                rating,
-                now_iso,
-                due_iso,
-                child_id,
-                card_id,
-            ),
+        store.update_srs_card(
+            child_id,
+            card_id,
+            {
+                "stability_days": stability,
+                "ease": ease,
+                "difficulty": difficulty,
+                "streak": streak,
+                "lapse_count": lapse_count,
+                "total_reviews": total_reviews,
+                "last_rating": rating,
+                "last_reviewed_at": now_iso,
+                "due_at": due_iso,
+            },
         )
 
         if plan_id is not None:
-            conn.execute(
-                """
-                UPDATE srs_plans
-                SET status = 'in_progress'
-                WHERE id = ? AND child_id = ? AND status = 'ready'
-                """,
-                (int(plan_id), child_id),
+            store.update_srs_plan_status(
+                child_id, int(plan_id), "in_progress", expected_status="ready"
             )
 
-        updated_row = conn.execute(
-            "SELECT * FROM srs_cards WHERE child_id = ? AND card_id = ?",
-            (child_id, card_id),
-        ).fetchone()
+        updated_row = store.get_srs_card(child_id, card_id)
         assert updated_row is not None
         updated_card = _card_row_to_summary(updated_row, now_dt)
 
@@ -1186,58 +1061,32 @@ def complete_srs_round(
     needs_gen_id: str | None = None
     needs_refill = False
 
-    with db_session() as conn:
-        prof = conn.execute(
-            "SELECT id, stars, solo_stars FROM profiles WHERE id = ?",
-            (child_id,),
-        ).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
         resolved_plan_id = plan_id
         if resolved_plan_id is not None:
-            conn.execute(
-                "UPDATE srs_plans SET status = 'completed' WHERE id = ? AND child_id = ?",
-                (int(resolved_plan_id), child_id),
-            )
+            store.update_srs_plan_status(child_id, int(resolved_plan_id), "completed")
         else:
-            latest = conn.execute(
-                """
-                SELECT id FROM srs_plans
-                WHERE child_id = ? AND status IN ('ready', 'in_progress')
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (child_id,),
-            ).fetchone()
+            latest = store.get_latest_active_srs_plan(child_id)
             if latest:
                 resolved_plan_id = int(latest["id"])
-                conn.execute(
-                    "UPDATE srs_plans SET status = 'completed' WHERE id = ?",
-                    (resolved_plan_id,),
-                )
+                store.update_srs_plan_status(child_id, resolved_plan_id, "completed")
 
         if mode == "effort_reward":
             stars_earned = 0
             solo_stars_earned = 1
-            conn.execute(
-                "UPDATE profiles SET solo_stars = solo_stars + 1 WHERE id = ?",
-                (child_id,),
+            new_stars, new_solo_stars = store.increment_profile_stars(
+                child_id, stars_delta=0, solo_stars_delta=1
             )
         else:
             stars_earned = 1
             solo_stars_earned = 0
-            conn.execute(
-                "UPDATE profiles SET stars = stars + 1 WHERE id = ?",
-                (child_id,),
+            new_stars, new_solo_stars = store.increment_profile_stars(
+                child_id, stars_delta=1, solo_stars_delta=0
             )
-
-        prof_after = conn.execute(
-            "SELECT stars, solo_stars FROM profiles WHERE id = ?",
-            (child_id,),
-        ).fetchone()
-        new_stars = int(prof_after["stars"])
-        new_solo_stars = int(prof_after["solo_stars"])
 
         clean_session = (session_id or "").strip() or f"srs_{resolved_plan_id or 'round'}_{uuid.uuid4().hex[:8]}"
         reward_source = "together_early" if mode == "effort_reward" else "srs_round"
@@ -1246,37 +1095,25 @@ def complete_srs_round(
             session_id=clean_session,
             words=[],
             reward_source=reward_source,
-            conn=conn,
+            conn=store,
         )
         if claimed.pop("_needs_generation", False):
             needs_gen_id = claimed["reward_id"]
         needs_refill = bool(claimed.pop("_needs_refill", False))
         claimed.pop("buffered_remaining", None)
 
-        conn.execute(
-            """
-            INSERT INTO srs_sessions (
-                session_id, child_id, plan_id, completion_mode, cards_completed,
-                stars_earned, solo_stars_earned, reward_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(session_id) DO UPDATE SET
-                completion_mode = excluded.completion_mode,
-                cards_completed = excluded.cards_completed,
-                stars_earned = excluded.stars_earned,
-                solo_stars_earned = excluded.solo_stars_earned,
-                reward_id = excluded.reward_id
-            """,
-            (
-                clean_session,
-                child_id,
-                resolved_plan_id,
-                mode,
-                max(0, int(cards_completed)) if cards_completed is not None else 0,
-                stars_earned,
-                solo_stars_earned,
-                claimed["reward_id"],
-                now_iso,
-            ),
+        store.upsert_srs_session(
+            child_id,
+            clean_session,
+            {
+                "plan_id": resolved_plan_id,
+                "completion_mode": mode,
+                "cards_completed": max(0, int(cards_completed)) if cards_completed is not None else 0,
+                "stars_earned": stars_earned,
+                "solo_stars_earned": solo_stars_earned,
+                "reward_id": claimed["reward_id"],
+                "created_at": now_iso,
+            },
         )
 
     res: dict[str, Any] = {
@@ -1300,32 +1137,13 @@ def complete_srs_round(
 def get_srs_lab_overview(child_id: str) -> dict[str, Any]:
     """Return parent Lab overview for SRS: latest plan, recent plans, all cards, and stats."""
     now_dt = datetime.now(timezone.utc)
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        plan_rows = conn.execute(
-            """
-            SELECT id, created_at, model_id, status, diagnosis_summary,
-                   parent_tip, pattern_clusters_json, deck_json
-            FROM srs_plans
-            WHERE child_id = ?
-            ORDER BY id DESC
-            LIMIT 10
-            """,
-            (child_id,),
-        ).fetchall()
-
-        card_rows = conn.execute(
-            """
-            SELECT *
-            FROM srs_cards
-            WHERE child_id = ?
-            ORDER BY active DESC, due_at ASC, lapse_count DESC, word ASC
-            """,
-            (child_id,),
-        ).fetchall()
+        plan_rows = store.list_srs_plans(child_id, limit=10)
+        card_rows = store.list_srs_cards(child_id, active_only=False)
         cards = [_card_row_to_summary(r, now_dt) for r in card_rows]
         word_by_card_id = {c["card_id"]: c["word"] for c in cards}
 
@@ -1352,12 +1170,7 @@ def get_srs_lab_overview(child_id: str) -> dict[str, Any]:
                 "deck": enriched_deck,
             })
         latest_plan = recent_plans[0] if recent_plans else None
-
-        total_reviews_row = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM srs_reviews WHERE child_id = ?",
-            (child_id,),
-        ).fetchone()
-        total_reviews = int(total_reviews_row["cnt"])
+        total_reviews = store.count_srs_reviews(child_id)
 
     active_cards = [c for c in cards if c["active"]]
     due_count = sum(1 for c in active_cards if c["is_due"])
@@ -1399,58 +1212,56 @@ def upsert_srs_card(
     now_iso = now_dt.isoformat()
     active_int = 1 if active else 0
 
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        existing = conn.execute(
-            "SELECT * FROM srs_cards WHERE child_id = ? AND LOWER(word) = ?",
-            (child_id, lower),
-        ).fetchone()
+        existing = store.get_srs_card_by_word_lower(child_id, lower)
 
         if existing:
             card_id = str(existing["card_id"])
             upd_type = final_type if card_type else str(existing["card_type"])
             upd_skill = "sight" if upd_type == "sight" else (inferred_skill if card_type else str(existing["skill_id"]))
             upd_scaffold = 0 if upd_type == "sight" else int(existing["scaffold_level"])
-            conn.execute(
-                """
-                UPDATE srs_cards
-                SET card_type = ?, skill_id = ?, scaffold_level = ?, active = ?
-                WHERE child_id = ? AND card_id = ?
-                """,
-                (upd_type, upd_skill, upd_scaffold, active_int, child_id, card_id),
+            store.update_srs_card(
+                child_id,
+                card_id,
+                {
+                    "card_type": upd_type,
+                    "skill_id": upd_skill,
+                    "scaffold_level": upd_scaffold,
+                    "active": active_int,
+                },
             )
         else:
             card_id = f"card_{lower}"
             scaffold_level = 0 if final_type == "sight" else 3
-            conn.execute(
-                """
-                INSERT INTO srs_cards (
-                    child_id, card_id, word, card_type, skill_id, graphemes_json, source_tag,
-                    scaffold_level, stability_days, ease, difficulty, streak, lapse_count,
-                    total_reviews, last_rating, last_reviewed_at, due_at, active, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'parent_custom', ?, 1.0, 2.0, 5.0, 0, 0, 0, '', NULL, ?, ?, ?)
-                """,
-                (
-                    child_id,
-                    card_id,
-                    cleaned,
-                    final_type,
-                    final_skill,
-                    json.dumps(graphemes),
-                    scaffold_level,
-                    now_iso,
-                    active_int,
-                    now_iso,
-                ),
+            store.insert_srs_card(
+                child_id,
+                {
+                    "card_id": card_id,
+                    "word": cleaned,
+                    "card_type": final_type,
+                    "skill_id": final_skill,
+                    "graphemes_json": json.dumps(graphemes),
+                    "source_tag": "parent_custom",
+                    "scaffold_level": scaffold_level,
+                    "stability_days": 1.0,
+                    "ease": 2.0,
+                    "difficulty": 5.0,
+                    "streak": 0,
+                    "lapse_count": 0,
+                    "total_reviews": 0,
+                    "last_rating": "",
+                    "last_reviewed_at": None,
+                    "due_at": now_iso,
+                    "active": active_int,
+                    "created_at": now_iso,
+                },
             )
 
-        row = conn.execute(
-            "SELECT * FROM srs_cards WHERE child_id = ? AND card_id = ?",
-            (child_id, card_id),
-        ).fetchone()
+        row = store.get_srs_card(child_id, card_id)
         assert row is not None
         summary = _card_row_to_summary(row, now_dt)
 
@@ -1522,40 +1333,32 @@ def _build_srs_reward_prompt(
     return prompt, caption
 
 
-def _count_buffered_rewards(conn: sqlite3.Connection, child_id: str) -> int:
-    row = conn.execute(
-        """
-        SELECT COUNT(*) AS cnt FROM srs_rewards
-        WHERE child_id = ? AND session_id = '' AND status IN ('pending', 'ready')
-        """,
-        (child_id,),
-    ).fetchone()
-    return int(row["cnt"]) if row else 0
+def _count_buffered_rewards(conn: DataStore | sqlite3.Connection, child_id: str) -> int:
+    store = as_store(conn)
+    return store.count_buffered_srs_rewards(child_id, ready_only=False)
 
 
 def _claim_buffered_reward_on_conn(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     session_id: str,
     words: list[str] | None = None,
     reward_source: str = "srs_round",
 ) -> dict[str, Any]:
+    store = as_store(conn)
     now_iso = utc_now_iso()
     clean_words = [str(w).strip() for w in (words or []) if str(w).strip()][:12]
     clean_session = (session_id or "").strip() or f"srs_{uuid.uuid4().hex[:8]}"
 
-    prof = conn.execute("SELECT name FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    prof = store.get_profile(child_id)
     if not prof:
         raise KeyError(f"Unknown child_id: {child_id}")
     child_name = str(prof["name"])
 
     # 1) Idempotent return if this session already claimed a reward
-    existing = conn.execute(
-        "SELECT * FROM srs_rewards WHERE child_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1",
-        (child_id, clean_session),
-    ).fetchone()
+    existing = store.get_srs_reward_by_session(child_id, clean_session)
     if existing:
-        buf_cnt = _count_buffered_rewards(conn, child_id)
+        buf_cnt = _count_buffered_rewards(store, child_id)
         return {
             "reward_id": str(existing["id"]),
             "status": str(existing["status"]),
@@ -1569,25 +1372,18 @@ def _claim_buffered_reward_on_conn(
         }
 
     # 2) Claim oldest READY buffered image for instant 0.0s reveal
-    ready_buf = conn.execute(
-        """
-        SELECT * FROM srs_rewards
-        WHERE child_id = ? AND session_id = '' AND status = 'ready' AND image_url != ''
-        ORDER BY created_at ASC
-        LIMIT 1
-        """,
-        (child_id,),
-    ).fetchone()
+    ready_buf = store.get_oldest_ready_buffered_srs_reward(child_id)
     if ready_buf:
-        conn.execute(
-            """
-            UPDATE srs_rewards
-            SET session_id = ?, words_json = ?, reward_source = ?
-            WHERE id = ? AND child_id = ?
-            """,
-            (clean_session, json.dumps(clean_words), reward_source, ready_buf["id"], child_id),
+        store.update_srs_reward(
+            child_id,
+            str(ready_buf["id"]),
+            {
+                "session_id": clean_session,
+                "words_json": json.dumps(clean_words),
+                "reward_source": reward_source,
+            },
         )
-        buf_cnt = _count_buffered_rewards(conn, child_id)
+        buf_cnt = _count_buffered_rewards(store, child_id)
         return {
             "reward_id": str(ready_buf["id"]),
             "status": "ready",
@@ -1609,15 +1405,21 @@ def _claim_buffered_reward_on_conn(
     )
     if offline_ready:
         fallback_url = "/api/media/art/books/book_u1_p5.png"
-        conn.execute(
-            """
-            INSERT INTO srs_rewards (
-                id, child_id, session_id, prompt, caption, words_json, image_url, status, reward_source, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)
-            """,
-            (reward_id, child_id, clean_session, prompt, caption, json.dumps(clean_words), fallback_url, reward_source, now_iso),
+        store.insert_srs_reward(
+            child_id,
+            {
+                "id": reward_id,
+                "session_id": clean_session,
+                "prompt": prompt,
+                "caption": caption,
+                "words_json": json.dumps(clean_words),
+                "image_url": fallback_url,
+                "status": "ready",
+                "reward_source": reward_source,
+                "created_at": now_iso,
+            },
         )
-        buf_cnt = _count_buffered_rewards(conn, child_id)
+        buf_cnt = _count_buffered_rewards(store, child_id)
         return {
             "reward_id": reward_id,
             "status": "ready",
@@ -1630,15 +1432,21 @@ def _claim_buffered_reward_on_conn(
             "_needs_refill": buf_cnt < REWARD_BUFFER_TARGET,
         }
 
-    conn.execute(
-        """
-        INSERT INTO srs_rewards (
-            id, child_id, session_id, prompt, caption, words_json, image_url, status, reward_source, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)
-        """,
-        (reward_id, child_id, clean_session, prompt, caption, json.dumps(clean_words), reward_source, now_iso),
+    store.insert_srs_reward(
+        child_id,
+        {
+            "id": reward_id,
+            "session_id": clean_session,
+            "prompt": prompt,
+            "caption": caption,
+            "words_json": json.dumps(clean_words),
+            "image_url": "",
+            "status": "pending",
+            "reward_source": reward_source,
+            "created_at": now_iso,
+        },
     )
-    buf_cnt = _count_buffered_rewards(conn, child_id)
+    buf_cnt = _count_buffered_rewards(store, child_id)
     return {
         "reward_id": reward_id,
         "status": "pending",
@@ -1658,16 +1466,16 @@ def claim_buffered_reward_for_source(
     words: list[str] | None = None,
     *,
     reward_source: str = "srs_round",
-    conn: sqlite3.Connection | None = None,
+    conn: DataStore | sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Claim an instant pre-generated buffered reward tagged with `reward_source`."""
     if conn is not None:
         return _claim_buffered_reward_on_conn(
             conn, child_id, session_id, words=words, reward_source=reward_source
         )
-    with db_session() as own_conn:
+    with store_session() as own_store:
         return _claim_buffered_reward_on_conn(
-            own_conn, child_id, session_id, words=words, reward_source=reward_source
+            own_store, child_id, session_id, words=words, reward_source=reward_source
         )
 
 
@@ -1684,22 +1492,14 @@ def refill_srs_reward_buffer(child_id: str, target: int = REWARD_BUFFER_TARGET) 
     created_ids: list[str] = []
     with lock:
         while True:
-            with db_session() as conn:
-                prof = conn.execute("SELECT name FROM profiles WHERE id = ?", (child_id,)).fetchone()
+            with store_session() as store:
+                prof = store.get_profile(child_id)
                 if not prof:
                     raise KeyError(f"Unknown child_id: {child_id}")
                 child_name = str(prof["name"])
-                current = _count_buffered_rewards(conn, child_id)
+                current = _count_buffered_rewards(store, child_id)
                 if current >= target:
-                    ready_cnt = int(
-                        conn.execute(
-                            """
-                            SELECT COUNT(*) AS cnt FROM srs_rewards
-                            WHERE child_id = ? AND session_id = '' AND status = 'ready' AND image_url != ''
-                            """,
-                            (child_id,),
-                        ).fetchone()["cnt"]
-                    )
+                    ready_cnt = store.count_buffered_srs_rewards(child_id, ready_only=True)
                     return {
                         "ok": True,
                         "child_id": child_id,
@@ -1710,10 +1510,7 @@ def refill_srs_reward_buffer(child_id: str, target: int = REWARD_BUFFER_TARGET) 
 
                 recent_caps = [
                     str(r["caption"]).lower()
-                    for r in conn.execute(
-                        "SELECT caption FROM srs_rewards WHERE child_id = ? ORDER BY created_at DESC LIMIT 6",
-                        (child_id,),
-                    ).fetchall()
+                    for r in store.list_srs_rewards(child_id, claimed_ready_only=False, limit=6)
                 ]
                 exclude = {
                     lbl for lbl, _ in _REWARD_THEMES if any(lbl in cap for cap in recent_caps)
@@ -1721,13 +1518,19 @@ def refill_srs_reward_buffer(child_id: str, target: int = REWARD_BUFFER_TARGET) 
                 prompt, caption = _build_srs_reward_prompt(child_name, [], exclude_labels=exclude)
                 reward_id = uuid.uuid4().hex[:12]
                 now_iso = utc_now_iso()
-                conn.execute(
-                    """
-                    INSERT INTO srs_rewards (
-                        id, child_id, session_id, prompt, caption, words_json, image_url, status, created_at
-                    ) VALUES (?, ?, '', ?, ?, '[]', '', 'pending', ?)
-                    """,
-                    (reward_id, child_id, prompt, caption, now_iso),
+                store.insert_srs_reward(
+                    child_id,
+                    {
+                        "id": reward_id,
+                        "session_id": "",
+                        "prompt": prompt,
+                        "caption": caption,
+                        "words_json": "[]",
+                        "image_url": "",
+                        "status": "pending",
+                        "reward_source": "srs_round",
+                        "created_at": now_iso,
+                    },
                 )
 
             generate_srs_reward_image(reward_id, child_id)
@@ -1744,11 +1547,8 @@ def refill_srs_reward_buffer_background(child_id: str, target: int = REWARD_BUFF
 
 def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
     """Generate and persist the custom AI reward PNG via `gemini-nano-banana-3`."""
-    with db_session() as conn:
-        row = conn.execute(
-            "SELECT * FROM srs_rewards WHERE id = ? AND child_id = ?",
-            (reward_id, child_id),
-        ).fetchone()
+    with store_session() as store:
+        row = store.get_srs_reward(child_id, reward_id)
         if not row:
             raise KeyError(f"SRS reward '{reward_id}' not found for '{child_id}'")
         prompt = str(row["prompt"])
@@ -1758,10 +1558,9 @@ def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
 
     fallback_url = "/api/media/art/books/book_u1_p5.png"
     if os.environ.get("READTEACH_DISABLE_REWARD_ART") == "1" or not load_gemini_api_key():
-        with db_session() as conn:
-            conn.execute(
-                "UPDATE srs_rewards SET image_url = ?, status = 'ready' WHERE id = ? AND child_id = ?",
-                (fallback_url, reward_id, child_id),
+        with store_session() as store:
+            store.update_srs_reward(
+                child_id, reward_id, {"image_url": fallback_url, "status": "ready"}
             )
         return {
             "reward_id": reward_id,
@@ -1781,10 +1580,13 @@ def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
             model=MODEL_ART,
         )
         ext = "jpg" if "jpeg" in mime_type.lower() or "jpg" in mime_type.lower() else "png"
-        out_dir = get_media_dir() / "art" / "srs_rewards"
-        out_dir.mkdir(parents=True, exist_ok=True)
         filename = f"{child_id}_{reward_id}.{ext}"
-        (out_dir / filename).write_bytes(img_bytes)
+        content_type = "image/jpeg" if ext == "jpg" else "image/png"
+        get_media_storage().write_bytes(
+            f"media/art/srs_rewards/{filename}",
+            img_bytes,
+            content_type=content_type,
+        )
         image_url = f"/api/media/art/srs_rewards/{filename}"
         status = "ready"
     except Exception as exc:
@@ -1792,11 +1594,8 @@ def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
         image_url = fallback_url
         status = "ready"
 
-    with db_session() as conn:
-        conn.execute(
-            "UPDATE srs_rewards SET image_url = ?, status = ? WHERE id = ? AND child_id = ?",
-            (image_url, status, reward_id, child_id),
-        )
+    with store_session() as store:
+        store.update_srs_reward(child_id, reward_id, {"image_url": image_url, "status": status})
 
     return {
         "reward_id": reward_id,
@@ -1817,11 +1616,8 @@ def generate_srs_reward_image_background(reward_id: str, child_id: str) -> None:
 
 
 def get_srs_reward(child_id: str, reward_id: str) -> dict[str, Any]:
-    with db_session() as conn:
-        row = conn.execute(
-            "SELECT * FROM srs_rewards WHERE id = ? AND child_id = ?",
-            (reward_id, child_id),
-        ).fetchone()
+    with store_session() as store:
+        row = store.get_srs_reward(child_id, reward_id)
         if not row:
             raise KeyError(f"SRS reward '{reward_id}' not found for '{child_id}'")
         return {
@@ -1835,19 +1631,11 @@ def get_srs_reward(child_id: str, reward_id: str) -> dict[str, Any]:
 
 
 def list_srs_rewards(child_id: str, limit: int = 24) -> list[dict[str, Any]]:
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
-        rows = conn.execute(
-            """
-            SELECT * FROM srs_rewards
-            WHERE child_id = ? AND session_id != '' AND status = 'ready' AND image_url != ''
-            ORDER BY created_at DESC
-            LIMIT ?
-            """,
-            (child_id, limit),
-        ).fetchall()
+        rows = store.list_srs_rewards(child_id, claimed_ready_only=True, limit=limit)
         return [
             {
                 "reward_id": str(r["id"]),

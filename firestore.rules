@@ -1,0 +1,36 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data & Access Model — demo-project (ReadQuest)
+// ===============================================================
+//
+// Server-Only Architecture:
+// - All Cloud Firestore reads and writes are performed EXCLUSIVELY
+//   server-side by the Cloud Run FastAPI backend (`readteach-api`)
+//   using the Firebase Admin / Google Cloud Firestore server SDK.
+// - Server SDKs authenticate via Google Cloud IAM / service account
+//   credentials and bypass client-side Firestore Security Rules.
+// - User authentication and authorization (Firebase Auth ID-token /
+//   `__session` cookie verification and email allowlist enforcement)
+//   are enforced in `backend/auth.py` on every API request.
+// - The browser frontend (`frontend/src/`) NEVER connects directly
+//   to Cloud Firestore and does not bundle the Firestore client SDK.
+//
+// Security Posture:
+// - Strict default-deny for all direct client SDK and REST API
+//   access across every collection, document, and nested subcollection.
+// - If direct client-side Firestore access is ever introduced in the
+//   future, explicit per-collection match blocks with authentication,
+//   authorization, immutable-field checks, and strict schema/size
+//   validators MUST be authored and audited before relaxing this rule.
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny all direct client reads (get, list) and writes (create, update, delete)
+    // across all documents and nested subcollections at any depth.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

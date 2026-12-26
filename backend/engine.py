@@ -29,7 +29,8 @@ from backend.curriculum import (
     build_switch_it_chain,
     build_word_door_item,
 )
-from backend.db import INITIAL_SKILLS, ORDERED_NODE_IDS, db_session, utc_now_iso
+from backend.db import INITIAL_SKILLS, ORDERED_NODE_IDS, utc_now_iso
+from backend.store import as_store, store_session
 
 # Deterministic 12-item rotation interleaving all 8 stickers and all 4 companion props
 SOLO_REWARD_SCHEDULE: list[tuple[str, dict[str, str]]] = [
@@ -49,14 +50,8 @@ SOLO_REWARD_SCHEDULE: list[tuple[str, dict[str, str]]] = [
 
 
 def _median_rt_for_skill(conn, child_id: str, skill_id: str) -> int | None:
-    rows = conn.execute(
-        """
-        SELECT rt_ms FROM trials
-        WHERE child_id = ? AND skill_id = ? AND rt_ms IS NOT NULL
-          AND COALESCE(mode, 'together') = 'together'
-        """,
-        (child_id, skill_id),
-    ).fetchall()
+    store = as_store(conn)
+    rows = store.list_trials(child_id, skill_id=skill_id, mode="together", has_rt_ms=True)
     values = [int(r["rt_ms"]) for r in rows if r["rt_ms"] is not None]
     if not values:
         return None
@@ -65,12 +60,8 @@ def _median_rt_for_skill(conn, child_id: str, skill_id: str) -> int | None:
 
 def get_skills_summary(conn, child_id: str) -> list[dict[str, Any]]:
     """Return ordered skill summary dicts for map and Parent Lab."""
-    rows = {
-        r["skill_id"]: r
-        for r in conn.execute(
-            "SELECT * FROM skill_state WHERE child_id = ?", (child_id,)
-        ).fetchall()
-    }
+    store = as_store(conn)
+    rows = {r["skill_id"]: r for r in store.list_skill_states(child_id)}
     skills: list[dict[str, Any]] = []
     for skill_id, _, _ in INITIAL_SKILLS:
         r = rows.get(skill_id)
@@ -84,18 +75,16 @@ def get_skills_summary(conn, child_id: str) -> list[dict[str, Any]]:
             "total_trials": int(r["total_trials"]),
             "correct_trials": int(r["correct_trials"]),
             "extra_rep_weight": round(float(r["extra_rep_weight"]), 3),
-            "median_rt_ms": _median_rt_for_skill(conn, child_id, skill_id),
+            "median_rt_ms": _median_rt_for_skill(store, child_id, skill_id),
         })
     return skills
 
 
 def _get_reward_videos_payload(conn, child_id: str) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        "SELECT video_id, node_id, unlocked_at FROM reward_video_unlocks WHERE child_id = ?",
-        (child_id,),
-    ).fetchall()
+    store = as_store(conn)
+    rows = store.list_reward_video_unlocks(child_id)
     unlocked_by_id = {str(r["video_id"]): r for r in rows}
-    catalog = reward_videos.get_catalog_reward_videos(conn, unlocked_ids=set(unlocked_by_id))
+    catalog = reward_videos.get_catalog_reward_videos(store, unlocked_ids=set(unlocked_by_id))
     items: list[dict[str, Any]] = []
     for vid in catalog:
         row = unlocked_by_id.get(vid["video_id"])
@@ -126,12 +115,12 @@ def _get_reward_videos_payload(conn, child_id: str) -> list[dict[str, Any]]:
 
 def get_reward_videos(child_id: str) -> dict[str, Any]:
     """Return unlocked and locked celebratory reward videos for `child_id`."""
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
-        items = _get_reward_videos_payload(conn, child_id)
-        pending_count = reward_videos.count_pending_reward_videos(conn)
+        items = _get_reward_videos_payload(store, child_id)
+        pending_count = reward_videos.count_pending_reward_videos(store)
     unlocked_count = sum(1 for item in items if item["unlocked"])
     return {
         "reward_videos": items,
@@ -153,33 +142,24 @@ def _claim_next_reward_video(
 
     Returns `(reward_video_or_none, needs_refill)`.
     """
+    store = as_store(conn)
     clean_sess = (session_id or "").strip()
     unlocked_ids = {
         str(r["video_id"])
-        for r in conn.execute(
-            "SELECT video_id FROM reward_video_unlocks WHERE child_id = ?",
-            (child_id,),
-        ).fetchall()
+        for r in store.list_reward_video_unlocks(child_id)
     }
-    catalog = reward_videos.get_catalog_reward_videos(conn, unlocked_ids=unlocked_ids)
+    catalog = reward_videos.get_catalog_reward_videos(store, unlocked_ids=unlocked_ids)
     unviewed_ready = [
         v
         for v in catalog
         if v["video_id"] not in unlocked_ids and reward_videos.reward_video_files_exist(v["video_id"])
     ]
-    pending_cnt = reward_videos.count_pending_reward_videos(conn)
+    pending_cnt = reward_videos.count_pending_reward_videos(store)
 
     if clean_sess:
-        already = conn.execute(
-            """
-            SELECT video_id, node_id, unlocked_at FROM reward_video_unlocks
-            WHERE child_id = ? AND session_id = ?
-            ORDER BY id ASC LIMIT 1
-            """,
-            (child_id, clean_sess),
-        ).fetchone()
+        already = store.get_reward_video_unlock_by_session(child_id, clean_sess)
         if already:
-            meta = reward_videos.get_reward_video_meta(conn, str(already["video_id"]))
+            meta = reward_videos.get_reward_video_meta(store, str(already["video_id"]))
             if not meta:
                 return None, (len(unviewed_ready) + pending_cnt) <= reward_videos.REWARD_VIDEO_LOW_WATERMARK
             remaining = len(unviewed_ready)
@@ -199,12 +179,14 @@ def _claim_next_reward_video(
     if not next_vid:
         return None, True
 
-    conn.execute(
-        """
-        INSERT INTO reward_video_unlocks (child_id, video_id, node_id, session_id, unlocked_at)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (child_id, next_vid["video_id"], node_id, clean_sess, now),
+    store.insert_reward_video_unlock(
+        child_id,
+        {
+            "video_id": next_vid["video_id"],
+            "node_id": node_id,
+            "session_id": clean_sess,
+            "unlocked_at": now,
+        },
     )
     remaining = max(0, len(unviewed_ready) - 1)
     needs_refill = (remaining + pending_cnt) <= reward_videos.REWARD_VIDEO_LOW_WATERMARK
@@ -222,26 +204,14 @@ def _claim_next_reward_video(
 
 def get_map_payload(child_id: str) -> dict[str, Any]:
     """Assemble the World Map payload matching CONTRACT.md §5 plus solo_stars & resume_index."""
-    with db_session() as conn:
-        prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        prog_rows = {
-            r["node_id"]: r
-            for r in conn.execute(
-                "SELECT * FROM node_progress WHERE child_id = ?", (child_id,)
-            ).fetchall()
-        }
-        book_rows = {
-            r["book_id"]: bool(r["unlocked"])
-            for r in conn.execute(
-                "SELECT book_id, unlocked FROM book_unlocks WHERE child_id = ?", (child_id,)
-            ).fetchall()
-        }
-        reward_rows = conn.execute(
-            "SELECT * FROM rewards WHERE child_id = ? ORDER BY created_at ASC", (child_id,)
-        ).fetchall()
+        prog_rows = {r["node_id"]: r for r in store.list_node_progress(child_id)}
+        book_rows = {r["book_id"]: bool(r["unlocked"]) for r in store.list_book_unlocks(child_id)}
+        reward_rows = store.list_rewards(child_id)
 
         nodes_payload = []
         for node in NODES:
@@ -256,7 +226,7 @@ def get_map_payload(child_id: str) -> dict[str, Any]:
                 "stars": int(pr["stars"]) if pr else 0,
                 "intro_video_url": node["intro_video_url"],
                 "book_id": node["book_id"],
-                "resume_index": int(pr["resume_index"] or 0) if pr else 0,
+                "resume_index": int(pr.get("resume_index") or 0) if pr else 0,
             })
 
         status_by_node = {n["node_id"]: n["status"] for n in nodes_payload}
@@ -306,9 +276,9 @@ def get_map_payload(child_id: str) -> dict[str, Any]:
                 })
 
         equipped_props = json.loads(prof["equipped_props"] or "[]")
-        skills_payload = get_skills_summary(conn, child_id)
-        solo_stars = int(prof["solo_stars"] or 0)
-        reward_videos_payload = _get_reward_videos_payload(conn, child_id)
+        skills_payload = get_skills_summary(store, child_id)
+        solo_stars = int(prof.get("solo_stars") or 0)
+        reward_videos_payload = _get_reward_videos_payload(store, child_id)
 
         return {
             "profile": {
@@ -561,34 +531,23 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
     node = NODE_BY_ID[node_id]
     skill_id = node["skill_id"]
 
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        prog = conn.execute(
-            "SELECT * FROM node_progress WHERE child_id = ? AND node_id = ?",
-            (child_id, node_id),
-        ).fetchone()
+        prog = store.get_node_progress(child_id, node_id)
         if not prog:
             raise KeyError(f"Missing node_progress for {child_id}/{node_id}")
         if prog["status"] == "locked":
             raise PermissionError(f"Node {node_id} is locked for {child_id}")
 
-        skill_rows = {
-            r["skill_id"]: r
-            for r in conn.execute(
-                "SELECT * FROM skill_state WHERE child_id = ?", (child_id,)
-            ).fetchall()
-        }
+        skill_rows = {r["skill_id"]: r for r in store.list_skill_states(child_id)}
         primary_skill = skill_rows[skill_id]
         scaffold_level = int(primary_skill["scaffold_level"])
         skill_scaffolds = {sid: int(r["scaffold_level"]) for sid, r in skill_rows.items()}
 
-        latest_judgment = conn.execute(
-            "SELECT * FROM llm_judgments WHERE child_id = ? ORDER BY id DESC LIMIT 1",
-            (child_id,),
-        ).fetchone()
+        latest_judgment = store.get_latest_llm_judgment(child_id)
         recommended_words: set[str] = set()
         if latest_judgment:
             try:
@@ -599,28 +558,14 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
 
         show_intro_video = bool(node["intro_video_url"] and int(prog["intro_watched"]) == 0)
         if show_intro_video:
-            conn.execute(
-                "UPDATE node_progress SET intro_watched = 1 WHERE child_id = ? AND node_id = ?",
-                (child_id, node_id),
-            )
+            store.update_node_progress(child_id, node_id, {"intro_watched": 1})
 
-        node_resume_idx = int(prog["resume_index"] or 0)
+        node_resume_idx = int(prog.get("resume_index") or 0)
         if not resume and node_resume_idx > 0:
-            conn.execute(
-                "UPDATE node_progress SET resume_index = 0 WHERE child_id = ? AND node_id = ?",
-                (child_id, node_id),
-            )
+            store.update_node_progress(child_id, node_id, {"resume_index": 0})
             node_resume_idx = 0
 
-        latest_unfinished = conn.execute(
-            """
-            SELECT * FROM lesson_sessions
-            WHERE child_id = ? AND node_id = ? AND status != 'completed'
-            ORDER BY started_at DESC, rowid DESC
-            LIMIT 1
-            """,
-            (child_id, node_id),
-        ).fetchone()
+        latest_unfinished = store.get_latest_unfinished_lesson_session(child_id, node_id)
 
         items: list[dict[str, Any]] = []
         book_payload: dict[str, Any] | None = None
@@ -629,10 +574,7 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
 
         if node["node_type"] == "showtime":
             book_id = node["book_id"]
-            b_row = conn.execute(
-                "SELECT unlocked FROM book_unlocks WHERE child_id = ? AND book_id = ?",
-                (child_id, book_id),
-            ).fetchone()
+            b_row = store.get_book_unlock(child_id, book_id)
             book_payload = build_book_payload(
                 book_id,
                 scaffold_level=scaffold_level,
@@ -644,7 +586,7 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
                 resume
                 and node_resume_idx > 0
                 and latest_unfinished
-                and int(latest_unfinished["resume_index"] or 0) > 0
+                and int(latest_unfinished.get("resume_index") or 0) > 0
             ):
                 sess_res = int(latest_unfinished["resume_index"])
                 resume_index = max(0, min(items_total - 1, sess_res))
@@ -655,7 +597,7 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
                 resume
                 and node_resume_idx > 0
                 and latest_unfinished
-                and int(latest_unfinished["resume_index"] or 0) > 0
+                and int(latest_unfinished.get("resume_index") or 0) > 0
             ):
                 try:
                     candidate = json.loads(latest_unfinished["items_json"] or "[]")
@@ -673,20 +615,7 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
                 resume_index = int(latest_unfinished["resume_index"])
                 has_bookmark = True
             else:
-                prior_sessions = conn.execute(
-                    """
-                    SELECT ls.session_id, ls.items_json
-                    FROM lesson_sessions ls
-                    WHERE ls.child_id = ? AND ls.node_id = ? AND ls.items_json != '[]'
-                      AND (
-                        ls.status IN ('completed', 'effort_reward', 'victory_early')
-                        OR EXISTS (SELECT 1 FROM trials t WHERE t.session_id = ls.session_id)
-                      )
-                    ORDER BY ls.started_at DESC, ls.rowid DESC
-                    LIMIT 20
-                    """,
-                    (child_id, node_id),
-                ).fetchall()
+                prior_sessions = store.list_prior_lesson_sessions(child_id, node_id, limit=20)
 
                 attempt_index = len(prior_sessions)
                 last_switch_words: tuple[str, ...] = ()
@@ -717,16 +646,15 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
                             if isinstance(it, dict) and it.get("activity_type") == "silly_match"
                         }
 
-                    missed_rows = conn.execute(
-                        """
-                        SELECT DISTINCT LOWER(target_word) AS w
-                        FROM trials
-                        WHERE child_id = ? AND session_id = ?
-                          AND activity_type = 'word_doors' AND correct = 0
-                        """,
-                        (child_id, latest_prior["session_id"]),
-                    ).fetchall()
-                    recent_missed_doors = {str(r["w"]) for r in missed_rows if r["w"]}
+                    missed_rows = store.list_trials(
+                        child_id,
+                        session_id=str(latest_prior["session_id"]),
+                        activity_type="word_doors",
+                        correct=0,
+                    )
+                    recent_missed_doors = {
+                        str(r["target_word"]).lower() for r in missed_rows if r.get("target_word")
+                    }
 
                 items = _build_adaptive_lesson_items(
                     node_id,
@@ -743,23 +671,18 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
             items_total = len(items)
 
         session_id = str(uuid.uuid4())
-        conn.execute(
-            """
-            INSERT INTO lesson_sessions (
-                session_id, child_id, node_id, skill_id, started_at, items_json,
-                status, resume_index, items_total
-            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
-            """,
-            (
-                session_id,
-                child_id,
-                node_id,
-                skill_id,
-                utc_now_iso(),
-                json.dumps(items),
-                resume_index,
-                items_total,
-            ),
+        store.insert_lesson_session(
+            child_id,
+            {
+                "session_id": session_id,
+                "node_id": node_id,
+                "skill_id": skill_id,
+                "started_at": utc_now_iso(),
+                "items_json": json.dumps(items),
+                "status": "active",
+                "resume_index": resume_index,
+                "items_total": items_total,
+            },
         )
 
         return {
@@ -830,55 +753,43 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             )
 
     now = utc_now_iso()
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        skill_row = conn.execute(
-            "SELECT * FROM skill_state WHERE child_id = ? AND skill_id = ?",
-            (child_id, skill_id),
-        ).fetchone()
+        skill_row = store.get_skill_state(child_id, skill_id)
         if mode == "together" and not skill_row:
             raise KeyError(f"Unknown skill_id: {skill_id} for {child_id}")
 
-        cur = conn.execute(
-            """
-            INSERT INTO trials (
-                child_id, session_id, node_id, skill_id, activity_type,
-                target_word, prompt_text, scaffold_level, response_json,
-                correct, rt_ms, first_tap_ms, hasty_tap, distractor_chosen,
-                confusion_tag, audio_clip_id, mode, solo_game_type, signal_key, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                child_id,
-                session_id,
-                node_id,
-                skill_id,
-                activity_type,
-                target_word,
-                prompt_text,
-                trial_scaffold,
-                json.dumps(response_json),
-                1 if correct else 0,
-                rt_ms,
-                first_tap_ms,
-                1 if hasty_tap else 0,
-                distractor_chosen,
-                confusion_tag,
-                audio_clip_id,
-                mode,
-                solo_game_type,
-                signal_key,
-                now,
-            ),
+        trial_id = store.insert_trial(
+            child_id,
+            {
+                "session_id": session_id,
+                "node_id": node_id,
+                "skill_id": skill_id,
+                "activity_type": activity_type,
+                "target_word": target_word,
+                "prompt_text": prompt_text,
+                "scaffold_level": trial_scaffold,
+                "response_json": json.dumps(response_json),
+                "correct": 1 if correct else 0,
+                "rt_ms": rt_ms,
+                "first_tap_ms": first_tap_ms,
+                "hasty_tap": 1 if hasty_tap else 0,
+                "distractor_chosen": distractor_chosen,
+                "confusion_tag": confusion_tag,
+                "audio_clip_id": audio_clip_id,
+                "mode": mode,
+                "solo_game_type": solo_game_type,
+                "signal_key": signal_key,
+                "created_at": now,
+            },
         )
-        trial_id = int(cur.lastrowid)
 
         if mode == "solo":
             sig_state = signals.record_solo_trial_signal(
-                conn,
+                store,
                 child_id,
                 signal_key=signal_key,
                 target_word=target_word,
@@ -928,14 +839,7 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                 and rt_ms <= 6000
                 and trial_scaffold == old_scaffold
             )
-            fade_row = conn.execute(
-                """
-                SELECT fade_count FROM session_scaffold_fades
-                WHERE child_id = ? AND session_id = ? AND skill_id = ?
-                """,
-                (child_id, session_id, skill_id),
-            ).fetchone()
-            session_fades = int(fade_row["fade_count"]) if fade_row else 0
+            session_fades = store.get_session_scaffold_fade(child_id, session_id, skill_id)
 
             if fast_unassisted:
                 mastery = min(1.0, round(mastery + 0.04, 4))
@@ -948,15 +852,7 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                         new_scaffold = old_scaffold - 1
                         streak = 0
                         scaffold_changed = f"S{old_scaffold}->S{new_scaffold}"
-                        conn.execute(
-                            """
-                            INSERT INTO session_scaffold_fades (child_id, session_id, skill_id, fade_count)
-                            VALUES (?, ?, ?, 1)
-                            ON CONFLICT(child_id, session_id, skill_id)
-                            DO UPDATE SET fade_count = fade_count + 1
-                            """,
-                            (child_id, session_id, skill_id),
-                        )
+                        store.increment_session_scaffold_fade(child_id, session_id, skill_id)
             else:
                 streak = 0
                 mastery = min(1.0, round(mastery + 0.02, 4))
@@ -965,14 +861,12 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         else:
             streak = 0
             mastery = max(0.05, round(mastery - 0.01, 4))
-            session_misses = int(
-                conn.execute(
-                    """
-                    SELECT COUNT(*) AS cnt FROM trials
-                    WHERE child_id = ? AND session_id = ? AND skill_id = ? AND correct = 0 AND COALESCE(mode, 'together') = 'together'
-                    """,
-                    (child_id, session_id, skill_id),
-                ).fetchone()["cnt"]
+            session_misses = store.count_trials(
+                child_id,
+                session_id=session_id,
+                skill_id=skill_id,
+                mode="together",
+                correct=0,
             )
             if session_misses >= 2 and session_misses % 2 == 0 and old_scaffold < 3:
                 new_scaffold = old_scaffold + 1
@@ -981,7 +875,7 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
 
         if not correct or hasty_tap:
             signals.record_together_trial_signal(
-                conn,
+                store,
                 child_id,
                 target_word=target_word,
                 distractor_chosen=distractor_chosen,
@@ -991,14 +885,17 @@ def record_trial(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                 now_iso=now,
             )
 
-        conn.execute(
-            """
-            UPDATE skill_state
-            SET mastery_score = ?, scaffold_level = ?, streak = ?,
-                total_trials = ?, correct_trials = ?, updated_at = ?
-            WHERE child_id = ? AND skill_id = ?
-            """,
-            (mastery, new_scaffold, streak, total_trials, correct_trials, now, child_id, skill_id),
+        store.update_skill_state(
+            child_id,
+            skill_id,
+            {
+                "mastery_score": mastery,
+                "scaffold_level": new_scaffold,
+                "streak": streak,
+                "total_trials": total_trials,
+                "correct_trials": correct_trials,
+                "updated_at": now,
+            },
         )
 
         return {
@@ -1077,20 +974,13 @@ def _evaluate_solo_mastery(
 
 def _evaluate_showtime_mastery(conn, child_id: str, book_id: str) -> bool:
     """Evaluate Showtime mastery: all 5 distinct non-skipped pages graded, <=1 tricky, >=60% got_it."""
+    store = as_store(conn)
     total_book_pages = len(BOOK_BY_ID[book_id]["pages"])
-    rows = conn.execute(
-        """
-        SELECT page_num, adult_rating, COALESCE(skipped, 0) AS skipped
-        FROM showtime_pages
-        WHERE child_id = ? AND book_id = ?
-        ORDER BY id ASC
-        """,
-        (child_id, book_id),
-    ).fetchall()
+    rows = store.list_showtime_pages(child_id, book_id=book_id, order_desc=False)
 
     latest_by_page: dict[int, str] = {}
     for r in rows:
-        if int(r["skipped"] or 0) == 1:
+        if int(r.get("skipped") or 0) == 1:
             continue
         latest_by_page[int(r["page_num"])] = str(r["adult_rating"])
 
@@ -1127,15 +1017,12 @@ def complete_lesson(
     needs_gen_id: str | None = None
     needs_refill = False
 
-    with db_session() as conn:
-        prof = conn.execute("SELECT * FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        prog = conn.execute(
-            "SELECT * FROM node_progress WHERE child_id = ? AND node_id = ?",
-            (child_id, node_id),
-        ).fetchone()
+        prog = store.get_node_progress(child_id, node_id)
         if not prog:
             raise KeyError(f"Missing node_progress for {child_id}/{node_id}")
         if prog["status"] == "locked":
@@ -1146,20 +1033,10 @@ def complete_lesson(
         sess_trials: list[Any] = []
         sess_pages_count = 0
         if session_id:
-            sess_trials = conn.execute(
-                """
-                SELECT * FROM trials
-                WHERE child_id = ? AND session_id = ? AND COALESCE(mode, 'together') = 'together'
-                ORDER BY id ASC
-                """,
-                (child_id, session_id),
-            ).fetchall()
-            sess_pages_count = int(
-                conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM showtime_pages WHERE child_id = ? AND session_id = ?",
-                    (child_id, session_id),
-                ).fetchone()["cnt"]
+            sess_trials = store.list_trials(
+                child_id, session_id=session_id, mode="together", order_desc=False
             )
+            sess_pages_count = store.count_showtime_pages(child_id, session_id=session_id)
 
         if mode == "effort_reward":
             mastered = False
@@ -1179,20 +1056,14 @@ def complete_lesson(
                     # Synthetic API completion without logged trials/pages
                     mastered = True
             elif node["node_type"] == "showtime":
-                mastered = _evaluate_showtime_mastery(conn, child_id, node["book_id"])
+                mastered = _evaluate_showtime_mastery(store, child_id, node["book_id"])
             else:
                 mastered = _evaluate_solo_mastery(sess_trials, items_completed, items_total)
 
-        activity_count = int(
-            conn.execute(
-                """
-                SELECT
-                    (SELECT COUNT(*) FROM trials WHERE child_id = ?)
-                    + (SELECT COUNT(*) FROM showtime_pages WHERE child_id = ?)
-                    + (SELECT COUNT(*) FROM audio_clips WHERE child_id = ?) AS cnt
-                """,
-                (child_id, child_id, child_id),
-            ).fetchone()["cnt"]
+        activity_count = (
+            store.count_trials(child_id)
+            + store.count_showtime_pages(child_id)
+            + store.count_audio_clips(child_id)
         )
 
         if not mastered:
@@ -1200,52 +1071,33 @@ def complete_lesson(
             stars_earned = 0
             new_total_stars = int(prof["stars"])
             solo_stars_earned = 1
-            new_total_solo_stars = int(prof["solo_stars"] or 0) + 1
-            conn.execute(
-                "UPDATE profiles SET solo_stars = ? WHERE id = ?",
-                (new_total_solo_stars, child_id),
-            )
+            new_total_solo_stars = int(prof.get("solo_stars") or 0) + 1
+            store.set_profile_solo_stars(child_id, new_total_solo_stars)
 
             saved_resume = clean_resume if mode == "effort_reward" else 0
             sess_status = "victory_early" if mode == "effort_reward" else "effort_reward"
             if not was_completed:
-                conn.execute(
-                    "UPDATE node_progress SET resume_index = ? WHERE child_id = ? AND node_id = ?",
-                    (saved_resume, child_id, node_id),
-                )
+                store.update_node_progress(child_id, node_id, {"resume_index": saved_resume})
 
             if session_id:
-                conn.execute(
-                    """
-                    UPDATE lesson_sessions
-                    SET completed_at = ?, ended_at = ?, status = ?, completion_mode = ?,
-                        resume_index = ?, items_completed = ?, items_total = ?, parent_note = ?
-                    WHERE session_id = ? AND child_id = ?
-                    """,
-                    (
-                        now,
-                        now,
-                        sess_status,
-                        mode,
-                        saved_resume,
-                        max(0, int(items_completed)) if items_completed is not None else 0,
-                        max(0, int(items_total)) if items_total is not None else 0,
-                        parent_note.strip(),
-                        session_id,
-                        child_id,
-                    ),
+                store.update_lesson_session(
+                    child_id,
+                    session_id,
+                    {
+                        "completed_at": now,
+                        "ended_at": now,
+                        "status": sess_status,
+                        "completion_mode": mode,
+                        "resume_index": saved_resume,
+                        "items_completed": max(0, int(items_completed)) if items_completed is not None else 0,
+                        "items_total": max(0, int(items_total)) if items_total is not None else 0,
+                        "parent_note": parent_note.strip(),
+                    },
                 )
 
             if node["node_type"] == "showtime" and ((items_completed or 0) >= 2 or saved_resume >= 2):
                 book_id = node["book_id"]
-                conn.execute(
-                    """
-                    UPDATE book_unlocks
-                    SET unlocked = 1, unlocked_at = COALESCE(unlocked_at, ?)
-                    WHERE child_id = ? AND book_id = ?
-                    """,
-                    (now, child_id, book_id),
-                )
+                store.unlock_book(child_id, book_id, now)
 
             reward_sess = session_id or f"early_{node_id}_{uuid.uuid4().hex[:8]}"
             scratch_reward = srs.claim_buffered_reward_for_source(
@@ -1253,7 +1105,7 @@ def complete_lesson(
                 session_id=reward_sess,
                 words=[],
                 reward_source="together_early",
-                conn=conn,
+                conn=store,
             )
             if scratch_reward.pop("_needs_generation", False):
                 needs_gen_id = scratch_reward["reward_id"]
@@ -1283,7 +1135,7 @@ def complete_lesson(
                 )
 
             reward_video, needs_video_refill = _claim_next_reward_video(
-                conn, child_id, node_id, session_id or "", now
+                store, child_id, node_id, session_id or "", now
             )
 
             res: dict[str, Any] = {
@@ -1314,64 +1166,46 @@ def complete_lesson(
         stars_earned = 0 if was_completed else 1
         new_total_stars = int(prof["stars"]) + stars_earned
         solo_stars_earned = 0
-        new_total_solo_stars = int(prof["solo_stars"] or 0)
+        new_total_solo_stars = int(prof.get("solo_stars") or 0)
 
         if session_id:
-            conn.execute(
-                """
-                UPDATE lesson_sessions
-                SET completed_at = ?, ended_at = ?, status = 'completed', completion_mode = ?,
-                    resume_index = 0, items_completed = ?, items_total = ?, parent_note = ?
-                WHERE session_id = ? AND child_id = ?
-                """,
-                (
-                    now,
-                    now,
-                    mode,
-                    max(0, int(items_completed)) if items_completed is not None else 0,
-                    max(0, int(items_total)) if items_total is not None else 0,
-                    parent_note.strip(),
-                    session_id,
-                    child_id,
-                ),
+            store.update_lesson_session(
+                child_id,
+                session_id,
+                {
+                    "completed_at": now,
+                    "ended_at": now,
+                    "status": "completed",
+                    "completion_mode": mode,
+                    "resume_index": 0,
+                    "items_completed": max(0, int(items_completed)) if items_completed is not None else 0,
+                    "items_total": max(0, int(items_total)) if items_total is not None else 0,
+                    "parent_note": parent_note.strip(),
+                },
             )
 
-        conn.execute(
-            """
-            UPDATE node_progress
-            SET status = 'completed', stars = 1, resume_index = 0, completed_at = COALESCE(completed_at, ?)
-            WHERE child_id = ? AND node_id = ?
-            """,
-            (now, child_id, node_id),
+        store.update_node_progress(
+            child_id,
+            node_id,
+            {
+                "status": "completed",
+                "stars": 1,
+                "resume_index": 0,
+                "completed_at": now,
+            },
+            keep_existing_completed_at=True,
         )
         if stars_earned:
-            conn.execute(
-                "UPDATE profiles SET stars = ? WHERE id = ?",
-                (new_total_stars, child_id),
-            )
+            store.set_profile_stars(child_id, new_total_stars)
 
         idx = ORDERED_NODE_IDS.index(node_id)
         next_node_id = ORDERED_NODE_IDS[idx + 1] if idx + 1 < len(ORDERED_NODE_IDS) else None
         if next_node_id:
-            conn.execute(
-                """
-                UPDATE node_progress
-                SET status = 'unlocked'
-                WHERE child_id = ? AND node_id = ? AND status = 'locked'
-                """,
-                (child_id, next_node_id),
-            )
+            store.unlock_node_if_locked(child_id, next_node_id)
 
         if node["node_type"] == "showtime":
             book_id = node["book_id"]
-            conn.execute(
-                """
-                UPDATE book_unlocks
-                SET unlocked = 1, unlocked_at = COALESCE(unlocked_at, ?)
-                WHERE child_id = ? AND book_id = ?
-                """,
-                (now, child_id, book_id),
-            )
+            store.unlock_book(child_id, book_id, now)
 
         if was_completed:
             reward = {
@@ -1397,32 +1231,22 @@ def complete_lesson(
                 "dance_style": "fairy_spin",
                 "scratch_reward": None,
             }
-            conn.execute(
-                """
-                INSERT INTO rewards (id, child_id, node_id, reward_type, item_id, name, image_url, placed_x, placed_y, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
-                """,
-                (
-                    str(uuid.uuid4()),
-                    child_id,
-                    node_id,
-                    reward["reward_type"],
-                    reward["item_id"],
-                    reward["name"],
-                    reward["image_url"],
-                    now,
-                ),
+            store.insert_reward(
+                child_id,
+                {
+                    "id": str(uuid.uuid4()),
+                    "node_id": node_id,
+                    "reward_type": reward["reward_type"],
+                    "item_id": reward["item_id"],
+                    "name": reward["name"],
+                    "image_url": reward["image_url"],
+                    "placed_x": None,
+                    "placed_y": None,
+                    "created_at": now,
+                },
             )
         else:
-            existing_count = int(
-                conn.execute(
-                    """
-                    SELECT COUNT(*) AS cnt FROM rewards
-                    WHERE child_id = ? AND reward_type IN ('sticker', 'prop') AND node_id != 'starter'
-                    """,
-                    (child_id,),
-                ).fetchone()["cnt"]
-            )
+            existing_count = store.count_non_starter_rewards(child_id)
             r_type, r_item = SOLO_REWARD_SCHEDULE[existing_count % len(SOLO_REWARD_SCHEDULE)]
             dance_style = DANCE_STYLES[existing_count % len(DANCE_STYLES)]
             reward = {
@@ -1433,25 +1257,23 @@ def complete_lesson(
                 "dance_style": dance_style,
                 "scratch_reward": None,
             }
-            conn.execute(
-                """
-                INSERT INTO rewards (id, child_id, node_id, reward_type, item_id, name, image_url, placed_x, placed_y, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
-                """,
-                (
-                    str(uuid.uuid4()),
-                    child_id,
-                    node_id,
-                    r_type,
-                    r_item["item_id"],
-                    r_item["name"],
-                    r_item["image_url"],
-                    now,
-                ),
+            store.insert_reward(
+                child_id,
+                {
+                    "id": str(uuid.uuid4()),
+                    "node_id": node_id,
+                    "reward_type": r_type,
+                    "item_id": r_item["item_id"],
+                    "name": r_item["name"],
+                    "image_url": r_item["image_url"],
+                    "placed_x": None,
+                    "placed_y": None,
+                    "created_at": now,
+                },
             )
 
         reward_video, needs_video_refill = _claim_next_reward_video(
-            conn, child_id, node_id, session_id or "", now
+            store, child_id, node_id, session_id or "", now
         )
 
         mastery_message = (

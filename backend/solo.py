@@ -6,6 +6,7 @@ import json
 import random
 import sqlite3
 import uuid
+from pathlib import Path
 from typing import Any
 
 from backend import signals, srs
@@ -21,10 +22,11 @@ from backend.curriculum import (
 from backend.db import (
     DEFAULT_MEDIA_DIR,
     SRS_SIGHT_WORDS,
-    db_session,
     get_media_dir,
     utc_now_iso,
 )
+from backend.storage import LocalMediaStorage, get_media_storage
+from backend.store import DataStore, as_store, store_session
 
 GAME_TYPES: tuple[str, ...] = ("vowel_pop", "sight_pop", "sound_builders")
 
@@ -144,22 +146,29 @@ _BUILDER_DOORS_FINALE: tuple[tuple[str, tuple[str, str], str], ...] = (
 
 
 def available_word_audio_set() -> set[str]:
-    """Return lowercase word stems whose MP3 exists on disk under get_media_dir()/audio/words.
+    """Return lowercase word stems whose MP3 exists under media/audio/words (local or GCS).
 
     In isolated tests where READTEACH_MEDIA_DIR has no audio/words directory or 0 MP3s,
     falls back gracefully to DEFAULT_MEDIA_DIR/audio/words (if present) or curated core words.
     """
-    words_dir = get_media_dir() / "audio" / "words"
-    if words_dir.is_dir():
-        stems = {p.stem.lower() for p in words_dir.glob("*.mp3") if p.is_file()}
+    storage = get_media_storage()
+    if not isinstance(storage, LocalMediaStorage):
+        keys = storage.list_prefix("media/audio/words/")
+        stems = {Path(k).stem.lower() for k in keys if k.lower().endswith(".mp3")}
         if stems:
             return stems
+    else:
+        words_dir = get_media_dir() / "audio" / "words"
+        if words_dir.is_dir():
+            stems = {p.stem.lower() for p in words_dir.glob("*.mp3") if p.is_file()}
+            if stems:
+                return stems
 
-    default_words_dir = DEFAULT_MEDIA_DIR / "audio" / "words"
-    if default_words_dir.is_dir():
-        stems = {p.stem.lower() for p in default_words_dir.glob("*.mp3") if p.is_file()}
-        if stems:
-            return stems
+        default_words_dir = DEFAULT_MEDIA_DIR / "audio" / "words"
+        if default_words_dir.is_dir():
+            stems = {p.stem.lower() for p in default_words_dir.glob("*.mp3") if p.is_file()}
+            if stems:
+                return stems
 
     fallback: set[str] = set(_SIGHT_ANCHORS) | set(_SIGHT_DEFAULT_LEECHES) | SRS_SIGHT_WORDS
     for _, _, _, w, _, _ in _VOWEL_SLOT_SPECS:
@@ -178,11 +187,9 @@ def _word_audio_url(word: str) -> str:
     return f"/api/media/audio/words/{lower}.mp3"
 
 
-def _load_skill_scaffolds(conn: sqlite3.Connection, child_id: str) -> dict[str, int]:
-    rows = conn.execute(
-        "SELECT skill_id, scaffold_level FROM skill_state WHERE child_id = ?",
-        (child_id,),
-    ).fetchall()
+def _load_skill_scaffolds(conn: DataStore | sqlite3.Connection, child_id: str) -> dict[str, int]:
+    store = as_store(conn)
+    rows = store.list_skill_states(child_id)
     return {str(r["skill_id"]): int(r["scaffold_level"]) for r in rows}
 
 
@@ -320,13 +327,14 @@ def _has_sight_collision(words: list[str]) -> bool:
 
 
 def _compile_sight_pop(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     avail: set[str],
     sig_rows: list[dict[str, Any]],
     round_idx: int,
     rng: random.Random,
 ) -> tuple[str, list[dict[str, Any]]]:
+    store = as_store(conn)
     anchors = [w for w in _SIGHT_ANCHORS if w in avail]
     if len(anchors) < 3:
         anchors = sorted(avail)[:6]
@@ -342,14 +350,10 @@ def _compile_sight_pop(
                 leech_pool.append((w, sk))
                 seen_words.add(w)
 
-    card_rows = conn.execute(
-        """
-        SELECT word, lapse_count FROM srs_cards
-        WHERE child_id = ? AND active = 1 AND card_type = 'sight'
-        ORDER BY lapse_count DESC, difficulty DESC, word ASC
-        """,
-        (child_id,),
-    ).fetchall()
+    card_rows = store.list_srs_cards(child_id, active_only=True, card_type="sight")
+    card_rows.sort(
+        key=lambda r: (-int(r.get("lapse_count") or 0), -float(r.get("difficulty") or 0.0), str(r.get("word") or ""))
+    )
     for cr in card_rows:
         w = str(cr["word"]).strip().lower()
         if w in avail and w not in seen_words and w not in anchors:
@@ -732,19 +736,20 @@ def _compile_sound_builders(
 
 
 def _compile_playlist_items(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     game_type: str,
     *,
     round_idx: int = 0,
 ) -> tuple[str, list[dict[str, Any]]]:
+    store = as_store(conn)
     avail = available_word_audio_set()
-    sig_rows = signals.get_signals_summary(conn, child_id, limit=30)
-    skill_scaffolds = _load_skill_scaffolds(conn, child_id)
+    sig_rows = signals.get_signals_summary(store, child_id, limit=30)
+    skill_scaffolds = _load_skill_scaffolds(store, child_id)
     rng = random.Random(f"{child_id}:{game_type}:{round_idx}")
 
     if game_type == "sight_pop":
-        return _compile_sight_pop(conn, child_id, avail, sig_rows, round_idx, rng)
+        return _compile_sight_pop(store, child_id, avail, sig_rows, round_idx, rng)
     if game_type == "vowel_pop":
         return _compile_vowel_pop(avail, sig_rows, skill_scaffolds, round_idx, rng)
     if game_type == "sound_builders":
@@ -753,37 +758,34 @@ def _compile_playlist_items(
 
 
 def refresh_playlists_for_child(
-    conn: sqlite3.Connection,
+    conn: DataStore | sqlite3.Connection,
     child_id: str,
     *,
     source_summary: str = "Deterministic adaptive refresh",
 ) -> list[dict[str, Any]]:
     """Deterministically recompile ready solo_playlists for all 3 game types ($0 LLM)."""
+    store = as_store(conn)
     now = utc_now_iso()
     results: list[dict[str, Any]] = []
 
     for gtype in GAME_TYPES:
-        round_cnt = int(
-            conn.execute(
-                "SELECT COUNT(*) AS cnt FROM solo_sessions WHERE child_id = ? AND game_type = ? AND abandoned = 0",
-                (child_id, gtype),
-            ).fetchone()["cnt"]
-        )
-        focus_signal, items = _compile_playlist_items(conn, child_id, gtype, round_idx=round_cnt)
-        conn.execute(
-            "UPDATE solo_playlists SET status = 'superseded', updated_at = ? WHERE child_id = ? AND game_type = ? AND status = 'ready'",
-            (now, child_id, gtype),
-        )
-        cur = conn.execute(
-            """
-            INSERT INTO solo_playlists (
-                child_id, game_type, focus_signal, items_json, source_summary, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'ready', ?, ?)
-            """,
-            (child_id, gtype, focus_signal, json.dumps(items), source_summary, now, now),
+        round_cnt = store.count_non_abandoned_solo_sessions(child_id, gtype)
+        focus_signal, items = _compile_playlist_items(store, child_id, gtype, round_idx=round_cnt)
+        store.supersede_ready_solo_playlists(child_id, gtype, now)
+        playlist_id = store.insert_solo_playlist(
+            child_id,
+            {
+                "game_type": gtype,
+                "focus_signal": focus_signal,
+                "items_json": json.dumps(items),
+                "source_summary": source_summary,
+                "status": "ready",
+                "created_at": now,
+                "updated_at": now,
+            },
         )
         results.append({
-            "playlist_id": str(cur.lastrowid),
+            "playlist_id": str(playlist_id),
             "game_type": gtype,
             "focus_signal": focus_signal,
             "item_count": len(items),
@@ -793,21 +795,13 @@ def refresh_playlists_for_child(
 
 def get_solo_hub(child_id: str) -> dict[str, Any]:
     """Return Solo Corner hub payload: solo_stars, buffered rewards, focus signals, and 3 games."""
-    with db_session() as conn:
-        prof = conn.execute("SELECT id, solo_stars FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        buffered_count = int(
-            conn.execute(
-                """
-                SELECT COUNT(*) AS cnt FROM srs_rewards
-                WHERE child_id = ? AND session_id = '' AND status = 'ready' AND image_url != ''
-                """,
-                (child_id,),
-            ).fetchone()["cnt"]
-        )
-        focus_signals = signals.get_signals_summary(conn, child_id, limit=12)
+        buffered_count = store.count_buffered_srs_rewards(child_id, ready_only=True)
+        focus_signals = signals.get_signals_summary(store, child_id, limit=12)
 
     return {
         "child_id": child_id,
@@ -825,35 +819,20 @@ def start_solo_session(child_id: str, game_type: str) -> dict[str, Any]:
         raise ValueError(f"Invalid game_type '{game_type}'; expected one of {GAME_TYPES}")
 
     now = utc_now_iso()
-    with db_session() as conn:
-        prof = conn.execute("SELECT id FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        pl_row = conn.execute(
-            """
-            SELECT * FROM solo_playlists
-            WHERE child_id = ? AND game_type = ? AND status = 'ready'
-            ORDER BY id DESC LIMIT 1
-            """,
-            (child_id, gtype),
-        ).fetchone()
-
+        pl_row = store.get_latest_ready_solo_playlist(child_id, gtype)
         if pl_row is None:
-            refresh_playlists_for_child(conn, child_id, source_summary="Initial solo playlist build")
-            pl_row = conn.execute(
-                """
-                SELECT * FROM solo_playlists
-                WHERE child_id = ? AND game_type = ? AND status = 'ready'
-                ORDER BY id DESC LIMIT 1
-                """,
-                (child_id, gtype),
-            ).fetchone()
+            refresh_playlists_for_child(store, child_id, source_summary="Initial solo playlist build")
+            pl_row = store.get_latest_ready_solo_playlist(child_id, gtype)
         assert pl_row is not None
 
         items = json.loads(pl_row["items_json"] or "[]")
-        skill_scaffolds = _load_skill_scaffolds(conn, child_id)
-        # Ensure items match current disk audio availability, lesson scaffold levels, and cache-busted 'a.mp3?v=2'
+        skill_scaffolds = _load_skill_scaffolds(store, child_id)
+        # Ensure items match current audio availability, lesson scaffold levels, and cache-busted 'a.mp3?v=2'
         avail = available_word_audio_set()
         def _playlist_items_fresh(candidate_items: list[dict[str, Any]]) -> bool:
             if not candidate_items:
@@ -904,30 +883,33 @@ def start_solo_session(child_id: str, game_type: str) -> dict[str, Any]:
 
         items_valid = _playlist_items_fresh(items)
         if not items_valid:
-            refresh_playlists_for_child(conn, child_id, source_summary="Audio availability refresh")
-            pl_row = conn.execute(
-                """
-                SELECT * FROM solo_playlists
-                WHERE child_id = ? AND game_type = ? AND status = 'ready'
-                ORDER BY id DESC LIMIT 1
-                """,
-                (child_id, gtype),
-            ).fetchone()
+            refresh_playlists_for_child(store, child_id, source_summary="Audio availability refresh")
+            pl_row = store.get_latest_ready_solo_playlist(child_id, gtype)
             assert pl_row is not None
             items = json.loads(pl_row["items_json"] or "[]")
 
         session_id = f"solo_{gtype}_{uuid.uuid4().hex[:10]}"
         playlist_id = int(pl_row["id"])
         focus_signal = str(pl_row["focus_signal"] or "")
-        conn.execute(
-            """
-            INSERT INTO solo_sessions (
-                session_id, child_id, playlist_id, game_type, focus_signal,
-                items_json, items_total, items_completed, correct_count, hasty_count,
-                abandoned, solo_stars_earned, reward_id, status, started_at, completed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, NULL, 'active', ?, NULL)
-            """,
-            (session_id, child_id, playlist_id, gtype, focus_signal, json.dumps(items), len(items), now),
+        store.insert_solo_session(
+            child_id,
+            {
+                "session_id": session_id,
+                "playlist_id": playlist_id,
+                "game_type": gtype,
+                "focus_signal": focus_signal,
+                "items_json": json.dumps(items),
+                "items_total": len(items),
+                "items_completed": 0,
+                "correct_count": 0,
+                "hasty_count": 0,
+                "abandoned": 0,
+                "solo_stars_earned": 0,
+                "reward_id": None,
+                "status": "active",
+                "started_at": now,
+                "completed_at": None,
+            },
         )
 
     return {
@@ -956,15 +938,12 @@ def complete_solo_session(
     needs_gen_id: str | None = None
     needs_refill = False
 
-    with db_session() as conn:
-        prof = conn.execute("SELECT id, solo_stars FROM profiles WHERE id = ?", (child_id,)).fetchone()
+    with store_session() as store:
+        prof = store.get_profile(child_id)
         if not prof:
             raise KeyError(f"Unknown child_id: {child_id}")
 
-        sess = conn.execute(
-            "SELECT * FROM solo_sessions WHERE session_id = ? AND child_id = ?",
-            (session_id, child_id),
-        ).fetchone()
+        sess = store.get_solo_session(child_id, session_id)
         if not sess:
             raise KeyError(f"Solo session '{session_id}' not found for '{child_id}'")
 
@@ -974,10 +953,7 @@ def complete_solo_session(
         if str(sess["status"]) != "active":
             existing_reward = None
             if sess["reward_id"]:
-                r_row = conn.execute(
-                    "SELECT * FROM srs_rewards WHERE id = ? AND child_id = ?",
-                    (sess["reward_id"], child_id),
-                ).fetchone()
+                r_row = store.get_srs_reward(child_id, str(sess["reward_id"]))
                 if r_row:
                     existing_reward = {
                         "reward_id": str(r_row["id"]),
@@ -997,14 +973,17 @@ def complete_solo_session(
             }
 
         if abandoned:
-            conn.execute(
-                """
-                UPDATE solo_sessions
-                SET status = 'abandoned', abandoned = 1, items_completed = ?,
-                    correct_count = ?, hasty_count = ?, completed_at = ?
-                WHERE session_id = ? AND child_id = ?
-                """,
-                (max(0, int(items_completed)), max(0, int(correct_count)), max(0, int(hasty_count)), now, session_id, child_id),
+            store.update_solo_session(
+                child_id,
+                session_id,
+                {
+                    "status": "abandoned",
+                    "abandoned": 1,
+                    "items_completed": max(0, int(items_completed)),
+                    "correct_count": max(0, int(correct_count)),
+                    "hasty_count": max(0, int(hasty_count)),
+                    "completed_at": now,
+                },
             )
             return {
                 "ok": True,
@@ -1016,10 +995,7 @@ def complete_solo_session(
             }
 
         new_solo_stars = cur_solo_stars + 1
-        conn.execute(
-            "UPDATE profiles SET solo_stars = ? WHERE id = ?",
-            (new_solo_stars, child_id),
-        )
+        store.set_profile_solo_stars(child_id, new_solo_stars)
 
         items = json.loads(sess["items_json"] or "[]")
         target_words = [str(it.get("target_word") or "").strip() for it in items if it.get("target_word")]
@@ -1028,34 +1004,30 @@ def complete_solo_session(
             session_id=session_id,
             words=target_words,
             reward_source="solo_scratch",
-            conn=conn,
+            conn=store,
         )
         if claimed.pop("_needs_generation", False):
             needs_gen_id = claimed["reward_id"]
         needs_refill = bool(claimed.pop("_needs_refill", False))
         claimed.pop("buffered_remaining", None)
 
-        conn.execute(
-            """
-            UPDATE solo_sessions
-            SET status = 'completed', abandoned = 0, items_completed = ?,
-                correct_count = ?, hasty_count = ?, solo_stars_earned = 1,
-                reward_id = ?, completed_at = ?
-            WHERE session_id = ? AND child_id = ?
-            """,
-            (
-                max(0, int(items_completed)),
-                max(0, int(correct_count)),
-                max(0, int(hasty_count)),
-                claimed["reward_id"],
-                now,
-                session_id,
-                child_id,
-            ),
+        store.update_solo_session(
+            child_id,
+            session_id,
+            {
+                "status": "completed",
+                "abandoned": 0,
+                "items_completed": max(0, int(items_completed)),
+                "correct_count": max(0, int(correct_count)),
+                "hasty_count": max(0, int(hasty_count)),
+                "solo_stars_earned": 1,
+                "reward_id": claimed["reward_id"],
+                "completed_at": now,
+            },
         )
 
         refresh_playlists_for_child(
-            conn,
+            store,
             child_id,
             source_summary=f"Post solo {sess['game_type']} session",
         )
