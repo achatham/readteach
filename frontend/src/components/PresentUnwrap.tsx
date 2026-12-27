@@ -703,30 +703,17 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
     };
   }, [isEffortCelebration]);
 
-  const startRewardVideo = (restart = false) => {
-    const vid = rewardVideoRef.current;
-    if (!vid) return;
+  const startRewardVideo = (_restart = false) => {
     player.stop();
+    rewardVideoRef.current?.pause();
     setNeedsVideoPlay(false);
-    if (restart) {
-      vid.currentTime = 0;
-    }
-    const p = vid.play();
-    if (p && typeof p.catch === "function") {
-      p.catch(() => setNeedsVideoPlay(true));
-    }
+    setVideoModalOpen(true);
   };
 
   useEffect(() => {
     if (!rewardVideo || isEffortCelebration || tapCount < 3) return;
-    const vid = rewardVideoRef.current;
-    if (!vid) return;
     player.stop();
-    vid.currentTime = 0;
-    const p = vid.play();
-    if (p && typeof p.catch === "function") {
-      p.catch(() => setNeedsVideoPlay(true));
-    }
+    setVideoModalOpen(true);
   }, [rewardVideo, isEffortCelebration, tapCount]);
 
   const renderAmbientBackground = () => (
@@ -959,7 +946,7 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
           <SoundVideoModal
             videoUrl={rewardVideo.video_url}
             title={rewardVideo.title}
-            doneLabel="Done"
+            doneLabel="Close"
             onDone={() => setVideoModalOpen(false)}
             onClose={() => setVideoModalOpen(false)}
           />
@@ -1184,7 +1171,7 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
         <SoundVideoModal
           videoUrl={rewardVideo.video_url}
           title={rewardVideo.title}
-          doneLabel="Done"
+          doneLabel="Close"
           onDone={() => setVideoModalOpen(false)}
           onClose={() => setVideoModalOpen(false)}
         />
