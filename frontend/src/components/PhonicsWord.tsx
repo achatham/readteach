@@ -425,7 +425,15 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
     >
       <span
         ref={containerRef}
-        className="relative isolate inline-flex items-baseline pt-[0.44em] pb-[0.68em]"
+        className={`relative isolate inline-flex items-baseline ${
+          effectiveScaffold === 3 && hasMagicE ? "pt-[0.44em]" : "pt-[0.12em]"
+        } ${
+          hasSightWord
+            ? "pb-[0.58em]"
+            : effectiveScaffold === 3
+              ? "pb-[0.52em]"
+              : "pb-[0.18em]"
+        }`}
       >
         {/* Proportional em-scaled Magic-e curved dotted SVG arc in reserved top 0.44em band */}
         {effectiveScaffold === 3 &&
@@ -604,7 +612,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
                     disabled={!seg.audio_url}
                     aria-label={`Sound ${seg.grapheme_id}`}
                     onClick={(e) => handleDotTap(e, seg, idx)}
-                    className={`tappable absolute top-[calc(100%+0.14em)] left-1/2 flex h-[0.6em] min-h-[28px] w-[0.9em] min-w-[20px] -translate-x-1/2 items-start justify-center rounded-full pt-[0.04em] focus:outline-none ${
+                    className={`tappable absolute top-[calc(100%+0.1em)] left-1/2 flex h-[0.55em] min-h-[22px] w-[0.9em] min-w-[20px] -translate-x-1/2 items-start justify-center rounded-full pt-[0.02em] focus:outline-none ${
                       seg.audio_url ? "cursor-pointer" : "pointer-events-none"
                     }`}
                   >

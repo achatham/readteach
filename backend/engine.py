@@ -980,7 +980,7 @@ def _evaluate_solo_mastery(
 
 
 def _evaluate_showtime_mastery(conn, child_id: str, book_id: str) -> bool:
-    """Evaluate Showtime mastery: all 5 distinct non-skipped pages graded, <=1 tricky, >=60% got_it."""
+    """Evaluate Showtime mastery: all 5 distinct non-skipped pages graded, <=1 tricky, >=60% got_it/auto."""
     store = as_store(conn)
     total_book_pages = len(BOOK_BY_ID[book_id]["pages"])
     rows = store.list_showtime_pages(child_id, book_id=book_id, order_desc=False)
@@ -996,8 +996,8 @@ def _evaluate_showtime_mastery(conn, child_id: str, book_id: str) -> bool:
         return False
 
     tricky_count = sum(1 for rating in latest_by_page.values() if rating == "tricky")
-    got_it_count = sum(1 for rating in latest_by_page.values() if rating == "got_it")
-    return tricky_count <= 1 and (got_it_count / total_graded) >= 0.60
+    passing_count = sum(1 for rating in latest_by_page.values() if rating in {"got_it", "auto"})
+    return tricky_count <= 1 and (passing_count / total_graded) >= 0.60
 
 
 def complete_lesson(
@@ -1283,9 +1283,12 @@ def complete_lesson(
             store, child_id, node_id, session_id or "", now
         )
 
-        mastery_message = (
-            "Awesome replay! Keep shining!" if was_completed else "Mastered! Next step unlocked!"
-        )
+        if was_completed:
+            mastery_message = "Awesome replay! Keep shining!"
+        elif next_node_id is None:
+            mastery_message = "Chapter 1 Complete! You mastered all 4 magical realms!"
+        else:
+            mastery_message = "Mastered! Next step unlocked!"
         res_mastered: dict[str, Any] = {
             "node_id": node_id,
             "stars_earned": stars_earned,

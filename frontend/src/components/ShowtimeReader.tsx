@@ -82,7 +82,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   const [takeTurns, setTakeTurns] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [sliderGeos, setSliderGeos] = useState<Array<MeasuredSliderGeometry | null>>([]);
-  const [rowFontSizes, setRowFontSizes] = useState<Array<number | null>>([]);
+  const [pageFontPx, setPageFontPx] = useState<number | null>(null);
   const [completedRows, setCompletedRows] = useState<number[]>([]);
 
   const pendingPageSavesRef = useRef<Promise<unknown>[]>([]);
@@ -90,9 +90,11 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   const gradedPagesRef = useRef<Set<number>>(new Set());
   const completedRowsRef = useRef<Set<number>>(new Set());
   const turnRoleRef = useRef<"child" | "parent_turn" | "shared">("child");
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const linesWrapperRef = useRef<HTMLDivElement | null>(null);
+  const lastViewportRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const rowContainerRefs = useRef<Array<HTMLDivElement | null>>([]);
   const wordRowRefs = useRef<Array<HTMLDivElement | null>>([]);
-  const lastRowWidthsRef = useRef<number[]>([]);
   const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
   const page = book.pages[pageIdx];
@@ -199,8 +201,8 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     setShowMissedPicker(false);
     setTrackedPos(null);
     setSpotlightLineIdx(0);
-    setRowFontSizes([]);
-    lastRowWidthsRef.current = [];
+    setPageFontPx(null);
+    lastViewportRef.current = { w: 0, h: 0 };
     setCompletedRows([]);
     completedRowsRef.current = new Set();
     turnRoleRef.current = takeTurns ? "shared" : "child";
@@ -236,57 +238,73 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     [sentenceLines]
   );
 
-  // Auto-fit wide rows so no word ever clips horizontally, then measure exact letter spans
-  // against each visual row's own SoundSlider rail.
+  const basePageFontPx =
+    sentenceLines.length >= 4 ? 30 : sentenceLines.length === 3 ? 34 : 42;
+  const effectiveFontPx = pageFontPx ?? basePageFontPx;
+
+  // Auto-fit a single uniform font size for the page so every word stays visible
+  // both horizontally (no right clipping) and vertically (all lines visible without scrolling),
+  // then measure exact letter spans against each visual row's own SoundSlider rail.
   useLayoutEffect(() => {
     wordRefs.current.length = tokens.length;
     rowContainerRefs.current.length = sentenceLines.length;
     wordRowRefs.current.length = sentenceLines.length;
 
+    const MIN_FONT_PX = 16;
+
     const measure = () => {
       if (sentenceLines.length === 0) return;
 
-      let widthGrew = false;
-      sentenceLines.forEach((_, rowIdx) => {
-        const w = wordRowRefs.current[rowIdx]?.clientWidth ?? 0;
-        const prevW = lastRowWidthsRef.current[rowIdx] ?? 0;
-        if (prevW > 0 && w > prevW + 6) {
-          widthGrew = true;
-        }
-        if (w > 0) {
-          lastRowWidthsRef.current[rowIdx] = w;
-        }
-      });
-      if (widthGrew && rowFontSizes.some((s) => s !== null)) {
-        setRowFontSizes([]);
+      const scrollEl = scrollContainerRef.current;
+      const wrapperEl = linesWrapperRef.current;
+      const vw = scrollEl?.clientWidth ?? 0;
+      const vh = scrollEl?.clientHeight ?? 0;
+      const prev = lastViewportRef.current;
+      const viewportGrew =
+        (prev.w > 0 && vw > prev.w + 6) || (prev.h > 0 && vh > prev.h + 6);
+      if (vw > 0 && vh > 0) {
+        lastViewportRef.current = { w: vw, h: vh };
+      }
+      if (viewportGrew && pageFontPx !== null) {
+        setPageFontPx(null);
         return;
       }
 
-      let fitChanged = false;
-      const nextFonts: Array<number | null> = sentenceLines.map((_, rowIdx) => {
-        const currentOverride = rowFontSizes[rowIdx] ?? null;
+      const curPx = effectiveFontPx;
+      let nextPx = curPx;
+
+      // 1. Horizontal fit across all rows
+      sentenceLines.forEach((_, rowIdx) => {
         const wordRow = wordRowRefs.current[rowIdx];
-        if (!wordRow || wordRow.clientWidth <= 40) return currentOverride;
-        const overflow = wordRow.scrollWidth - wordRow.clientWidth;
-        if (overflow <= 1) return currentOverride;
-
-        const sampleWord = wordRow.querySelector<HTMLElement>("[data-word]");
-        const curPx =
-          currentOverride ??
-          (sampleWord ? parseFloat(window.getComputedStyle(sampleWord).fontSize) : 36);
-        if (!Number.isFinite(curPx) || curPx <= 18) return currentOverride;
-
-        const targetWidth = Math.max(40, wordRow.clientWidth - 6);
-        const fitted = Math.max(18, Math.floor(curPx * (targetWidth / wordRow.scrollWidth)));
-        if (fitted < curPx) {
-          fitChanged = true;
-          return fitted;
+        if (!wordRow || wordRow.clientWidth <= 40) return;
+        const overflowX = wordRow.scrollWidth - wordRow.clientWidth;
+        if (overflowX > 1 && curPx > MIN_FONT_PX) {
+          const targetW = Math.max(40, wordRow.clientWidth - 6);
+          const fittedX = Math.max(
+            MIN_FONT_PX,
+            Math.min(curPx - 1, Math.floor(curPx * (targetW / wordRow.scrollWidth)))
+          );
+          if (fittedX < nextPx) nextPx = fittedX;
         }
-        return currentOverride;
       });
 
-      if (fitChanged) {
-        setRowFontSizes(nextFonts);
+      // 2. Vertical fit so all rows remain visible without clipping or scrolling
+      if (scrollEl && wrapperEl && vh > 120) {
+        const overflowY = wrapperEl.scrollHeight - vh;
+        if (overflowY > 2 && curPx > MIN_FONT_PX) {
+          const fixedEstimate = sentenceLines.length * 48 + Math.max(0, sentenceLines.length - 1) * 6;
+          const curTextH = Math.max(1, wrapperEl.scrollHeight - fixedEstimate);
+          const availTextH = Math.max(sentenceLines.length * 20, vh - fixedEstimate - 4);
+          const fittedY = Math.max(
+            MIN_FONT_PX,
+            Math.min(curPx - 1, Math.floor(curPx * (availTextH / curTextH)))
+          );
+          if (fittedY < nextPx) nextPx = fittedY;
+        }
+      }
+
+      if (nextPx < curPx) {
+        setPageFontPx(nextPx);
         return;
       }
 
@@ -307,6 +325,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
     const ro =
       typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
     if (ro) {
+      if (scrollContainerRef.current) ro.observe(scrollContainerRef.current);
       rowContainerRefs.current.forEach((el) => {
         if (el) ro.observe(el);
       });
@@ -317,7 +336,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       ro?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [curtainOpen, page?.page_num, page?.text, tokens.length, sentenceLines, rowFontSizes]);
+  }, [curtainOpen, page?.page_num, page?.text, tokens.length, sentenceLines, pageFontPx, effectiveFontPx]);
 
   const autoTagTappedWord = (rawWord: string) => {
     const clean = cleanWordToken(rawWord);
@@ -577,18 +596,27 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 items-stretch gap-3 overflow-hidden md:grid-cols-12 lg:gap-5">
-        <div className="flex min-h-0 flex-col justify-between overflow-hidden rounded-[2rem] border-4 border-white bg-white/95 p-3 shadow-xl md:col-span-6 lg:p-6">
-          <div className="scroll-contain flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-1">
-            <div className="flex w-full flex-col items-stretch gap-4 lg:gap-5">
+        <div className="flex min-h-0 flex-col justify-between overflow-hidden rounded-[2rem] border-4 border-white bg-white/95 p-3 shadow-xl md:col-span-6 lg:p-5">
+          <div
+            ref={scrollContainerRef}
+            className="scroll-contain flex min-h-0 flex-1 flex-col overflow-y-auto py-0.5"
+          >
+            <div
+              ref={linesWrapperRef}
+              className={`my-auto flex w-full flex-col items-stretch ${
+                sentenceLines.length >= 4
+                  ? "gap-1.5 lg:gap-2"
+                  : sentenceLines.length === 3
+                    ? "gap-2 lg:gap-2.5"
+                    : "gap-3 lg:gap-4"
+              }`}
+            >
               {sentenceLines.map((line, rowIdx) => {
                 const isActiveLine =
                   sentenceLines.length === 1 ||
                   activeLineFromSlider === line.lineIndex;
                 const rowGeo = sliderGeos[rowIdx] ?? null;
                 const rowDone = completedRows.includes(rowIdx);
-                const lineChars = line.tokens.map((t) => t.tok.word).join(" ").length;
-                const longLine = line.tokens.length >= 5 || lineChars >= 17;
-                const fittedFontPx = rowFontSizes[rowIdx] ?? undefined;
 
                 return (
                   <div
@@ -597,7 +625,9 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                       rowContainerRefs.current[rowIdx] = el;
                     }}
                     onClick={() => setSpotlightLineIdx(line.lineIndex)}
-                    className={`flex w-full flex-col items-stretch gap-3.5 sm:gap-4 rounded-2xl px-2 py-2.5 transition-all duration-200 ${
+                    className={`flex w-full flex-col items-stretch gap-0.5 rounded-2xl px-2 ${
+                      sentenceLines.length >= 4 ? "py-1" : "py-1.5"
+                    } transition-all duration-200 ${
                       sentenceLines.length > 1
                         ? isActiveLine
                           ? "bg-amber-50/80 opacity-100 ring-2 ring-amber-200/80"
@@ -611,9 +641,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                       ref={(el) => {
                         wordRowRefs.current[rowIdx] = el;
                       }}
-                      className={`flex w-full flex-nowrap items-baseline justify-start ${
-                        longLine ? "gap-x-1.5" : "gap-x-2"
-                      } px-5 pt-1.5 pb-2`}
+                      className="flex w-full flex-nowrap items-baseline justify-start gap-x-2.5 px-5 pt-0.5 pb-0"
                     >
                       {line.tokens.map(({ tok, globalIdx }) => {
                         const clean = cleanWordToken(tok.word);
@@ -650,17 +678,13 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                                 screen: "showtime",
                               }}
                               onPhonemeTap={(_, w) => autoTagTappedWord(w.word)}
-                              size={longLine ? "md" : "lg"}
-                              fontSizePx={fittedFontPx}
-                              className={`${
-                                longLine && !fittedFontPx
-                                  ? "!text-2xl sm:!text-3xl lg:!text-[32px]"
-                                  : ""
-                              } ${
+                              size="md"
+                              fontSizePx={effectiveFontPx}
+                              className={
                                 isTracked
                                   ? "rounded-2xl bg-amber-50/95 ring-2 ring-amber-300/90 transition-colors duration-150"
                                   : "transition-colors duration-150"
-                              }`}
+                              }
                             />
                           </span>
                         );

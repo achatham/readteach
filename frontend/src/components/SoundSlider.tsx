@@ -245,10 +245,12 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
           WebkitTouchCallout: "none",
           WebkitUserSelect: "none",
         }}
-        className="relative flex h-14 w-full cursor-pointer select-none items-center px-7"
+        className={`relative flex w-full cursor-pointer select-none items-center px-7 ${
+          mode === "sentence" ? "h-10 sm:h-11" : "h-14"
+        }`}
       >
         {mode === "sentence" && wordSpans && wordSpans.length > 0 ? (
-          <div className="relative h-5 w-full">
+          <div className="relative h-4 w-full">
             {wordSpans.map((w) => {
               const spanWidth = Math.max(0.001, w.end - w.start);
               const fillFrac = completed
@@ -280,7 +282,7 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
             })}
           </div>
         ) : mode === "sentence" && safeSteps > 1 ? (
-          <div className="flex h-5 w-full items-center gap-1.5">
+          <div className="flex h-4 w-full items-center gap-1.5">
             {Array.from({ length: safeSteps }, (_, idx) => {
               const passed = completed || (activeIdx !== null && idx < activeIdx);
               const current = activeIdx === idx;
@@ -350,10 +352,10 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
               left: `${progress * 100}%`,
               transform: "translate(-50%, -50%)",
             }}
-            className={`absolute top-1/2 flex items-center justify-center rounded-full border-4 border-white shadow-lg transition-transform duration-150 ${
+            className={`absolute top-1/2 flex items-center justify-center rounded-full border-[3px] border-white shadow-lg transition-transform duration-150 ${
               mode === "sentence"
-                ? "h-11 w-11 sm:h-12 sm:w-12"
-                : "h-14 w-14"
+                ? "h-9 w-9 sm:h-10 sm:w-10"
+                : "h-14 w-14 border-4"
             } ${
               completed
                 ? "scale-105 bg-gradient-to-br from-emerald-400 to-teal-500 text-white ring-4 ring-emerald-200"
@@ -365,7 +367,7 @@ export const SoundSlider: React.FC<SoundSliderProps> = ({
             }`}
           >
             <Star
-              className={`${mode === "sentence" ? "h-6 w-6" : "h-7 w-7"} ${
+              className={`${mode === "sentence" ? "h-5 w-5" : "h-7 w-7"} ${
                 completed || isSliding ? "fill-white" : "fill-amber-100"
               }`}
             />

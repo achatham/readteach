@@ -339,10 +339,10 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
                 </div>
               )}
 
-              <div className="scroll-contain flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-1">
+              <div className="scroll-contain flex min-h-0 flex-1 flex-col overflow-y-auto py-1">
                 <div
                   ref={sliderContainerRef}
-                  className="inline-flex max-w-full flex-col items-stretch gap-2"
+                  className="my-auto inline-flex max-w-full flex-col items-stretch gap-2"
                 >
                   <div className="flex flex-col gap-2">
                     {sentenceLines.map((line) => {

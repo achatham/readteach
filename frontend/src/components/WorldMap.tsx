@@ -673,6 +673,21 @@ export const WorldMap: React.FC<WorldMapProps> = ({
               </span>
             </button>
           )}
+        {nodes.length > 0 &&
+          nodes.every((n) => n.status === "completed") &&
+          !(
+            onOpenPlacement &&
+            activeChildId !== "sandbox" &&
+            mapData.profile.placement_status !== "completed"
+          ) && (
+            <div
+              data-testid="chapter-complete-pill"
+              className="pointer-events-none absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 border-amber-200 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-4 py-1.5 text-xs font-extrabold text-[#2a2138] shadow-xl sm:text-sm"
+            >
+              <Star className="h-4 w-4 fill-[#2a2138] text-[#2a2138]" />
+              <span>Chapter 1 Complete! Replay any quest, read Bookshelf, or play Solo!</span>
+            </div>
+          )}
         {/* "Together" Duo Pill near the Trail (Trail + Word Cards) */}
         <div
           className={`absolute left-3 top-2 z-30 flex items-center gap-2 rounded-full border-2 border-white/90 bg-white/92 py-1.5 pl-3.5 pr-2 shadow-lg backdrop-blur-sm transition-opacity sm:left-5 ${

@@ -1066,3 +1066,54 @@ def test_tts_fricative_lead_in_and_canonical_media_urls() -> None:
     # After the 70ms lead-in pad, the quiet fricative onset is preserved before the vowel
     assert len(trimmed) / sr >= 0.42
 
+
+def test_showtime_auto_rating_masters_final_node(isolated_env) -> None:
+    """Completing a 5-page Showtime book with adult_rating='auto' must master u4_show and mark Chapter 1 complete."""
+    client: TestClient = isolated_env["client"]
+
+    # Unlock all nodes up to the final node u4_show
+    resp = client.post("/api/profiles/reader/lab/skills/th", json={"unlock_all": True})
+    assert resp.status_code == 200
+
+    st = client.post("/api/profiles/reader/lessons/u4_show/start").json()
+    assert st["node_type"] == "showtime"
+    assert st["book"]["book_id"] == "book_u4"
+    assert len(st["book"]["pages"]) == 5
+
+    for pg in st["book"]["pages"]:
+        pg_resp = client.post(
+            "/api/profiles/reader/showtime/book_u4/page",
+            json={
+                "session_id": st["session_id"],
+                "page_num": pg["page_num"],
+                "page_text": pg["text"],
+                "adult_rating": "auto",
+                "missed_words": [],
+                "skipped": False,
+            },
+        )
+        assert pg_resp.status_code == 200
+
+    comp = client.post(
+        "/api/profiles/reader/lessons/u4_show/complete",
+        json={
+            "session_id": st["session_id"],
+            "completion_mode": "auto",
+            "items_completed": 5,
+            "items_total": 5,
+        },
+    ).json()
+    assert comp["mastered"] is True
+    assert comp["advanced"] is True
+    assert comp["effort_reward"] is False
+    assert comp["stars_earned"] == 1
+    assert comp["next_node_id"] is None
+    assert comp["reward"]["reward_type"] == "book_trophy"
+    assert "Chapter 1 Complete" in comp["mastery_message"]
+
+    # Verify u4_show is marked completed on the map and book_u4 is unlocked
+    map_data = client.get("/api/profiles/reader/map").json()
+    u4_node = next(n for n in map_data["nodes"] if n["node_id"] == "u4_show")
+    assert u4_node["status"] == "completed"
+    u4_book = next(b for b in map_data["books"] if b["book_id"] == "book_u4")
+    assert u4_book["unlocked"] is True
