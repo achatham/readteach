@@ -497,6 +497,7 @@ def _call_gemini_judge(
     clips: list[dict[str, Any]],
     *,
     last_judgment_at: str | None = None,
+    child_profile: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Invoke gemini-4-neon (thinking_level='high') with telemetry and ordered multi-chunk audio clips."""
     if JUDGE_MODEL.startswith("gemini-3.1"):
@@ -504,8 +505,30 @@ def _call_gemini_judge(
 
     client = genai.Client(api_key=api_key)
 
+    prof = child_profile or {}
+    age_years = prof.get("age_years")
+    age_label = f"{float(age_years):g}-year-old" if age_years is not None else "4.5-year-old"
+    accent = str(prof.get("accent") or "").strip()
+    pronouns = str(prof.get("pronouns") or "").strip().lower()
+    subj_pronoun = "he" if "he" in pronouns else ("she" if "she" in pronouns else "they")
+    accent_clause = ""
+    if any(tok in accent.lower() for tok in ("aus", "aussie", "au-en", "en-au")):
+        accent_clause = (
+            "IMPORTANT ACCENT NOTE: The child speaks with an Australian accent. Do NOT mark standard "
+            "Australian English phonology as decoding errors (non-rhotic /r/ in car/park/shark/star, "
+            "broad TRAP-BATH /ɑː/ in bath/path/fast, raised DRESS vowel in bed/red, FACE diphthong /æɪ/ in cake/cape/lake, "
+            "GOAT diphthong /əʉ/). "
+        )
+    elif accent:
+        accent_clause = (
+            f"IMPORTANT ACCENT NOTE: The child speaks with a {accent} accent. Distinguish natural accent differences from decoding errors. "
+        )
+
     context_payload = {
         "child_name": child_name,
+        "child_age_years": age_years,
+        "child_accent": accent,
+        "child_pronouns": pronouns,
         "last_judgment_at": last_judgment_at,
         "skills": skills,
         "recent_trials": trials,
@@ -530,8 +553,9 @@ def _call_gemini_judge(
     }
 
     prompt_text = (
-        "You are an encouraging early-literacy pedagogical coach reviewing a 4.5-year-old child's "
+        f"You are an encouraging early-literacy pedagogical coach reviewing a {age_label} child's "
         "Chapter 1 phonics session (skills: cvc_bd, sh, a_e, ch; scaffolds 0..3 where 3=full guides, 0=plain print). "
+        f"{accent_clause}"
         "Analyze the attached JSON session telemetry (reaction times, hasty taps <1200ms, minimal-pair confusions, "
         "Showtime parent ratings) AND any newly attached unjudged child voice audio clips (including multi-chunk rolling "
         "`reading_session` / `showtime_session` recordings ordered by chunk_index and annotated with `[mm:ss]` timeline markers). "
@@ -539,7 +563,7 @@ def _call_gemini_judge(
         "If `audio_clips_metadata` is empty, do NOT recall, quote, or invent prior audio observations. "
         "Emit `word_observations` and `phonetic_signals` ONLY from newly attached unjudged audio clips and trials/pages "
         "marked `is_new_since_last_judgment: true` (use older trials/pages with `is_new_since_last_judgment: false` ONLY for high-level trend context and `ready_to_advance`). "
-        "Listen carefully across the new audio for what the child read aloud well, where she hesitated, self-corrected, "
+        f"Listen carefully across the new audio for what the child read aloud well, where {subj_pronoun} hesitated, self-corrected, "
         "or substituted sounds (short vowels i/e/a/o/u, b/d/g onset confusion, final consonant coda dropping, sh/ch/s, long a_e, sight words).\n"
         "Return strict JSON matching the schema with:\n"
         "1) concise parent-friendly summary_text (2-5 sentences),\n"
@@ -753,6 +777,7 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 showtime_pages=pages_list,
                 clips=clips_list,
                 last_judgment_at=last_judgment_at,
+                child_profile=prof,
             )
             normalized = _normalize_judge_output(raw_parsed, skills_by_id, has_audio_clips=has_clips)
             used_gemini = True
