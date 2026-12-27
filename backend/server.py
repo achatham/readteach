@@ -14,7 +14,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend import auth, engine, judge, reward_videos, signals, solo, srs
+from backend import auth, engine, judge, placement, reward_videos, signals, solo, srs
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANION_IDS,
@@ -118,6 +118,35 @@ async def firebase_auth_middleware(request: Request, call_next):
 class CompanionUpdateRequest(BaseModel):
     avatar_id: str | None = None
     equipped_props: list[str] | None = None
+
+
+class ProfileCreateRequest(BaseModel):
+    id: str | None = None
+    name: str
+    avatar_id: str = "gus"
+    age_years: float | None = Field(default=None, ge=1.0, le=18.0)
+    accent: str = ""
+    pronouns: str = ""
+    interests: str = ""
+
+
+class ProfileUpdateRequest(BaseModel):
+    name: str | None = None
+    avatar_id: str | None = None
+    age_years: float | None = Field(default=None, ge=1.0, le=18.0)
+    accent: str | None = None
+    pronouns: str | None = None
+    interests: str | None = None
+
+
+class PlacementStartRequest(BaseModel):
+    starting_hint: str = "some_reading"
+    target_turns: int = Field(default=6, ge=3, le=8)
+    restart: bool = False
+
+
+class PlacementCompleteRequest(BaseModel):
+    apply_to_profile: bool = True
 
 
 class TrialCreateRequest(BaseModel):
@@ -314,22 +343,105 @@ def get_auth_me(request: Request) -> dict[str, Any]:
     return {"ok": True, "email": user["email"], "auth_mode": "firebase"}
 
 
+def _serialize_profile(r: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": r["id"],
+        "name": r["name"],
+        "avatar_id": r["avatar_id"],
+        "equipped_props": json.loads(r["equipped_props"] or "[]"),
+        "stars": int(r["stars"]),
+        "solo_stars": int(r.get("solo_stars") or 0),
+        "age_years": r.get("age_years"),
+        "accent": r.get("accent") or "",
+        "pronouns": r.get("pronouns") or "",
+        "interests": r.get("interests") or "",
+        "placement_status": r.get("placement_status") or "not_started",
+        "placement_level": r.get("placement_level") or "",
+        "placement_summary": r.get("placement_summary") or "",
+    }
+
+
+def _slugify_child_id(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", raw.strip().lower()).strip("_")
+    return slug[:32] or f"child_{uuid.uuid4().hex[:6]}"
+
+
 @app.get("/api/profiles")
 def list_profiles() -> dict[str, Any]:
     with store_session() as store:
         rows = store.list_profiles()
-        profiles = [
-            {
-                "id": r["id"],
-                "name": r["name"],
-                "avatar_id": r["avatar_id"],
-                "equipped_props": json.loads(r["equipped_props"] or "[]"),
-                "stars": int(r["stars"]),
-                "solo_stars": int(r.get("solo_stars") or 0),
-            }
-            for r in rows
-        ]
+        profiles = [_serialize_profile(r) for r in rows]
     return {"profiles": profiles}
+
+
+@app.post("/api/profiles")
+def create_profile(body: ProfileCreateRequest) -> dict[str, Any]:
+    clean_name = body.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Child name is required")
+    if body.avatar_id not in COMPANION_IDS:
+        raise HTTPException(status_code=400, detail=f"Invalid avatar_id '{body.avatar_id}'")
+
+    base_id = _slugify_child_id(body.id or clean_name)
+    if not SAFE_ID_RE.match(base_id):
+        raise HTTPException(status_code=400, detail="Invalid profile id")
+
+    with store_session() as store:
+        child_id = base_id
+        suffix = 2
+        while store.get_profile(child_id) is not None:
+            child_id = f"{base_id}_{suffix}"
+            suffix += 1
+        created = store.create_profile(
+            {
+                "id": child_id,
+                "name": clean_name,
+                "avatar_id": body.avatar_id,
+                "equipped_props": "[]",
+                "stars": 0,
+                "solo_stars": 0,
+                "age_years": body.age_years,
+                "accent": body.accent.strip(),
+                "pronouns": body.pronouns.strip(),
+                "interests": body.interests.strip(),
+                "placement_status": "not_started",
+                "placement_level": "",
+                "placement_summary": "",
+                "created_at": utc_now_iso(),
+            }
+        )
+        return {"profile": _serialize_profile(created)}
+
+
+@app.patch("/api/profiles/{child_id}")
+def update_profile_metadata(child_id: str, body: ProfileUpdateRequest) -> dict[str, Any]:
+    with store_session() as store:
+        prof = store.get_profile(child_id)
+        if not prof:
+            raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
+        fields: dict[str, Any] = {}
+        if body.name is not None:
+            clean_name = body.name.strip()
+            if not clean_name:
+                raise HTTPException(status_code=400, detail="Child name cannot be empty")
+            fields["name"] = clean_name
+        if body.avatar_id is not None:
+            if body.avatar_id not in COMPANION_IDS:
+                raise HTTPException(status_code=400, detail=f"Invalid avatar_id '{body.avatar_id}'")
+            fields["avatar_id"] = body.avatar_id
+        if body.age_years is not None:
+            fields["age_years"] = float(body.age_years)
+        if body.accent is not None:
+            fields["accent"] = body.accent.strip()
+        if body.pronouns is not None:
+            fields["pronouns"] = body.pronouns.strip()
+        if body.interests is not None:
+            fields["interests"] = body.interests.strip()
+        if fields:
+            store.update_profile_metadata(child_id, fields)
+        updated = store.get_profile(child_id)
+        assert updated is not None
+        return {"profile": _serialize_profile(updated)}
 
 
 @app.post("/api/profiles/{child_id}/companion")
@@ -353,13 +465,9 @@ def update_companion(child_id: str, body: CompanionUpdateRequest) -> dict[str, A
             equipped = list(dict.fromkeys(body.equipped_props))
 
         store.update_profile_companion(child_id, avatar_id, json.dumps(equipped))
-        return {
-            "id": prof["id"],
-            "name": prof["name"],
-            "avatar_id": avatar_id,
-            "equipped_props": equipped,
-            "stars": int(prof["stars"]),
-        }
+        updated = store.get_profile(child_id)
+        assert updated is not None
+        return _serialize_profile(updated)
 
 
 @app.get("/api/profiles/{child_id}/map")
@@ -573,7 +681,7 @@ async def upload_audio_clip(
 ) -> dict[str, Any]:
     if not SAFE_ID_RE.match(child_id):
         raise HTTPException(status_code=400, detail="Invalid child_id")
-    if context_type not in {"qa_trial", "showtime_page", "reading_session", "showtime_session", "srs_session", "solo_session"}:
+    if context_type not in {"qa_trial", "showtime_page", "reading_session", "showtime_session", "srs_session", "solo_session", "placement_turn"}:
         raise HTTPException(status_code=400, detail="Invalid context_type")
 
     clean_mode = (mode or "together").strip().lower()
@@ -1056,6 +1164,141 @@ def post_solo_session_complete(
     if needs_refill:
         background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Adaptive Placement Test Endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/api/profiles/{child_id}/placement")
+def get_profile_placement(child_id: str) -> dict[str, Any]:
+    try:
+        return placement.get_placement_overview(child_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/profiles/{child_id}/placement/start")
+def post_profile_placement_start(child_id: str, body: PlacementStartRequest | None = None) -> dict[str, Any]:
+    try:
+        return placement.start_placement(
+            child_id,
+            starting_hint=body.starting_hint if body else "some_reading",
+            target_turns=body.target_turns if body else placement.DEFAULT_TARGET_TURNS,
+            restart=body.restart if body else False,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/profiles/{child_id}/placement/{session_id}/turns")
+async def post_profile_placement_turn(
+    child_id: str,
+    session_id: str,
+    file: UploadFile | None = File(None),
+    audio_clip_id: str = Form(""),
+    duration_ms: int = Form(0),
+    parent_rating: str = Form(""),
+    parent_note: str = Form(""),
+) -> dict[str, Any]:
+    if not SAFE_ID_RE.match(child_id):
+        raise HTTPException(status_code=400, detail="Invalid child_id")
+
+    clean_rating = (parent_rating or "").strip().lower()
+    if clean_rating and clean_rating not in {"got_it", "helped", "tricky"}:
+        raise HTTPException(status_code=400, detail="parent_rating must be 'got_it', 'helped', or 'tricky'")
+
+    saved_clip_id: str | None = (audio_clip_id or "").strip() or None
+    raw_bytes: bytes | None = None
+    mime_type = "audio/webm"
+
+    if file is not None:
+        chunks: list[bytes] = []
+        total_bytes = 0
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > MAX_AUDIO_CLIP_BYTES:
+                raise HTTPException(status_code=413, detail="Audio clip exceeds 15 MB limit")
+            chunks.append(chunk)
+        if total_bytes > 0:
+            raw_bytes = b"".join(chunks)
+            content_type = (file.content_type or "audio/webm").split(";")[0].strip().lower()
+            orig_ext = Path(file.filename or "").suffix.lower().lstrip(".")
+            if orig_ext in {"webm", "mp4", "m4a", "wav", "ogg", "mp3", "aac"}:
+                ext = orig_ext
+            else:
+                ext = EXT_BY_MIME.get(content_type, "webm")
+            mime_type = MIME_BY_EXT.get(f".{ext}", content_type or "audio/webm")
+            clip_id = str(uuid.uuid4())
+            filename = f"{clip_id}.{ext}"
+            rel_file_path = f"clips/{child_id}/{filename}"
+            playback_url = f"/api/clips/{child_id}/{filename}"
+            get_media_storage().write_bytes(rel_file_path, raw_bytes, content_type=mime_type)
+            with store_session() as store:
+                sess = store.get_placement_session(child_id, session_id)
+                expected_text = str(sess.get("current_sentence") or "") if sess else ""
+                store.insert_audio_clip(
+                    child_id,
+                    {
+                        "id": clip_id,
+                        "session_id": session_id,
+                        "node_id": "placement",
+                        "context_type": "placement_turn",
+                        "expected_text": expected_text,
+                        "file_path": rel_file_path,
+                        "playback_url": playback_url,
+                        "mime_type": mime_type,
+                        "duration_ms": max(0, int(duration_ms)),
+                        "transcript_status": "",
+                        "chunk_index": 0,
+                        "is_final": 1,
+                        "segment_start_ms": 0,
+                        "segment_end_ms": max(0, int(duration_ms)),
+                        "mode": "together",
+                        "client_clip_key": "",
+                        "created_at": utc_now_iso(),
+                    },
+                )
+            saved_clip_id = clip_id
+
+    try:
+        return placement.submit_placement_turn(
+            child_id,
+            session_id,
+            audio_clip_id=saved_clip_id,
+            audio_bytes=raw_bytes,
+            audio_mime_type=mime_type,
+            duration_ms=duration_ms,
+            parent_rating=clean_rating,
+            parent_note=parent_note.strip(),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/profiles/{child_id}/placement/{session_id}/complete")
+def post_profile_placement_complete(
+    child_id: str,
+    session_id: str,
+    body: PlacementCompleteRequest | None = None,
+) -> dict[str, Any]:
+    try:
+        return placement.complete_placement(
+            child_id,
+            session_id,
+            apply_to_profile=body.apply_to_profile if body else True,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/profiles/{child_id}/srs/plan/refresh")

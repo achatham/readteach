@@ -31,6 +31,32 @@ export interface Profile {
   equipped_props: string[];
   stars?: number;
   solo_stars?: number;
+  age_years?: number | null;
+  accent?: string;
+  pronouns?: string;
+  interests?: string;
+  placement_status?: "not_started" | "in_progress" | "completed" | string;
+  placement_level?: string;
+  placement_summary?: string;
+}
+
+export interface CreateProfileRequest {
+  id?: string;
+  name: string;
+  avatar_id?: string;
+  age_years?: number | null;
+  accent?: string;
+  pronouns?: string;
+  interests?: string;
+}
+
+export interface UpdateProfileRequest {
+  name?: string;
+  avatar_id?: string;
+  age_years?: number | null;
+  accent?: string;
+  pronouns?: string;
+  interests?: string;
 }
 
 export interface CompanionInfo {
@@ -619,4 +645,99 @@ export interface SoloSessionCompleteResponse {
   scratch_reward: SrsRewardRecord | null;
   dance_style: DanceStyle | string | null;
   focus_updated: boolean;
+}
+
+export interface PlacementWordEvaluation {
+  word: string;
+  outcome: "correct" | "self_corrected" | "hesitated" | "substituted" | "omitted" | string;
+  child_said: string;
+  note: string;
+}
+
+export interface PlacementSkillEstimate {
+  mastery_score: number;
+  scaffold_level: number;
+  note: string;
+}
+
+export interface PlacementTurn {
+  id: number;
+  turn_index: number;
+  sentence_text: string;
+  level: number;
+  skill_focus: string;
+  target_words: string[];
+  generation_rationale: string;
+  audio_clip_id: string | null;
+  duration_ms: number;
+  parent_rating: string;
+  parent_note: string;
+  transcript: string;
+  accuracy: number | null;
+  fluency: string;
+  word_evaluations: PlacementWordEvaluation[];
+  accent_notes: string;
+  evaluation_summary: string;
+  difficulty_decision: string;
+  next_level: number | null;
+  next_skill_focus: string;
+  model_id: string;
+  used_fallback: boolean;
+  created_at: string;
+}
+
+export interface PlacementSession {
+  session_id: string;
+  child_id: string;
+  status: "active" | "completed" | "abandoned" | string;
+  current_level: number;
+  current_level_label: string;
+  target_turns: number;
+  completed_turns: number;
+  current_sentence: string;
+  current_sentence_tokens: SentenceToken[];
+  current_skill_focus: string;
+  current_rationale: string;
+  current_target_words: string[];
+  estimated_level: number | null;
+  estimated_level_label: string;
+  recommended_start_node: string;
+  summary_text: string;
+  skill_estimates: Record<string, PlacementSkillEstimate>;
+  phonetic_notes: string[];
+  model_id: string;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  turns: PlacementTurn[];
+}
+
+export interface PlacementLevelMeta {
+  level: number;
+  skill_focus: string;
+  label: string;
+}
+
+export interface PlacementOverviewResponse {
+  child_id: string;
+  placement_status: string;
+  placement_level: string;
+  placement_summary: string;
+  active_session: PlacementSession | null;
+  latest_completed_session: PlacementSession | null;
+  levels: PlacementLevelMeta[];
+}
+
+export interface PlacementTurnResponse {
+  session: PlacementSession;
+  turn: PlacementTurn;
+  ready_to_finish: boolean;
+  used_fallback: boolean;
+}
+
+export interface PlacementCompleteResponse {
+  ok: boolean;
+  session: PlacementSession;
+  profile: Profile;
+  applied_start_node: string;
 }

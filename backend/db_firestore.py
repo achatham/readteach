@@ -630,22 +630,106 @@ class FirestoreStore(DataStore):
     # ------------------------------------------------------------------
     # Profiles
     # ------------------------------------------------------------------
+    def _hydrate_profile_defaults(self, r: dict[str, Any]) -> dict[str, Any]:
+        r.setdefault("solo_stars", 0)
+        r.setdefault("stars", 0)
+        r.setdefault("equipped_props", "[]")
+        r.setdefault("age_years", 4.5 if r.get("id") == "iris" else None)
+        r.setdefault("accent", "american" if r.get("id") == "iris" else "")
+        r.setdefault("pronouns", "she/her" if r.get("id") == "iris" else "")
+        r.setdefault("interests", "")
+        r.setdefault("placement_status", "completed" if r.get("id") == "iris" else "not_started")
+        r.setdefault("placement_level", "")
+        r.setdefault("placement_summary", "")
+        return r
+
     def list_profiles(self) -> list[dict[str, Any]]:
         rows = _stream_dicts(self.client.collection("profiles"))
         for r in rows:
-            r.setdefault("solo_stars", 0)
-            r.setdefault("stars", 0)
-            r.setdefault("equipped_props", "[]")
+            self._hydrate_profile_defaults(r)
         rows.sort(key=lambda r: (0 if r.get("id") == "iris" else 1, str(r.get("id") or "")))
         return rows
 
     def get_profile(self, child_id: str) -> dict[str, Any] | None:
         data = _doc_to_dict(self._profile_ref(child_id).get())
         if data is not None:
-            data.setdefault("solo_stars", 0)
-            data.setdefault("stars", 0)
-            data.setdefault("equipped_props", "[]")
+            self._hydrate_profile_defaults(data)
         return data
+
+    def create_profile(self, row: dict[str, Any]) -> dict[str, Any]:
+        now_iso = row.get("created_at") or utc_now_iso()
+        pid = str(row["id"])
+        prof_doc = {
+            "id": pid,
+            "name": str(row["name"]),
+            "avatar_id": str(row.get("avatar_id") or "gus"),
+            "equipped_props": str(row.get("equipped_props") or "[]"),
+            "stars": int(row.get("stars") or 0),
+            "solo_stars": int(row.get("solo_stars") or 0),
+            "age_years": row.get("age_years"),
+            "accent": str(row.get("accent") or ""),
+            "pronouns": str(row.get("pronouns") or ""),
+            "interests": str(row.get("interests") or ""),
+            "placement_status": str(row.get("placement_status") or "not_started"),
+            "placement_level": str(row.get("placement_level") or ""),
+            "placement_summary": str(row.get("placement_summary") or ""),
+            "created_at": now_iso,
+        }
+        self._profile_ref(pid).set(prof_doc)
+
+        for skill_id, _, _ in INITIAL_SKILLS:
+            self._sub(pid, "skill_state").document(skill_id).set({
+                "child_id": pid,
+                "skill_id": skill_id,
+                "mastery_score": 0.15,
+                "scaffold_level": 3,
+                "streak": 0,
+                "total_trials": 0,
+                "correct_trials": 0,
+                "extra_rep_weight": 1.0,
+                "updated_at": now_iso,
+            })
+
+        for idx, node_id in enumerate(ORDERED_NODE_IDS):
+            self._sub(pid, "node_progress").document(node_id).set({
+                "child_id": pid,
+                "node_id": node_id,
+                "status": "unlocked" if idx == 0 else "locked",
+                "stars": 0,
+                "intro_watched": 0,
+                "completed_at": None,
+                "resume_index": 0,
+                "resume_state_json": "{}",
+            })
+
+        for book_id in BOOK_IDS:
+            self._sub(pid, "book_unlocks").document(book_id).set({
+                "child_id": pid,
+                "book_id": book_id,
+                "unlocked": 0,
+                "unlocked_at": None,
+            })
+
+        for item_id, sname, px, py in STARTER_CHARACTER_STICKERS:
+            rid = f"starter_{pid}_{item_id}"
+            self._sub(pid, "rewards").document(rid).set({
+                "id": rid,
+                "child_id": pid,
+                "node_id": "starter",
+                "reward_type": "sticker",
+                "item_id": item_id,
+                "name": sname,
+                "image_url": f"/api/media/art/stickers/{item_id}.png",
+                "placed_x": px,
+                "placed_y": py,
+                "created_at": now_iso,
+            })
+        return prof_doc
+
+    def update_profile_metadata(self, child_id: str, fields: dict[str, Any]) -> None:
+        if not fields:
+            return
+        self._profile_ref(child_id).update(dict(fields))
 
     def update_profile_companion(self, child_id: str, avatar_id: str, equipped_props_json: str) -> None:
         self._profile_ref(child_id).update({
@@ -1844,3 +1928,87 @@ class FirestoreStore(DataStore):
                 count += 1
         if count:
             batch.commit()
+
+    # ------------------------------------------------------------------
+    # Placement Tests (profiles/{child_id}/placement_sessions & placement_turns)
+    # ------------------------------------------------------------------
+    def insert_placement_session(self, child_id: str, row: dict[str, Any]) -> None:
+        sid = str(row["session_id"])
+        self._sub(child_id, "placement_sessions").document(sid).set({
+            "session_id": sid,
+            "child_id": child_id,
+            "status": row.get("status", "active"),
+            "current_level": int(row.get("current_level", 2)),
+            "target_turns": int(row.get("target_turns", 6)),
+            "completed_turns": int(row.get("completed_turns", 0)),
+            "current_sentence": row.get("current_sentence", ""),
+            "current_skill_focus": row.get("current_skill_focus", ""),
+            "current_rationale": row.get("current_rationale", ""),
+            "current_target_words_json": row.get("current_target_words_json", "[]"),
+            "estimated_level": row.get("estimated_level"),
+            "estimated_level_label": row.get("estimated_level_label", ""),
+            "recommended_start_node": row.get("recommended_start_node", ""),
+            "summary_text": row.get("summary_text", ""),
+            "skill_estimates_json": row.get("skill_estimates_json", "{}"),
+            "phonetic_notes_json": row.get("phonetic_notes_json", "[]"),
+            "model_id": row.get("model_id", ""),
+            "created_at": row["created_at"],
+            "updated_at": row.get("updated_at", row["created_at"]),
+            "completed_at": row.get("completed_at"),
+        })
+
+    def get_placement_session(self, child_id: str, session_id: str) -> dict[str, Any] | None:
+        return _doc_to_dict(self._sub(child_id, "placement_sessions").document(session_id).get())
+
+    def list_placement_sessions(self, child_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        rows = _stream_dicts(self._sub(child_id, "placement_sessions"))
+        rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+        return rows[: int(limit)]
+
+    def update_placement_session(self, child_id: str, session_id: str, fields: dict[str, Any]) -> None:
+        if not fields:
+            return
+        ref = self._sub(child_id, "placement_sessions").document(session_id)
+        if getattr(ref.get(), "exists", False):
+            ref.update(dict(fields))
+
+    def insert_placement_turn(self, child_id: str, row: dict[str, Any]) -> int:
+        turn_id = self._next_id("placement_turns")
+        self._sub(child_id, "placement_turns").document(str(turn_id)).set({
+            "id": turn_id,
+            "session_id": row["session_id"],
+            "child_id": child_id,
+            "turn_index": int(row.get("turn_index", 0)),
+            "sentence_text": row.get("sentence_text", ""),
+            "level": int(row.get("level", 2)),
+            "skill_focus": row.get("skill_focus", ""),
+            "target_words_json": row.get("target_words_json", "[]"),
+            "generation_rationale": row.get("generation_rationale", ""),
+            "audio_clip_id": row.get("audio_clip_id"),
+            "duration_ms": int(row.get("duration_ms", 0)),
+            "parent_rating": row.get("parent_rating", ""),
+            "parent_note": row.get("parent_note", ""),
+            "transcript": row.get("transcript", ""),
+            "accuracy": row.get("accuracy"),
+            "fluency": row.get("fluency", ""),
+            "word_evaluations_json": row.get("word_evaluations_json", "[]"),
+            "accent_notes": row.get("accent_notes", ""),
+            "evaluation_summary": row.get("evaluation_summary", ""),
+            "difficulty_decision": row.get("difficulty_decision", ""),
+            "next_level": row.get("next_level"),
+            "next_skill_focus": row.get("next_skill_focus", ""),
+            "model_id": row.get("model_id", ""),
+            "used_fallback": int(row.get("used_fallback", 0)),
+            "created_at": row["created_at"],
+        })
+        return turn_id
+
+    def list_placement_turns(self, child_id: str, session_id: str) -> list[dict[str, Any]]:
+        rows = [
+            r
+            for r in _stream_dicts(self._sub(child_id, "placement_turns"))
+            if r.get("session_id") == session_id
+        ]
+        rows.sort(key=lambda r: (int(r.get("turn_index") or 0), int(r.get("id") or 0)))
+        return rows
+

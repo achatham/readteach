@@ -446,6 +446,13 @@ CREATE TABLE IF NOT EXISTS profiles (
     equipped_props TEXT NOT NULL DEFAULT '[]',
     stars INTEGER NOT NULL DEFAULT 0,
     solo_stars INTEGER NOT NULL DEFAULT 0,
+    age_years REAL,
+    accent TEXT NOT NULL DEFAULT '',
+    pronouns TEXT NOT NULL DEFAULT '',
+    interests TEXT NOT NULL DEFAULT '',
+    placement_status TEXT NOT NULL DEFAULT 'not_started',
+    placement_level TEXT NOT NULL DEFAULT '',
+    placement_summary TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -748,6 +755,57 @@ CREATE TABLE IF NOT EXISTS reward_videos_catalog (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS placement_sessions (
+    session_id TEXT PRIMARY KEY,
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'active',
+    current_level INTEGER NOT NULL DEFAULT 2,
+    target_turns INTEGER NOT NULL DEFAULT 6,
+    completed_turns INTEGER NOT NULL DEFAULT 0,
+    current_sentence TEXT NOT NULL DEFAULT '',
+    current_skill_focus TEXT NOT NULL DEFAULT '',
+    current_rationale TEXT NOT NULL DEFAULT '',
+    current_target_words_json TEXT NOT NULL DEFAULT '[]',
+    estimated_level INTEGER,
+    estimated_level_label TEXT NOT NULL DEFAULT '',
+    recommended_start_node TEXT NOT NULL DEFAULT '',
+    summary_text TEXT NOT NULL DEFAULT '',
+    skill_estimates_json TEXT NOT NULL DEFAULT '{}',
+    phonetic_notes_json TEXT NOT NULL DEFAULT '[]',
+    model_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS placement_turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES placement_sessions(session_id) ON DELETE CASCADE,
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    turn_index INTEGER NOT NULL,
+    sentence_text TEXT NOT NULL,
+    level INTEGER NOT NULL,
+    skill_focus TEXT NOT NULL,
+    target_words_json TEXT NOT NULL DEFAULT '[]',
+    generation_rationale TEXT NOT NULL DEFAULT '',
+    audio_clip_id TEXT,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    parent_rating TEXT NOT NULL DEFAULT '',
+    parent_note TEXT NOT NULL DEFAULT '',
+    transcript TEXT NOT NULL DEFAULT '',
+    accuracy REAL,
+    fluency TEXT NOT NULL DEFAULT '',
+    word_evaluations_json TEXT NOT NULL DEFAULT '[]',
+    accent_notes TEXT NOT NULL DEFAULT '',
+    evaluation_summary TEXT NOT NULL DEFAULT '',
+    difficulty_decision TEXT NOT NULL DEFAULT '',
+    next_level INTEGER,
+    next_skill_focus TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    used_fallback INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_trials_child_created ON trials(child_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_trials_session ON trials(child_id, session_id, skill_id);
 CREATE INDEX IF NOT EXISTS idx_clips_child_created ON audio_clips(child_id, created_at DESC);
@@ -759,11 +817,20 @@ CREATE INDEX IF NOT EXISTS idx_srs_plans_child_status ON srs_plans(child_id, sta
 CREATE INDEX IF NOT EXISTS idx_srs_rewards_child_created ON srs_rewards(child_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reward_video_unlocks_child ON reward_video_unlocks(child_id, unlocked_at ASC);
 CREATE INDEX IF NOT EXISTS idx_reward_videos_catalog_status ON reward_videos_catalog(status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_placement_sessions_child ON placement_sessions(child_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_placement_turns_session ON placement_turns(session_id, turn_index ASC);
 """
 
 _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "profiles": (
         ("solo_stars", "INTEGER NOT NULL DEFAULT 0"),
+        ("age_years", "REAL"),
+        ("accent", "TEXT NOT NULL DEFAULT ''"),
+        ("pronouns", "TEXT NOT NULL DEFAULT ''"),
+        ("interests", "TEXT NOT NULL DEFAULT ''"),
+        ("placement_status", "TEXT NOT NULL DEFAULT 'not_started'"),
+        ("placement_level", "TEXT NOT NULL DEFAULT ''"),
+        ("placement_summary", "TEXT NOT NULL DEFAULT ''"),
     ),
     "node_progress": (
         ("resume_index", "INTEGER NOT NULL DEFAULT 0"),
@@ -990,6 +1057,17 @@ def init_db(db_path: Path | None = None) -> Path:
                 """,
                 (profile_id, name, avatar_id, json.dumps([]), now),
             )
+            if profile_id == "iris":
+                conn.execute(
+                    """
+                    UPDATE profiles
+                    SET age_years = COALESCE(age_years, 4.5),
+                        accent = CASE WHEN accent = '' THEN 'american' ELSE accent END,
+                        pronouns = CASE WHEN pronouns = '' THEN 'she/her' ELSE pronouns END,
+                        placement_status = CASE WHEN placement_status = 'not_started' THEN 'completed' ELSE placement_status END
+                    WHERE id = 'iris'
+                    """
+                )
 
             for skill_id, mastery_score, scaffold_level in INITIAL_SKILLS:
                 conn.execute(

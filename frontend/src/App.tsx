@@ -18,6 +18,7 @@ import { recorder } from "./audio/recorder";
 import { AuthOverlay } from "./components/AuthOverlay";
 import { BookshelfModal } from "./components/BookshelfModal";
 import { LessonRunner } from "./components/LessonRunner";
+import { PlacementTestRunner } from "./components/PlacementTestRunner";
 import { PresentUnwrap } from "./components/PresentUnwrap";
 import { ShowtimeReader } from "./components/ShowtimeReader";
 import { SmartReviewRunner } from "./components/SmartReviewRunner";
@@ -47,6 +48,7 @@ type ActiveView =
   | { kind: "castle" }
   | { kind: "srs" }
   | { kind: "solo_game"; gameType: SoloGameType }
+  | { kind: "placement" }
   | { kind: "lab" };
 
 const PROFILE_STORAGE_KEY = "readquest_active_child";
@@ -252,6 +254,10 @@ export const App: React.FC = () => {
             setView({ kind: "srs" });
           }}
           onOpenParentLab={() => setView({ kind: "lab" })}
+          onOpenPlacement={() => {
+            player.stop();
+            setView({ kind: "placement" });
+          }}
           onRefreshMap={() => void refreshAll(activeChildId)}
           musicActive={!bookshelfOpen && !theaterVideo && !soloHubOpen}
         />
@@ -334,6 +340,18 @@ export const App: React.FC = () => {
         />
       )}
 
+      {view.kind === "placement" && (
+        <PlacementTestRunner
+          childId={activeChildId}
+          profile={mapData.profile}
+          onExitMap={handleExitToMap}
+          onPlacementApplied={() => {
+            setView({ kind: "map" });
+            void refreshAll(activeChildId);
+          }}
+        />
+      )}
+
       {view.kind === "lab" && (
         <ParentLab
           childId={activeChildId}
@@ -342,6 +360,20 @@ export const App: React.FC = () => {
           authEmail={authState.email}
           onSignOut={authState.enabled ? handleSignOut : undefined}
           onSelectProfile={handleSelectProfile}
+          onStartPlacement={() => {
+            player.stop();
+            setView({ kind: "placement" });
+          }}
+          onProfileCreated={(created, startPlacementNow) => {
+            setActiveChildId(created.id);
+            try {
+              window.localStorage?.setItem(PROFILE_STORAGE_KEY, created.id);
+            } catch {
+              // ignore storage errors
+            }
+            setView(startPlacementNow ? { kind: "placement" } : { kind: "map" });
+            void refreshAll(created.id);
+          }}
           onBackToMap={handleExitToMap}
           onDataMutated={() => void refreshAll(activeChildId)}
         />

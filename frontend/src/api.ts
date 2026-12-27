@@ -10,12 +10,17 @@ import type {
   AudioClipUploadResponse,
   BookDetail,
   BookSummary,
+  CreateProfileRequest,
   JudgmentRecord,
   LabOverviewResponse,
   LessonCompleteRequest,
   LessonCompleteResponse,
   LessonStartResponse,
   MapResponse,
+  PlacementCompleteResponse,
+  PlacementOverviewResponse,
+  PlacementSession,
+  PlacementTurnResponse,
   Profile,
   ShowtimePageRequest,
   SkillState,
@@ -34,6 +39,7 @@ import type {
   TrialRequest,
   TrialResponse,
   UiEventPayload,
+  UpdateProfileRequest,
 } from "./types";
 
 export interface AuthBounceEvent {
@@ -552,5 +558,78 @@ export async function completeSoloSession(
       body: JSON.stringify(payload),
     },
     { reportOffline: false }
+  );
+}
+
+export async function createProfile(payload: CreateProfileRequest): Promise<Profile> {
+  const data = await apiFetch<{ profile: Profile }>("/api/profiles", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return data.profile;
+}
+
+export async function updateProfile(
+  childId: string,
+  payload: UpdateProfileRequest
+): Promise<Profile> {
+  const data = await apiFetch<{ profile: Profile }>(
+    `/api/profiles/${encodeURIComponent(childId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.profile;
+}
+
+export async function getPlacement(childId: string): Promise<PlacementOverviewResponse> {
+  return apiFetch<PlacementOverviewResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/placement`
+  );
+}
+
+export async function startPlacement(
+  childId: string,
+  options?: { starting_hint?: string; target_turns?: number; restart?: boolean }
+): Promise<PlacementSession> {
+  return apiFetch<PlacementSession>(
+    `/api/profiles/${encodeURIComponent(childId)}/placement/start`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options ?? {}),
+    }
+  );
+}
+
+export async function submitPlacementTurn(
+  childId: string,
+  sessionId: string,
+  formData: FormData
+): Promise<PlacementTurnResponse> {
+  return apiFetch<PlacementTurnResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/placement/${encodeURIComponent(sessionId)}/turns`,
+    {
+      method: "POST",
+      body: formData,
+    }
+  );
+}
+
+export async function completePlacement(
+  childId: string,
+  sessionId: string,
+  applyToProfile = true
+): Promise<PlacementCompleteResponse> {
+  return apiFetch<PlacementCompleteResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/placement/${encodeURIComponent(sessionId)}/complete`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apply_to_profile: applyToProfile }),
+    }
   );
 }
