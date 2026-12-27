@@ -84,9 +84,19 @@ jobs:
         working-directory: frontend
         env:
           VITE_AUTH_MODE: firebase
+          READQUEST_BUILD_ID: ${{ github.sha }}
         run: |
           npm ci
           npm run build
+
+      - name: Upload frontend dist artifact
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 1
+          if-no-files-found: error
 
   deploy:
     name: Deploy to Cloud Run & Firebase Hosting
@@ -96,6 +106,27 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect backend changes
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BEFORE="${{ github.event.before }}"
+          AFTER="${{ github.sha }}"
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BEFORE" "$AFTER" | grep -qE '^(backend/|Dockerfile$|requirements\.txt$|\.github/workflows/deploy\.yml$)'; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "backend=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Authenticate to Google Cloud (WIF)
         uses: google-github-actions/auth@v2
@@ -104,22 +135,33 @@ jobs:
           service_account: ${{ vars.GCP_DEPLOY_SA }}
 
       - name: Set up Cloud SDK
+        if: steps.changes.outputs.backend == 'true'
         uses: google-github-actions/setup-gcloud@v2
         with:
           project_id: ${{ env.GCP_PROJECT_ID }}
 
       - name: Configure Docker for Artifact Registry
+        if: steps.changes.outputs.backend == 'true'
         run: gcloud auth configure-docker "${{ env.GCP_REGION }}-docker.pkg.dev" --quiet
 
+      - name: Set up Docker Buildx
+        if: steps.changes.outputs.backend == 'true'
+        uses: docker/setup-buildx-action@v3
+
       - name: Build and push Cloud Run image
-        env:
-          IMAGE: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.CLOUD_RUN_SERVICE }}
-        run: |
-          docker build -t "${IMAGE}:${{ github.sha }}" -t "${IMAGE}:latest" .
-          docker push "${IMAGE}:${{ github.sha }}"
-          docker push "${IMAGE}:latest"
+        if: steps.changes.outputs.backend == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.CLOUD_RUN_SERVICE }}:${{ github.sha }}
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.CLOUD_RUN_SERVICE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Deploy Cloud Run API
+        if: steps.changes.outputs.backend == 'true'
         env:
           IMAGE: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.CLOUD_RUN_SERVICE }}:${{ github.sha }}
         run: |
@@ -138,21 +180,11 @@ jobs:
             --set-env-vars="READTEACH_BACKEND=firestore,READTEACH_STORAGE=gcs,READTEACH_GCS_BUCKET=${{ env.GCS_BUCKET }},READTEACH_AUTH_MODE=firebase,READTEACH_DISABLE_STARTUP_REFILL=1" \
             --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest"
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+      - name: Download frontend dist artifact
+        uses: actions/download-artifact@v4
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Build frontend
-        working-directory: frontend
-        env:
-          VITE_AUTH_MODE: firebase
-          READQUEST_BUILD_ID: ${{ github.sha }}
-        run: |
-          npm ci
-          npm run build
+          name: frontend-dist
+          path: frontend/dist
 
       - name: Deploy Firebase Hosting and Firestore rules/indexes
         run: |
