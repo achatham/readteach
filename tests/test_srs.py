@@ -490,8 +490,13 @@ def test_sight_word_tokens_silent_hesitation_and_srs_rewards(
         "Expected slow 'got_it' (>2.5x median RT) to be capped instead of growing stability!"
     )
 
-    # 4) Custom AI reward start -> background generation (mocked PNG) -> poll -> gallery
-    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    # 4) Custom AI reward start -> background generation (mocked PNG -> saved as lossy WebP) -> poll -> gallery
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (120, 180, 240)).save(buf, format="PNG")
+    fake_png = buf.getvalue()
     monkeypatch.setattr(srs, "load_gemini_api_key", lambda: "fake-key")
     monkeypatch.setattr(srs, "create_client", lambda: object())
     monkeypatch.setattr(srs, "generate_image_bytes", lambda *_a, **_kw: (fake_png, "image/png"))
@@ -509,8 +514,12 @@ def test_sight_word_tokens_silent_hesitation_and_srs_rewards(
     rew = r_get.json()
     assert rew["status"] == "ready"
     assert rew["image_url"].startswith("/api/media/art/srs_rewards/sandbox_")
+    assert rew["image_url"].endswith(".webp")
     saved_file = media_dir / "art" / "srs_rewards" / Path(rew["image_url"]).name
-    assert saved_file.is_file() and saved_file.read_bytes() == fake_png
+    assert saved_file.is_file()
+    with Image.open(saved_file) as saved_img:
+        assert saved_img.format == "WEBP"
+        assert saved_img.size == (64, 48)
 
     r_gal = client.get("/api/profiles/sandbox/srs/rewards")
     assert r_gal.status_code == 200

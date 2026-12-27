@@ -20,6 +20,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from backend.media.gemini_client import load_gemini_api_key
+from backend.media.image_utils import encode_bytes_to_webp
 
 REWARD_VIDEOS_DIR = ROOT_DIR / "data" / "media" / "videos" / "rewards"
 OMNI_VIDEO_MODEL = "gemini-omni-1.2-flash"
@@ -346,11 +347,11 @@ def generate_one_reward_video(
     target_dir.mkdir(parents=True, exist_ok=True)
     vid_id = spec["video_id"]
     mp4_path = target_dir / f"{vid_id}.mp4"
-    jpg_path = target_dir / f"{vid_id}.jpg"
+    poster_path = target_dir / f"{vid_id}.webp"
 
-    if not force and mp4_path.is_file() and mp4_path.stat().st_size > 10_000 and jpg_path.is_file():
+    if not force and mp4_path.is_file() and mp4_path.stat().st_size > 10_000 and poster_path.is_file():
         print(f"[skip] {vid_id} already exists ({mp4_path.stat().st_size} bytes)")
-        return {"video_id": vid_id, "status": "skipped", "mp4": str(mp4_path), "jpg": str(jpg_path)}
+        return {"video_id": vid_id, "status": "skipped", "mp4": str(mp4_path), "poster": str(poster_path)}
 
     t0 = time.monotonic()
     last_exc: Exception | None = None
@@ -392,7 +393,7 @@ def generate_one_reward_video(
         raw_path = tmp_root / f"{vid_id}_raw.mp4"
         raw_path.write_bytes(video_bytes)
         tmp_mp4 = tmp_root / f"{vid_id}.mp4"
-        tmp_jpg = tmp_root / f"{vid_id}.jpg"
+        tmp_frame_png = tmp_root / f"{vid_id}_frame.png"
         subprocess.run(
             [
                 "ffmpeg", "-y", "-loglevel", "error",
@@ -408,23 +409,23 @@ def generate_one_reward_video(
             [
                 "ffmpeg", "-y", "-loglevel", "error",
                 "-ss", "1.5", "-i", str(tmp_mp4),
-                "-vframes", "1", "-q:v", "2",
-                str(tmp_jpg),
+                "-vframes", "1",
+                str(tmp_frame_png),
             ],
             check=True,
         )
         mp4_bytes = tmp_mp4.read_bytes()
-        jpg_bytes = tmp_jpg.read_bytes()
+        webp_bytes = encode_bytes_to_webp(tmp_frame_png.read_bytes())
         stage_mp4 = target_dir / f".{vid_id}.tmp.mp4"
-        stage_jpg = target_dir / f".{vid_id}.tmp.jpg"
+        stage_webp = target_dir / f".{vid_id}.tmp.webp"
         try:
             stage_mp4.write_bytes(mp4_bytes)
-            stage_jpg.write_bytes(jpg_bytes)
+            stage_webp.write_bytes(webp_bytes)
             stage_mp4.replace(mp4_path)
-            stage_jpg.replace(jpg_path)
+            stage_webp.replace(poster_path)
         finally:
             stage_mp4.unlink(missing_ok=True)
-            stage_jpg.unlink(missing_ok=True)
+            stage_webp.unlink(missing_ok=True)
 
     elapsed = round(time.monotonic() - t0, 2)
     usage = _usage_summary(interaction)

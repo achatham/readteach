@@ -1192,7 +1192,7 @@ def init_db(db_path: Path | None = None) -> Path:
                         pid,
                         item_id,
                         name,
-                        f"/api/media/art/stickers/{item_id}.png",
+                        f"/api/media/art/stickers/{item_id}.webp",
                         px,
                         py,
                         now,

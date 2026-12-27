@@ -246,7 +246,7 @@ def get_map_payload(child_id: str) -> dict[str, Any]:
                 "title": b["title"],
                 "unit": b["unit"],
                 "unlocked": book_rows.get(b["book_id"], False),
-                "cover_url": f"/api/media/art/books/{b['book_id']}_p1.png",
+                "cover_url": f"/api/media/art/books/{b['book_id']}_p1.webp",
             }
             for b in MINI_BOOKS
         ]
@@ -1226,7 +1226,7 @@ def complete_lesson(
                 "item_id": f"dance_{node_id}",
                 "name": "Replay Dance Party!",
                 "image_url": (
-                    f"/api/media/art/books/{node['book_id']}_p1.png"
+                    f"/api/media/art/books/{node['book_id']}_p1.webp"
                     if node["node_type"] == "showtime"
                     else None
                 ),
@@ -1240,7 +1240,7 @@ def complete_lesson(
                 "reward_type": "book_trophy",
                 "item_id": f"trophy_{book_id}",
                 "name": f"Golden Book: {book_info['title']}",
-                "image_url": f"/api/media/art/books/{book_id}_p1.png",
+                "image_url": f"/api/media/art/books/{book_id}_p1.webp",
                 "dance_style": "fairy_spin",
                 "scratch_reward": None,
             }

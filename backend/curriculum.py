@@ -75,38 +75,38 @@ COMPANIONS: list[dict[str, str]] = [
         "id": "pam",
         "name": "Pam",
         "title": "Rainbow Princess",
-        "image_url": "/api/media/art/companions/pam.png",
+        "image_url": "/api/media/art/companions/pam.webp",
     },
     {
         "id": "pip",
         "name": "Pip",
         "title": "Giggle Fairy",
-        "image_url": "/api/media/art/companions/pip.png",
+        "image_url": "/api/media/art/companions/pip.webp",
     },
     {
         "id": "gus",
         "name": "Gus",
         "title": "Fuzzy Blue Felt Puppet",
-        "image_url": "/api/media/art/companions/gus.png",
+        "image_url": "/api/media/art/companions/gus.webp",
     },
     {
         "id": "mim",
         "name": "Mim",
         "title": "Fuzzy Magenta Felt Puppet Diva",
-        "image_url": "/api/media/art/companions/mim.png",
+        "image_url": "/api/media/art/companions/mim.webp",
     },
 ]
 COMPANION_IDS = frozenset(c["id"] for c in COMPANIONS)
 
 STICKERS: list[dict[str, str]] = [
-    {"item_id": "sticker_crown", "name": "Sparkly Rainbow Crown", "image_url": "/api/media/art/stickers/sticker_crown.png"},
-    {"item_id": "sticker_wand", "name": "Starlight Sparkle Wand", "image_url": "/api/media/art/stickers/sticker_wand.png"},
-    {"item_id": "sticker_unicorn", "name": "Rainbow Unicorn", "image_url": "/api/media/art/stickers/sticker_unicorn.png"},
-    {"item_id": "sticker_cupcake", "name": "Party Cupcake", "image_url": "/api/media/art/stickers/sticker_cupcake.png"},
-    {"item_id": "sticker_rainbow", "name": "Double Rainbow", "image_url": "/api/media/art/stickers/sticker_rainbow.png"},
-    {"item_id": "sticker_puppet", "name": "Giggle Puppet Star", "image_url": "/api/media/art/stickers/sticker_puppet.png"},
-    {"item_id": "sticker_butterfly", "name": "Shimmer Butterfly", "image_url": "/api/media/art/stickers/sticker_butterfly.png"},
-    {"item_id": "sticker_castle_flag", "name": "Castle Banner Flag", "image_url": "/api/media/art/stickers/sticker_castle_flag.png"},
+    {"item_id": "sticker_crown", "name": "Sparkly Rainbow Crown", "image_url": "/api/media/art/stickers/sticker_crown.webp"},
+    {"item_id": "sticker_wand", "name": "Starlight Sparkle Wand", "image_url": "/api/media/art/stickers/sticker_wand.webp"},
+    {"item_id": "sticker_unicorn", "name": "Rainbow Unicorn", "image_url": "/api/media/art/stickers/sticker_unicorn.webp"},
+    {"item_id": "sticker_cupcake", "name": "Party Cupcake", "image_url": "/api/media/art/stickers/sticker_cupcake.webp"},
+    {"item_id": "sticker_rainbow", "name": "Double Rainbow", "image_url": "/api/media/art/stickers/sticker_rainbow.webp"},
+    {"item_id": "sticker_puppet", "name": "Giggle Puppet Star", "image_url": "/api/media/art/stickers/sticker_puppet.webp"},
+    {"item_id": "sticker_butterfly", "name": "Shimmer Butterfly", "image_url": "/api/media/art/stickers/sticker_butterfly.webp"},
+    {"item_id": "sticker_castle_flag", "name": "Castle Banner Flag", "image_url": "/api/media/art/stickers/sticker_castle_flag.webp"},
 ]
 
 # Pre-placed character friends in Sticker Castle so crowns/wands can go right on them!
@@ -118,10 +118,10 @@ STARTER_CHARACTER_STICKERS: list[tuple[str, str, float, float]] = [
 ]
 
 PROPS: list[dict[str, str]] = [
-    {"item_id": "prop_tiara", "name": "Star Tiara", "image_url": "/api/media/art/props/prop_tiara.png"},
-    {"item_id": "prop_wings", "name": "Fairy Wings", "image_url": "/api/media/art/props/prop_wings.png"},
-    {"item_id": "prop_glasses", "name": "Silly Star Glasses", "image_url": "/api/media/art/props/prop_glasses.png"},
-    {"item_id": "prop_bowtie", "name": "Polka Bowtie", "image_url": "/api/media/art/props/prop_bowtie.png"},
+    {"item_id": "prop_tiara", "name": "Star Tiara", "image_url": "/api/media/art/props/prop_tiara.webp"},
+    {"item_id": "prop_wings", "name": "Fairy Wings", "image_url": "/api/media/art/props/prop_wings.webp"},
+    {"item_id": "prop_glasses", "name": "Silly Star Glasses", "image_url": "/api/media/art/props/prop_glasses.webp"},
+    {"item_id": "prop_bowtie", "name": "Polka Bowtie", "image_url": "/api/media/art/props/prop_bowtie.webp"},
 ]
 PROP_IDS = frozenset(p["item_id"] for p in PROPS)
 
@@ -144,126 +144,126 @@ REWARD_VIDEOS: list[dict[str, str]] = [
         "title": "Way to Go, Reader!",
         "subtitle": "Fuzzy Muppet Star Party",
         "video_url": "/api/media/videos/rewards/reward_muppet_stars.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_muppet_stars.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_muppet_stars.webp",
     },
     {
         "video_id": "reward_zoo_picnic",
         "title": "Super Reader, Reader!",
         "subtitle": "Baby Zoo Meadow Picnic",
         "video_url": "/api/media/videos/rewards/reward_zoo_picnic.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_zoo_picnic.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_zoo_picnic.webp",
     },
     {
         "video_id": "reward_fairy_garden",
         "title": "You Did It, Reader!",
         "subtitle": "Fairy Garden Celebration",
         "video_url": "/api/media/videos/rewards/reward_fairy_garden.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_fairy_garden.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_fairy_garden.webp",
     },
     {
         "video_id": "reward_unicorn_rainbow",
         "title": "Magical Reading, Reader!",
         "subtitle": "Rainbow Unicorn Cloud Slide",
         "video_url": "/api/media/videos/rewards/reward_unicorn_rainbow.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_unicorn_rainbow.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_unicorn_rainbow.webp",
     },
     {
         "video_id": "reward_puppy_parade",
         "title": "Hooray for Reader!",
         "subtitle": "Puppy & Kitten Balloon Parade",
         "video_url": "/api/media/videos/rewards/reward_puppy_parade.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_puppy_parade.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_puppy_parade.webp",
     },
     {
         "video_id": "reward_mermaid_bubbles",
         "title": "Splash-tastic, Reader!",
         "subtitle": "Mermaid Lagoon Bubble Dance",
         "video_url": "/api/media/videos/rewards/reward_mermaid_bubbles.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_mermaid_bubbles.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_mermaid_bubbles.webp",
     },
     {
         "video_id": "reward_princess_tea_party",
         "title": "Royal Reading, Reader!",
         "subtitle": "Princess & Unicorn Garden Tea Party",
         "video_url": "/api/media/videos/rewards/reward_princess_tea_party.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_princess_tea_party.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_princess_tea_party.webp",
     },
     {
         "video_id": "reward_princess_caring_unicorn",
         "title": "So Kind & Clever, Reader!",
         "subtitle": "Princess Caring for Her Unicorn",
         "video_url": "/api/media/videos/rewards/reward_princess_caring_unicorn.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_princess_caring_unicorn.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_princess_caring_unicorn.webp",
     },
     {
         "video_id": "reward_princess_riding_unicorn",
         "title": "Gallop & Shine, Reader!",
         "subtitle": "Princess Riding a Magical Unicorn",
         "video_url": "/api/media/videos/rewards/reward_princess_riding_unicorn.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_princess_riding_unicorn.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_princess_riding_unicorn.webp",
     },
     {
         "video_id": "reward_mermaid_riding_narwhal",
         "title": "Ocean Star, Reader!",
         "subtitle": "Mermaid Riding a Sparkling Narwhal",
         "video_url": "/api/media/videos/rewards/reward_mermaid_riding_narwhal.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_mermaid_riding_narwhal.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_mermaid_riding_narwhal.webp",
     },
     {
         "video_id": "reward_mermaid_party",
         "title": "Mermaid Magic, Reader!",
         "subtitle": "Sparkling Coral Mermaid Party",
         "video_url": "/api/media/videos/rewards/reward_mermaid_party.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_mermaid_party.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_mermaid_party.webp",
     },
     {
         "video_id": "reward_unicorn_tea_garden",
         "title": "Sparkly Tea Time, Reader!",
         "subtitle": "Princess & Baby Unicorn Tea Picnic",
         "video_url": "/api/media/videos/rewards/reward_unicorn_tea_garden.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_unicorn_tea_garden.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_unicorn_tea_garden.webp",
     },
     {
         "video_id": "reward_princess_unicorn_tea_castle",
         "title": "Cheers, Princess Reader!",
         "subtitle": "Royal Castle Unicorn Tea Party",
         "video_url": "/api/media/videos/rewards/reward_princess_unicorn_tea_castle.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_princess_unicorn_tea_castle.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_princess_unicorn_tea_castle.webp",
     },
     {
         "video_id": "reward_mermaid_shell_concert",
         "title": "Undersea Party, Reader!",
         "subtitle": "Mermaid Pearl Shell Dance",
         "video_url": "/api/media/videos/rewards/reward_mermaid_shell_concert.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_mermaid_shell_concert.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_mermaid_shell_concert.webp",
     },
     {
         "video_id": "reward_castle_unicorns",
         "title": "Castle Star, Reader!",
         "subtitle": "Princess & Unicorns at the Castle",
         "video_url": "/api/media/videos/rewards/reward_castle_unicorns.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_castle_unicorns.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_castle_unicorns.webp",
     },
     {
         "video_id": "reward_castle_ballroom_party",
         "title": "Bravo, Princess Reader!",
         "subtitle": "Crystal Castle Unicorn Party",
         "video_url": "/api/media/videos/rewards/reward_castle_ballroom_party.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_castle_ballroom_party.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_castle_ballroom_party.webp",
     },
     {
         "video_id": "reward_bunny_bakery",
         "title": "Sweet Job, Reader!",
         "subtitle": "Bunny Cupcake Confetti Party",
         "video_url": "/api/media/videos/rewards/reward_bunny_bakery.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_bunny_bakery.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_bunny_bakery.webp",
     },
     {
         "video_id": "reward_dragon_fireworks",
         "title": "You Shine, Reader!",
         "subtitle": "Friendly Dragon Star Fireworks",
         "video_url": "/api/media/videos/rewards/reward_dragon_fireworks.mp4",
-        "poster_url": "/api/media/videos/rewards/reward_dragon_fireworks.jpg",
+        "poster_url": "/api/media/videos/rewards/reward_dragon_fireworks.webp",
     },
 ]
 REWARD_VIDEO_BY_ID: dict[str, dict[str, str]] = {v["video_id"]: v for v in REWARD_VIDEOS}
@@ -1392,7 +1392,7 @@ def build_silly_match_item(sentence_id: str, scaffold_level: int = 3) -> dict[st
         {
             "scene_id": entry["scene_id"],
             "is_target": True,
-            "image_url": f"/api/media/art/silly/{entry['scene_id']}.png",
+            "image_url": f"/api/media/art/silly/{entry['scene_id']}.webp",
             "caption": entry["text"],
         }
     ]
@@ -1401,7 +1401,7 @@ def build_silly_match_item(sentence_id: str, scaffold_level: int = 3) -> dict[st
         choices.append({
             "scene_id": dist_scene,
             "is_target": False,
-            "image_url": f"/api/media/art/silly/{dist_scene}.png",
+            "image_url": f"/api/media/art/silly/{dist_scene}.webp",
             "caption": dist_entry["text"],
         })
 
@@ -1553,7 +1553,7 @@ def build_book_payload(
         pages_payload.append({
             "page_num": idx,
             "text": page_text,
-            "image_url": f"/api/media/art/books/{book_id}_p{idx}.png",
+            "image_url": f"/api/media/art/books/{book_id}_p{idx}.webp",
             "audio_url": f"/api/media/audio/sentences/{book_id}_p{idx}.mp3",
             "tokens": build_sentence_tokens(
                 page_text,
@@ -1567,7 +1567,7 @@ def build_book_payload(
         "title": book["title"],
         "unit": book["unit"],
         "unlocked": unlocked,
-        "cover_url": f"/api/media/art/books/{book_id}_p1.png",
+        "cover_url": f"/api/media/art/books/{book_id}_p1.webp",
         "word_count": total_words,
         "pages": pages_payload,
     }

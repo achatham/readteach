@@ -46,7 +46,7 @@ export const CompanionAvatar: React.FC<CompanionAvatarProps> = ({
   const hasGlasses = equippedProps.includes("prop_glasses");
   const hasBowtie = equippedProps.includes("prop_bowtie");
 
-  const avatarSrc = `/api/media/art/companions/${encodeURIComponent(avatarId || "pam")}.png`;
+  const avatarSrc = `/api/media/art/companions/${encodeURIComponent(avatarId || "pam")}.webp`;
 
   return (
     <div
@@ -82,7 +82,7 @@ export const CompanionAvatar: React.FC<CompanionAvatarProps> = ({
         {/* Wings sit gracefully behind the companion portrait */}
         {hasWings && (
           <img
-            src="/api/media/art/props/prop_wings.png"
+            src="/api/media/art/props/prop_wings.webp"
             alt=""
             draggable={false}
             data-testid="companion-prop-wings"
@@ -102,7 +102,7 @@ export const CompanionAvatar: React.FC<CompanionAvatarProps> = ({
         {/* Tiara crowns the top of the companion */}
         {hasTiara && (
           <img
-            src="/api/media/art/props/prop_tiara.png"
+            src="/api/media/art/props/prop_tiara.webp"
             alt=""
             draggable={false}
             className="pointer-events-none absolute -top-[18%] left-1/2 z-20 w-[56%] -translate-x-1/2 object-contain drop-shadow-md"
@@ -112,7 +112,7 @@ export const CompanionAvatar: React.FC<CompanionAvatarProps> = ({
         {/* Glasses overlay across face */}
         {hasGlasses && (
           <img
-            src="/api/media/art/props/prop_glasses.png"
+            src="/api/media/art/props/prop_glasses.webp"
             alt=""
             draggable={false}
             className="pointer-events-none absolute top-[30%] left-1/2 z-20 w-[56%] -translate-x-1/2 object-contain drop-shadow"
@@ -122,7 +122,7 @@ export const CompanionAvatar: React.FC<CompanionAvatarProps> = ({
         {/* Bowtie sits at the collar */}
         {hasBowtie && (
           <img
-            src="/api/media/art/props/prop_bowtie.png"
+            src="/api/media/art/props/prop_bowtie.webp"
             alt=""
             draggable={false}
             className="pointer-events-none absolute -bottom-[6%] left-1/2 z-20 w-[44%] -translate-x-1/2 object-contain drop-shadow-md"

@@ -78,17 +78,17 @@ const CHAPTER_BACKDROPS: Array<
 > = [
   // Land 1 (Chapter 1 — Units 1-4)
   [
-    { img: "/api/media/art/realms/realm_1.png", tint: "from-sky-200/35 via-transparent to-emerald-950/15" },
-    { img: "/api/media/art/realms/realm_2.png", tint: "from-pink-200/35 via-transparent to-purple-950/15" },
-    { img: "/api/media/art/realms/realm_3.png", tint: "from-indigo-200/35 via-transparent to-amber-950/15" },
-    { img: "/api/media/art/realms/realm_4.png", tint: "from-teal-200/35 via-transparent to-emerald-950/15" },
+    { img: "/api/media/art/realms/realm_1.webp", tint: "from-sky-200/35 via-transparent to-emerald-950/15" },
+    { img: "/api/media/art/realms/realm_2.webp", tint: "from-pink-200/35 via-transparent to-purple-950/15" },
+    { img: "/api/media/art/realms/realm_3.webp", tint: "from-indigo-200/35 via-transparent to-amber-950/15" },
+    { img: "/api/media/art/realms/realm_4.webp", tint: "from-teal-200/35 via-transparent to-emerald-950/15" },
   ],
   // Land 2 (Chapter 2 — Units 5-8)
   [
-    { img: "/api/media/art/realms/realm_5.png", tint: "from-sky-300/30 via-transparent to-indigo-950/15" },
-    { img: "/api/media/art/realms/realm_6.png", tint: "from-rose-200/35 via-transparent to-cyan-950/15" },
-    { img: "/api/media/art/realms/realm_7.png", tint: "from-amber-200/30 via-transparent to-emerald-950/15" },
-    { img: "/api/media/art/realms/realm_8.png", tint: "from-violet-200/35 via-transparent to-amber-950/15" },
+    { img: "/api/media/art/realms/realm_5.webp", tint: "from-sky-300/30 via-transparent to-indigo-950/15" },
+    { img: "/api/media/art/realms/realm_6.webp", tint: "from-rose-200/35 via-transparent to-cyan-950/15" },
+    { img: "/api/media/art/realms/realm_7.webp", tint: "from-amber-200/30 via-transparent to-emerald-950/15" },
+    { img: "/api/media/art/realms/realm_8.webp", tint: "from-violet-200/35 via-transparent to-amber-950/15" },
   ],
 ];
 

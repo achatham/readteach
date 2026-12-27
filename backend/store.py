@@ -571,7 +571,7 @@ class SqliteStore(DataStore):
                     pid,
                     item_id,
                     sname,
-                    f"/api/media/art/stickers/{item_id}.png",
+                    f"/api/media/art/stickers/{item_id}.webp",
                     px,
                     py,
                     now,

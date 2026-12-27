@@ -108,7 +108,7 @@ def test_effort_reward_never_advances_saves_bookmark_and_unlocks_showtime_book(i
             INSERT INTO srs_rewards (
                 id, child_id, session_id, prompt, caption, words_json, image_url, status, created_at
             ) VALUES ('buf_early_1', 'reader', '', 'p', 'Rainbow Castle Surprise', '[]',
-                      '/api/media/art/books/book_u1_p5.png', 'ready', '2026-12-13T00:00:00+00:00')
+                      '/api/media/art/books/book_u1_p5.webp', 'ready', '2026-12-13T00:00:00+00:00')
             """
         )
 

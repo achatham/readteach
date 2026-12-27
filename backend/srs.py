@@ -23,6 +23,7 @@ from backend.curriculum import build_phonics_word
 from backend.db import classify_srs_word, utc_now_iso
 from backend.judge import load_gemini_api_key
 from backend.media.gemini_client import MODEL_ART, create_client, generate_image_bytes
+from backend.media.image_utils import encode_bytes_to_webp
 from backend.storage import get_media_storage
 from backend.store import DataStore, as_store, store_session
 
@@ -1401,7 +1402,7 @@ def _claim_buffered_reward_on_conn(
         and (os.environ.get("READTEACH_DISABLE_REWARD_ART") == "1" or not load_gemini_api_key())
     )
     if offline_ready:
-        fallback_url = "/api/media/art/books/book_u1_p5.png"
+        fallback_url = "/api/media/art/books/book_u1_p5.webp"
         store.insert_srs_reward(
             child_id,
             {
@@ -1543,7 +1544,7 @@ def refill_srs_reward_buffer_background(child_id: str, target: int = REWARD_BUFF
 
 
 def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
-    """Generate and persist the custom AI reward PNG via `gemini-nano-banana-3`."""
+    """Generate and persist the custom AI reward image as lossy high-quality WebP via `gemini-nano-banana-3`."""
     with store_session() as store:
         row = store.get_srs_reward(child_id, reward_id)
         if not row:
@@ -1553,7 +1554,7 @@ def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
         words = json.loads(row["words_json"] or "[]")
         created_at = str(row["created_at"])
 
-    fallback_url = "/api/media/art/books/book_u1_p5.png"
+    fallback_url = "/api/media/art/books/book_u1_p5.webp"
     if os.environ.get("READTEACH_DISABLE_REWARD_ART") == "1" or not load_gemini_api_key():
         with store_session() as store:
             store.update_srs_reward(
@@ -1570,19 +1571,18 @@ def generate_srs_reward_image(reward_id: str, child_id: str) -> dict[str, Any]:
 
     try:
         client = create_client()
-        img_bytes, mime_type = generate_image_bytes(
+        img_bytes, _mime_type = generate_image_bytes(
             client,
             prompt,
             aspect_ratio="4:3",
             model=MODEL_ART,
         )
-        ext = "jpg" if "jpeg" in mime_type.lower() or "jpg" in mime_type.lower() else "png"
-        filename = f"{child_id}_{reward_id}.{ext}"
-        content_type = "image/jpeg" if ext == "jpg" else "image/png"
+        webp_bytes = encode_bytes_to_webp(img_bytes)
+        filename = f"{child_id}_{reward_id}.webp"
         get_media_storage().write_bytes(
             f"media/art/srs_rewards/{filename}",
-            img_bytes,
-            content_type=content_type,
+            webp_bytes,
+            content_type="image/webp",
         )
         image_url = f"/api/media/art/srs_rewards/{filename}"
         status = "ready"

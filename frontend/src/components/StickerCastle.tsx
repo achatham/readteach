@@ -170,7 +170,7 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
           }`}
         >
           <img
-            src="/api/media/art/realms/sticker_castle.png"
+            src="/api/media/art/realms/sticker_castle.webp"
             alt="Sticker Castle"
             draggable={false}
             className="h-full w-full object-cover select-none"

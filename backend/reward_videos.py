@@ -413,7 +413,7 @@ def build_next_auto_video_spec(
                 "subtitle": bp["subtitle"],
                 "prompt": prompt,
                 "video_url": f"/api/media/videos/rewards/{video_id}.mp4",
-                "poster_url": f"/api/media/videos/rewards/{video_id}.jpg",
+                "poster_url": f"/api/media/videos/rewards/{video_id}.webp",
             }
 
     # Combinatorial infinite fallback once all base blueprints have been generated
@@ -440,7 +440,7 @@ def build_next_auto_video_spec(
         "subtitle": subtitle,
         "prompt": prompt,
         "video_url": f"/api/media/videos/rewards/{video_id}.mp4",
-        "poster_url": f"/api/media/videos/rewards/{video_id}.jpg",
+        "poster_url": f"/api/media/videos/rewards/{video_id}.webp",
     }
 
 
@@ -525,7 +525,7 @@ def refill_reward_videos(
                             tmp_out = Path(tmpdir)
                             gen(spec, api_key=api_key, force=False, out_dir=tmp_out)
                             mp4_file = tmp_out / f"{spec['video_id']}.mp4"
-                            jpg_file = tmp_out / f"{spec['video_id']}.jpg"
+                            poster_file = tmp_out / f"{spec['video_id']}.webp"
                             if not mp4_file.is_file() or mp4_file.stat().st_size <= 1000:
                                 raise RuntimeError(
                                     f"Generator finished without producing {spec['video_id']}.mp4"
@@ -535,11 +535,11 @@ def refill_reward_videos(
                                 mp4_file.read_bytes(),
                                 content_type="video/mp4",
                             )
-                            if jpg_file.is_file():
+                            if poster_file.is_file():
                                 storage.write_bytes(
-                                    f"media/videos/rewards/{spec['video_id']}.jpg",
-                                    jpg_file.read_bytes(),
-                                    content_type="image/jpeg",
+                                    f"media/videos/rewards/{spec['video_id']}.webp",
+                                    poster_file.read_bytes(),
+                                    content_type="image/webp",
                                 )
                     else:
                         gen(spec, api_key=api_key, force=False, out_dir=out_dir)

@@ -558,7 +558,7 @@ def test_reward_videos_refill_uploads_to_gcs(cloud_env) -> None:
 
     def fake_gen(spec: dict[str, Any], *, api_key: str, force: bool, out_dir: Path) -> dict[str, Any]:
         (out_dir / f"{spec['video_id']}.mp4").write_bytes(b"\x00\x00\x00\x18ftyp" + b"V" * 3000)
-        (out_dir / f"{spec['video_id']}.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"J" * 300)
+        (out_dir / f"{spec['video_id']}.webp").write_bytes(b"RIFF" + b"\x00" * 4 + b"WEBP" + b"W" * 300)
         return {"video_id": spec["video_id"], "status": "generated"}
 
     res = reward_videos.refill_reward_videos(
@@ -568,7 +568,7 @@ def test_reward_videos_refill_uploads_to_gcs(cloud_env) -> None:
     assert len(res["generated_ids"]) == 2
     for vid in res["generated_ids"]:
         assert gcs_storage.exists(f"media/videos/rewards/{vid}.mp4", min_size=1001)
-        assert gcs_storage.exists(f"media/videos/rewards/{vid}.jpg", min_size=100)
+        assert gcs_storage.exists(f"media/videos/rewards/{vid}.webp", min_size=100)
         assert reward_videos.reward_video_files_exist(vid)
 
 
