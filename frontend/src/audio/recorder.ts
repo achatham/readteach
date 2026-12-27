@@ -286,6 +286,16 @@ class BackgroundRecorder {
     };
   }
 
+  markPermissionGranted(): void {
+    try {
+      window.localStorage?.setItem(MIC_STORAGE_KEY, "1");
+      window.localStorage?.setItem(MIC_PROMPTED_KEY, "1");
+    } catch {
+      // ignore storage errors
+    }
+    this.setPermission("granted");
+  }
+
   async requestPermission(): Promise<MicPermissionState> {
     if (
       typeof navigator === "undefined" ||

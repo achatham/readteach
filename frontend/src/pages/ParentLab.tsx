@@ -25,6 +25,7 @@ import {
   updateLabSkill,
   upsertSrsCard,
 } from "../api";
+import { MicTestCard } from "../components/MicTestCard";
 import type {
   AudioClipRecord,
   LabOverviewResponse,
@@ -371,6 +372,8 @@ export const ParentLab: React.FC<ParentLabProps> = ({
             {errorMsg}
           </div>
         )}
+
+        <MicTestCard />
 
         {loading && !overview ? (
           <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center font-bold text-stone-500">
