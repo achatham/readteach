@@ -13,9 +13,12 @@ import {
   RefreshCw,
   Save,
   Sparkles,
+  UserPlus,
   Volume2,
+  X,
 } from "lucide-react";
 import {
+  createProfile,
   getExportJsonlUrl,
   getLabOverview,
   getSrsLab,
@@ -43,6 +46,8 @@ interface ParentLabProps {
   authEmail?: string | null;
   onSignOut?: () => void;
   onSelectProfile: (childId: string) => void;
+  onStartPlacement?: () => void;
+  onProfileCreated?: (profile: Profile, startPlacement: boolean) => void;
   onBackToMap: () => void;
   onDataMutated: () => void;
 }
@@ -107,6 +112,8 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   authEmail,
   onSignOut,
   onSelectProfile,
+  onStartPlacement,
+  onProfileCreated,
   onBackToMap,
   onDataMutated,
 }) => {
@@ -123,6 +130,52 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   const [busySkill, setBusySkill] = useState<string | null>(null);
   const [clipDrafts, setClipDrafts] = useState<Record<string, ClipDraft>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Add Child Modal state
+  const [addChildOpen, setAddChildOpen] = useState(false);
+  const [newChildName, setNewChildName] = useState("");
+  const [newChildAge, setNewChildAge] = useState("5");
+  const [newChildAccent, setNewChildAccent] = useState("australian");
+  const [newChildPronouns, setNewChildPronouns] = useState("he/him");
+  const [newChildAvatar, setNewChildAvatar] = useState("gus");
+  const [newChildInterests, setNewChildInterests] = useState(
+    "dinosaurs, diggers, sharks, cricket, kangaroos, rockets"
+  );
+  const [creatingChild, setCreatingChild] = useState(false);
+  const [createChildError, setCreateChildError] = useState<string | null>(null);
+
+  const handleCreateChild = async (launchPlacement: boolean) => {
+    const cleanName = newChildName.trim();
+    if (!cleanName) {
+      setCreateChildError("Please enter the child's name.");
+      return;
+    }
+    setCreatingChild(true);
+    setCreateChildError(null);
+    try {
+      const parsedAge = Number.parseFloat(newChildAge);
+      const created = await createProfile({
+        name: cleanName,
+        avatar_id: newChildAvatar,
+        age_years: Number.isFinite(parsedAge) ? parsedAge : null,
+        accent: newChildAccent,
+        pronouns: newChildPronouns,
+        interests: newChildInterests.trim(),
+      });
+      setAddChildOpen(false);
+      setNewChildName("");
+      if (onProfileCreated) {
+        onProfileCreated(created, launchPlacement);
+      } else {
+        onSelectProfile(created.id);
+        onDataMutated();
+      }
+    } catch (err) {
+      setCreateChildError(err instanceof Error ? err.message : "Could not create profile");
+    } finally {
+      setCreatingChild(false);
+    }
+  };
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -325,7 +378,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Profile Selector */}
-          <div className="flex items-center rounded-xl border border-stone-200 bg-stone-100 p-1">
+          <div className="flex flex-wrap items-center rounded-xl border border-stone-200 bg-stone-100 p-1">
             {profiles.map((p) => (
               <button
                 key={p.id}
@@ -340,6 +393,18 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                 {p.name}
               </button>
             ))}
+            <button
+              type="button"
+              data-testid="parent-lab-add-child"
+              onClick={() => {
+                setCreateChildError(null);
+                setAddChildOpen(true);
+              }}
+              className="ml-1 inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-bold text-white shadow-sm hover:bg-sky-700"
+            >
+              <UserPlus className="h-4 w-4" />
+              <span>Add Child</span>
+            </button>
           </div>
 
           <a
@@ -381,6 +446,66 @@ export const ParentLab: React.FC<ParentLabProps> = ({
           </div>
         ) : overview ? (
           <>
+            {/* Placement Test & Child Profile Card */}
+            <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50 to-emerald-50 p-5 shadow-sm">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-sky-600" />
+                  <h2 className="text-base font-bold text-stone-900">
+                    {overview.profile.name} — Placement & Profile
+                  </h2>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                      overview.profile.placement_status === "completed"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : overview.profile.placement_status === "in_progress"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-sky-100 text-sky-800"
+                    }`}
+                  >
+                    {overview.profile.placement_status === "completed"
+                      ? overview.profile.placement_level || "Placed"
+                      : overview.profile.placement_status === "in_progress"
+                      ? "Placement in progress"
+                      : "Needs placement test"}
+                  </span>
+                  {overview.profile.accent && (
+                    <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-stone-700 ring-1 ring-stone-200">
+                      {overview.profile.accent.charAt(0).toUpperCase() +
+                        overview.profile.accent.slice(1)}{" "}
+                      accent
+                    </span>
+                  )}
+                  {overview.profile.age_years != null && (
+                    <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-stone-700 ring-1 ring-stone-200">
+                      Age {overview.profile.age_years}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-sm text-stone-600">
+                  {overview.profile.placement_summary ||
+                    "Run an adaptive placement check where the LLM evaluates each recorded sentence and generates the next sentence to pinpoint their reading level."}
+                </p>
+              </div>
+              {onStartPlacement && (
+                <button
+                  type="button"
+                  data-testid="parent-lab-start-placement"
+                  onClick={onStartPlacement}
+                  className="tactile-btn inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-sky-700"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>
+                    {overview.profile.placement_status === "completed"
+                      ? "Retake Placement Test"
+                      : overview.profile.placement_status === "in_progress"
+                      ? "Resume Placement Test"
+                      : "Start Placement Test"}
+                  </span>
+                </button>
+              )}
+            </section>
+
             {/* Summary Telemetry + Confusion Matrix */}
             <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
@@ -1261,6 +1386,156 @@ export const ParentLab: React.FC<ParentLabProps> = ({
           </>
         ) : null}
       </main>
+
+      {addChildOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-3xl border-4 border-white bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-extrabold text-stone-900">Add a New Child</h2>
+              <button
+                type="button"
+                onClick={() => setAddChildOpen(false)}
+                className="rounded-full p-1.5 text-stone-500 hover:bg-stone-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="mt-1 text-sm text-stone-500">
+              Each child gets their own reading map, audio history, and accent-aware placement test.
+            </p>
+
+            {createChildError && (
+              <div className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700">
+                {createChildError}
+              </div>
+            )}
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wide text-stone-500">
+                  Child&apos;s Name
+                </label>
+                <input
+                  type="text"
+                  value={newChildName}
+                  onChange={(e) => setNewChildName(e.target.value)}
+                  placeholder="e.g. Leo"
+                  data-testid="add-child-name-input"
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-semibold text-stone-800 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wide text-stone-500">
+                    Age
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="2"
+                    max="12"
+                    value={newChildAge}
+                    onChange={(e) => setNewChildAge(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-semibold text-stone-800"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wide text-stone-500">
+                    Accent
+                  </label>
+                  <select
+                    value={newChildAccent}
+                    onChange={(e) => setNewChildAccent(e.target.value)}
+                    data-testid="add-child-accent-select"
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-2.5 py-2 text-sm font-semibold text-stone-800"
+                  >
+                    <option value="australian">Australian</option>
+                    <option value="american">American</option>
+                    <option value="british">British</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wide text-stone-500">
+                    Pronouns
+                  </label>
+                  <select
+                    value={newChildPronouns}
+                    onChange={(e) => setNewChildPronouns(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-2.5 py-2 text-sm font-semibold text-stone-800"
+                  >
+                    <option value="he/him">He / him</option>
+                    <option value="she/her">She / her</option>
+                    <option value="they/them">They / them</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wide text-stone-500">
+                  Companion Buddy
+                </label>
+                <div className="mt-1.5 grid grid-cols-4 gap-2">
+                  {[
+                    { id: "gus", label: "Gus" },
+                    { id: "pip", label: "Pip" },
+                    { id: "pam", label: "Pam" },
+                    { id: "mim", label: "Mim" },
+                  ].map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setNewChildAvatar(c.id)}
+                      className={`rounded-xl border-2 px-3 py-2 text-sm font-bold ${
+                        newChildAvatar === c.id
+                          ? "border-sky-500 bg-sky-50 text-sky-900"
+                          : "border-stone-200 bg-stone-50 text-stone-700"
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wide text-stone-500">
+                  Interests (used for placement sentences)
+                </label>
+                <input
+                  type="text"
+                  value={newChildInterests}
+                  onChange={(e) => setNewChildInterests(e.target.value)}
+                  placeholder="dinosaurs, trucks, sharks, cricket, space"
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm text-stone-800 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={creatingChild}
+                onClick={() => void handleCreateChild(false)}
+                className="rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-stone-700 hover:bg-stone-50"
+              >
+                Create Profile
+              </button>
+              <button
+                type="button"
+                disabled={creatingChild}
+                onClick={() => void handleCreateChild(true)}
+                data-testid="add-child-submit-placement"
+                className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60"
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>{creatingChild ? "Creating..." : "Create & Start Placement"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

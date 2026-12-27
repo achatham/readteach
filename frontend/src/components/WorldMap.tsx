@@ -44,6 +44,7 @@ interface WorldMapProps {
   onOpenBookshelf: () => void;
   onOpenSmartReview: () => void;
   onOpenParentLab: () => void;
+  onOpenPlacement?: () => void;
   onRefreshMap: () => void;
   musicActive?: boolean;
 }
@@ -86,6 +87,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
   onOpenBookshelf,
   onOpenSmartReview,
   onOpenParentLab,
+  onOpenPlacement,
   onRefreshMap,
   musicActive = true,
 }) => {
@@ -654,6 +656,23 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
       {/* Main Winding Stepping-Stone Trail */}
       <main className="relative z-10 min-h-0 flex-1 overflow-x-auto overflow-y-hidden scroll-contain md:overflow-hidden">
+        {onOpenPlacement &&
+          activeChildId !== "sandbox" &&
+          mapData.profile.placement_status !== "completed" && (
+            <button
+              type="button"
+              data-testid="world-map-placement-btn"
+              onClick={onOpenPlacement}
+              className="tactile-btn absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 border-white bg-gradient-to-r from-sky-500 to-emerald-500 px-4 py-2 text-xs font-extrabold text-white shadow-xl hover:brightness-105 sm:text-sm"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>
+                {mapData.profile.placement_status === "in_progress"
+                  ? `Resume ${mapData.profile.name}'s Placement Test`
+                  : `Take ${mapData.profile.name}'s Placement Test!`}
+              </span>
+            </button>
+          )}
         {/* "Together" Duo Pill near the Trail (Trail + Word Cards) */}
         <div
           className={`absolute left-3 top-2 z-30 flex items-center gap-2 rounded-full border-2 border-white/90 bg-white/92 py-1.5 pl-3.5 pr-2 shadow-lg backdrop-blur-sm transition-opacity sm:left-5 ${

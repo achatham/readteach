@@ -21,6 +21,7 @@ AUTOINCREMENT_TABLES: tuple[str, ...] = (
     "ui_events",
     "solo_playlists",
     "reward_video_unlocks",
+    "placement_turns",
 )
 
 
@@ -69,6 +70,12 @@ class DataStore:
         raise NotImplementedError
 
     def get_profile(self, child_id: str) -> dict[str, Any] | None:
+        raise NotImplementedError
+
+    def create_profile(self, row: dict[str, Any]) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def update_profile_metadata(self, child_id: str, fields: dict[str, Any]) -> None:
         raise NotImplementedError
 
     def update_profile_companion(self, child_id: str, avatar_id: str, equipped_props_json: str) -> None:
@@ -451,6 +458,25 @@ class DataStore:
     def fail_stale_pending_reward_videos(self, cutoff_iso: str) -> None:
         raise NotImplementedError
 
+    # --- Placement Tests ---
+    def insert_placement_session(self, child_id: str, row: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def get_placement_session(self, child_id: str, session_id: str) -> dict[str, Any] | None:
+        raise NotImplementedError
+
+    def list_placement_sessions(self, child_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def update_placement_session(self, child_id: str, session_id: str, fields: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def insert_placement_turn(self, child_id: str, row: dict[str, Any]) -> int:
+        raise NotImplementedError
+
+    def list_placement_turns(self, child_id: str, session_id: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
 
 class SqliteStore(DataStore):
     """SQLite-backed DataStore preserving 100% existing local dev & test behavior."""
@@ -462,7 +488,7 @@ class SqliteStore(DataStore):
     def list_profiles(self) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             """
-            SELECT id, name, avatar_id, equipped_props, stars, COALESCE(solo_stars, 0) AS solo_stars, created_at
+            SELECT *
             FROM profiles
             ORDER BY CASE id WHEN 'reader' THEN 0 ELSE 1 END, id
             """
@@ -472,6 +498,98 @@ class SqliteStore(DataStore):
     def get_profile(self, child_id: str) -> dict[str, Any] | None:
         return _row_to_dict(
             self.conn.execute("SELECT * FROM profiles WHERE id = ?", (child_id,)).fetchone()
+        )
+
+    def create_profile(self, row: dict[str, Any]) -> dict[str, Any]:
+        from backend.curriculum import STARTER_CHARACTER_STICKERS
+        from backend.db import BOOK_IDS, INITIAL_SKILLS, ORDERED_NODE_IDS, utc_now_iso
+
+        now = row.get("created_at") or utc_now_iso()
+        pid = str(row["id"])
+        self.conn.execute(
+            """
+            INSERT INTO profiles (
+                id, name, avatar_id, equipped_props, stars, solo_stars,
+                age_years, accent, pronouns, interests,
+                placement_status, placement_level, placement_summary, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pid,
+                str(row["name"]),
+                str(row.get("avatar_id") or "gus"),
+                str(row.get("equipped_props") or "[]"),
+                int(row.get("stars") or 0),
+                int(row.get("solo_stars") or 0),
+                row.get("age_years"),
+                str(row.get("accent") or ""),
+                str(row.get("pronouns") or ""),
+                str(row.get("interests") or ""),
+                str(row.get("placement_status") or "not_started"),
+                str(row.get("placement_level") or ""),
+                str(row.get("placement_summary") or ""),
+                now,
+            ),
+        )
+        for skill_id, _, _ in INITIAL_SKILLS:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO skill_state (
+                    child_id, skill_id, mastery_score, scaffold_level,
+                    streak, total_trials, correct_trials, extra_rep_weight, updated_at
+                ) VALUES (?, ?, 0.15, 3, 0, 0, 0, 1.0, ?)
+                """,
+                (pid, skill_id, now),
+            )
+        for idx, node_id in enumerate(ORDERED_NODE_IDS):
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO node_progress (
+                    child_id, node_id, status, stars, intro_watched, completed_at
+                ) VALUES (?, ?, ?, 0, 0, NULL)
+                """,
+                (pid, node_id, "unlocked" if idx == 0 else "locked"),
+            )
+        for book_id in BOOK_IDS:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO book_unlocks (child_id, book_id, unlocked, unlocked_at)
+                VALUES (?, ?, 0, NULL)
+                """,
+                (pid, book_id),
+            )
+        for item_id, sname, px, py in STARTER_CHARACTER_STICKERS:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO rewards (
+                    id, child_id, node_id, reward_type, item_id, name,
+                    image_url, placed_x, placed_y, created_at
+                ) VALUES (?, ?, 'starter', 'sticker', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"starter_{pid}_{item_id}",
+                    pid,
+                    item_id,
+                    sname,
+                    f"/api/media/art/stickers/{item_id}.png",
+                    px,
+                    py,
+                    now,
+                ),
+            )
+        created = self.get_profile(pid)
+        assert created is not None
+        return created
+
+    def update_profile_metadata(self, child_id: str, fields: dict[str, Any]) -> None:
+        if not fields:
+            return
+        cols = list(fields.keys())
+        set_clause = ", ".join(f"{c} = ?" for c in cols)
+        vals = [fields[c] for c in cols] + [child_id]
+        self.conn.execute(
+            f"UPDATE profiles SET {set_clause} WHERE id = ?",
+            vals,
         )
 
     def update_profile_companion(self, child_id: str, avatar_id: str, equipped_props_json: str) -> None:
@@ -1833,6 +1951,124 @@ class SqliteStore(DataStore):
             "UPDATE reward_videos_catalog SET status = 'failed' WHERE status = 'pending' AND created_at < ?",
             (cutoff_iso,),
         )
+
+    # --- Placement Tests ---
+    def insert_placement_session(self, child_id: str, row: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO placement_sessions (
+                session_id, child_id, status, current_level, target_turns, completed_turns,
+                current_sentence, current_skill_focus, current_rationale, current_target_words_json,
+                estimated_level, estimated_level_label, recommended_start_node, summary_text,
+                skill_estimates_json, phonetic_notes_json, model_id, created_at, updated_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["session_id"],
+                child_id,
+                row.get("status", "active"),
+                int(row.get("current_level", 2)),
+                int(row.get("target_turns", 6)),
+                int(row.get("completed_turns", 0)),
+                row.get("current_sentence", ""),
+                row.get("current_skill_focus", ""),
+                row.get("current_rationale", ""),
+                row.get("current_target_words_json", "[]"),
+                row.get("estimated_level"),
+                row.get("estimated_level_label", ""),
+                row.get("recommended_start_node", ""),
+                row.get("summary_text", ""),
+                row.get("skill_estimates_json", "{}"),
+                row.get("phonetic_notes_json", "[]"),
+                row.get("model_id", ""),
+                row["created_at"],
+                row.get("updated_at", row["created_at"]),
+                row.get("completed_at"),
+            ),
+        )
+
+    def get_placement_session(self, child_id: str, session_id: str) -> dict[str, Any] | None:
+        return _row_to_dict(
+            self.conn.execute(
+                "SELECT * FROM placement_sessions WHERE child_id = ? AND session_id = ?",
+                (child_id, session_id),
+            ).fetchone()
+        )
+
+    def list_placement_sessions(self, child_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT * FROM placement_sessions
+            WHERE child_id = ?
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT ?
+            """,
+            (child_id, int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_placement_session(self, child_id: str, session_id: str, fields: dict[str, Any]) -> None:
+        if not fields:
+            return
+        cols = list(fields.keys())
+        set_clause = ", ".join(f"{c} = ?" for c in cols)
+        vals = [fields[c] for c in cols] + [child_id, session_id]
+        self.conn.execute(
+            f"UPDATE placement_sessions SET {set_clause} WHERE child_id = ? AND session_id = ?",
+            vals,
+        )
+
+    def insert_placement_turn(self, child_id: str, row: dict[str, Any]) -> int:
+        cur = self.conn.execute(
+            """
+            INSERT INTO placement_turns (
+                session_id, child_id, turn_index, sentence_text, level, skill_focus,
+                target_words_json, generation_rationale, audio_clip_id, duration_ms,
+                parent_rating, parent_note, transcript, accuracy, fluency,
+                word_evaluations_json, accent_notes, evaluation_summary,
+                difficulty_decision, next_level, next_skill_focus, model_id,
+                used_fallback, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["session_id"],
+                child_id,
+                int(row.get("turn_index", 0)),
+                row.get("sentence_text", ""),
+                int(row.get("level", 2)),
+                row.get("skill_focus", ""),
+                row.get("target_words_json", "[]"),
+                row.get("generation_rationale", ""),
+                row.get("audio_clip_id"),
+                int(row.get("duration_ms", 0)),
+                row.get("parent_rating", ""),
+                row.get("parent_note", ""),
+                row.get("transcript", ""),
+                row.get("accuracy"),
+                row.get("fluency", ""),
+                row.get("word_evaluations_json", "[]"),
+                row.get("accent_notes", ""),
+                row.get("evaluation_summary", ""),
+                row.get("difficulty_decision", ""),
+                row.get("next_level"),
+                row.get("next_skill_focus", ""),
+                row.get("model_id", ""),
+                int(row.get("used_fallback", 0)),
+                row["created_at"],
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def list_placement_turns(self, child_id: str, session_id: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT * FROM placement_turns
+            WHERE child_id = ? AND session_id = ?
+            ORDER BY turn_index ASC, id ASC
+            """,
+            (child_id, session_id),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def as_store(conn_or_store: DataStore | sqlite3.Connection) -> DataStore:
