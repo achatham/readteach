@@ -1,8 +1,6 @@
 import React, {
   useCallback,
   useEffect,
-  useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -11,7 +9,6 @@ import {
   Brain,
   CheckCircle2,
   Gem,
-  Heart,
   HelpCircle,
   Image as ImageIcon,
   Mic,
@@ -38,19 +35,12 @@ import { telemetry } from "../telemetry/events";
 import type {
   Profile,
   SrsCompleteResponse,
-  SrsDeckCard,
   SrsDeckResponse,
   SrsRating,
   SrsRewardRecord,
 } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
-import { PhonicsWord } from "./PhonicsWord";
 import { ScratchRevealCanvas } from "./ScratchRevealCanvas";
-import { SoundSlider } from "./SoundSlider";
-import {
-  measureElementListSliderGeometry,
-  type SliderStepSpan,
-} from "../utils/sliderGeometry";
 
 interface SmartReviewRunnerProps {
   childId: string;
@@ -99,12 +89,6 @@ function getClusterBadgeClass(category: string): string {
   return "bg-sky-100 text-sky-800 border-sky-200";
 }
 
-function countPhonicsSteps(card: SrsDeckCard): number {
-  const segs = card.word_token?.segments ?? [];
-  const count = segs.filter((s) => s.kind !== "punctuation").length;
-  return Math.max(1, count || card.word.length);
-}
-
 export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
   childId,
   profile,
@@ -131,15 +115,10 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
   const [rewardRevealed, setRewardRevealed] = useState(false);
   const [rewardGallery, setRewardGallery] = useState<SrsRewardRecord[]>([]);
   const [hearCuePulse, setHearCuePulse] = useState(false);
-  const [activeSlideSegIdx, setActiveSlideSegIdx] = useState<number | null>(null);
-  const [wordSliderSpans, setWordSliderSpans] = useState<SliderStepSpan[] | undefined>(
-    undefined
-  );
 
   const cardShownAtRef = useRef<number>(performance.now());
   const pendingReviewsRef = useRef<Promise<unknown>[]>([]);
   const srsRecStartedRef = useRef(false);
-  const wordSliderWrapRef = useRef<HTMLDivElement | null>(null);
 
   const loadDeck = useCallback(
     async (preloadedDeck?: SrsDeckResponse | null) => {
@@ -245,7 +224,6 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
     setUsedSlider(false);
     setUsedAudioHint(false);
     setHearCuePulse(false);
-    setActiveSlideSegIdx(null);
     cardShownAtRef.current = performance.now();
 
     const label = `Card ${cardIdx + 1}: ${currentCard.word}`;
@@ -272,53 +250,6 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
       window.clearTimeout(cueTimer);
     };
   }, [deck, currentCard, cardIdx, completion, childId]);
-
-  const sliderSteps = useMemo(
-    () => (currentCard ? countPhonicsSteps(currentCard) : 1),
-    [currentCard]
-  );
-
-  const isSight = Boolean(
-    currentCard &&
-      (currentCard.card_type === "sight" || currentCard.word_token?.is_sight_word)
-  );
-
-  useLayoutEffect(() => {
-    const wrap = wordSliderWrapRef.current;
-    if (!currentCard || isSight || !wrap) {
-      setWordSliderSpans(undefined);
-      return;
-    }
-
-    const measure = () => {
-      const container = wordSliderWrapRef.current;
-      if (!container) return;
-      const unitEls = Array.from(
-        container.querySelectorAll<HTMLElement>("[data-phonics-unit]")
-      );
-      if (unitEls.length === 0) {
-        setWordSliderSpans(undefined);
-        return;
-      }
-      const spans = measureElementListSliderGeometry(container, unitEls);
-      setWordSliderSpans(spans ?? undefined);
-    };
-
-    measure();
-    const rafId = window.requestAnimationFrame(measure);
-    if (typeof document !== "undefined" && document.fonts?.ready) {
-      document.fonts.ready.then(measure).catch(() => undefined);
-    }
-    const ro =
-      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-    if (ro) ro.observe(wrap);
-    window.addEventListener("resize", measure);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      ro?.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [currentCard?.card_id, cardIdx, currentCard?.word, isSight]);
 
   const handleExit = () => {
     player.stop();
@@ -880,80 +811,20 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
         </div>
       </header>
 
-      {/* Center Giant Flashcard */}
+      {/* Center Giant Flashcard (plain letters only — no reading helpers) */}
       <main className="flex min-h-0 flex-1 items-center justify-center">
         <div
           data-testid="srs-card"
           data-card-id={currentCard.card_id}
           className="flex h-full max-h-[460px] w-full max-w-3xl flex-col items-center justify-center gap-4 rounded-[2.25rem] border-4 border-white bg-white/95 px-6 py-5 shadow-2xl sm:gap-6 sm:px-10 sm:py-8"
         >
-          {isSight ? (
-            <>
-              <div className="flex items-center justify-center">
-                <PhonicsWord
-                  key={`${currentCard.card_id}-${cardIdx}`}
-                  wordData={currentCard.word_token}
-                  scaffoldOverride={currentCard.target_scaffold}
-                  size="xl"
-                  disableWordTap={true}
-                  telemetryContext={{
-                    childId,
-                    sessionId: deck.session_id || `srs-${deck.plan_id}`,
-                    mode: "srs",
-                    screen: "smart_review",
-                  }}
-                  className="text-6xl sm:text-7xl lg:text-8xl"
-                />
-              </div>
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-4 py-1.5 text-sm font-bold text-rose-600">
-                <Heart className="h-4 w-4 fill-rose-500 text-rose-500" />
-                <span>Sight Word</span>
-              </div>
-            </>
-          ) : (
-            <div
-              ref={wordSliderWrapRef}
-              className="inline-flex max-w-full min-w-[260px] flex-col items-stretch gap-4"
-            >
-              <div className="flex items-center justify-center px-7">
-                <PhonicsWord
-                  key={`${currentCard.card_id}-${cardIdx}`}
-                  wordData={currentCard.word_token}
-                  scaffoldOverride={currentCard.target_scaffold}
-                  activeSegmentIdx={activeSlideSegIdx}
-                  size="xl"
-                  disableWordTap={true}
-                  telemetryContext={{
-                    childId,
-                    sessionId: deck.session_id || `srs-${deck.plan_id}`,
-                    mode: "srs",
-                    screen: "smart_review",
-                  }}
-                  className="text-6xl sm:text-7xl lg:text-8xl"
-                />
-              </div>
-              <div className="w-full pt-1">
-                <SoundSlider
-                  mode="word"
-                  steps={wordSliderSpans?.length ?? sliderSteps}
-                  stepSpans={wordSliderSpans}
-                  resetKey={`${currentCard.card_id}-${cardIdx}`}
-                  onProgress={(idx) => {
-                    if (idx !== null) {
-                      setUsedSlider(true);
-                      setActiveSlideSegIdx(wordSliderSpans?.[idx]?.segmentIdx ?? idx);
-                    } else {
-                      setActiveSlideSegIdx(null);
-                    }
-                  }}
-                  onComplete={() => {
-                    setUsedSlider(true);
-                    setActiveSlideSegIdx(null);
-                  }}
-                />
-              </div>
-            </div>
-          )}
+          <span
+            data-word={currentCard.word}
+            data-scaffold={0}
+            className="select-none text-center text-6xl font-bold leading-none tracking-wide text-[#2a2138] sm:text-7xl lg:text-8xl"
+          >
+            {currentCard.word}
+          </span>
         </div>
       </main>
 

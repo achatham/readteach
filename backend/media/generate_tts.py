@@ -62,25 +62,25 @@ class PhonemeSpec:
 # Calibrated per-phoneme prompts so every sound is a pure isolated phonics sound
 # (never letter names like "tee"/"ess", and no heavy trailing schwa).
 PHONEME_SPECS: dict[str, PhonemeSpec] = {
-    # Unvoiced continuants (whispered airflow gives crisp isolated fricatives)
+    # Unvoiced continuants (word-anchored sustained fricatives avoid whisper clicks/hallucinations)
     "s": PhonemeSpec("[whispering] sss", mode="direct", max_dur_s=0.38),
     "ss": PhonemeSpec("[whispering] sss", mode="direct", max_dur_s=0.38),
-    "f": PhonemeSpec("[whispering] fff", mode="direct", max_dur_s=0.36),
-    "ff": PhonemeSpec("[whispering] fff", mode="direct", max_dur_s=0.36),
+    "f": PhonemeSpec("fan, fish, fun.\n...\nffff.\n...\nffff.", mode="last_burst", max_dur_s=0.38),
+    "ff": PhonemeSpec("fan, fish, fun.\n...\nffff.\n...\nffff.", mode="last_burst", max_dur_s=0.38),
     "sh": PhonemeSpec("shh", mode="direct", max_dur_s=0.40),
-    "th": PhonemeSpec("bath, path, math.\n...\nthhh.\n...\nthhh.", mode="last_burst", max_dur_s=0.42),
+    "th": PhonemeSpec("bath, path, math.\n...\nthhhhh.\n...\nthhhhh.", mode="last_burst", max_dur_s=0.42),
     "h": PhonemeSpec("hat.\n...\nhuh.\n...\nhuh.", mode="last_burst", max_dur_s=0.18),
     # Voiced continuants
     "m": PhonemeSpec("map.\n...\nmmm.\n...\nmmm.", mode="last_burst", max_dur_s=0.38),
     "n": PhonemeSpec("net.\n...\nnnn.\n...\nnnn.", mode="last_burst", max_dur_s=0.36),
-    "l": PhonemeSpec("leg.\n...\nluh.\n...\nluh.", mode="last_burst", max_dur_s=0.22),
-    "ll": PhonemeSpec("bell.\n...\nluh.\n...\nluh.", mode="last_burst", max_dur_s=0.22),
+    "l": PhonemeSpec("lip, leg, lamp.\n...\nllll.\n...\nllll.", mode="last_burst", max_dur_s=0.34),
+    "ll": PhonemeSpec("lip, leg, lamp.\n...\nllll.\n...\nllll.", mode="last_burst", max_dur_s=0.34),
     "r": PhonemeSpec("rat.\n...\nrrr.\n...\nrrr.", mode="last_burst", max_dur_s=0.34),
-    "v": PhonemeSpec("vvv", mode="direct", max_dur_s=0.36),
+    "v": PhonemeSpec("van, vest, vine.\n...\nvvvv.\n...\nvvvv.", mode="last_burst", max_dur_s=0.38),
     "z": PhonemeSpec("zzz", mode="direct", max_dur_s=0.38),
     # Voiceless stops & affricate (crisp burst, short trim to avoid trailing schwa)
-    "t": PhonemeSpec("tuh", mode="stop_burst", max_dur_s=0.15),
-    "p": PhonemeSpec("pop.\n...\npuh.\n...\npuh.", mode="last_burst", max_dur_s=0.15),
+    "t": PhonemeSpec("top, tap, tent.\n...\ntuh.\n...\ntuh.", mode="last_burst", max_dur_s=0.16),
+    "p": PhonemeSpec("pop, pig, pan.\n...\npuh.\n...\npuh.", mode="last_burst", max_dur_s=0.19),
     "c": PhonemeSpec("kuh", mode="stop_burst", max_dur_s=0.15),
     "k": PhonemeSpec("kuh", mode="stop_burst", max_dur_s=0.15),
     "ck": PhonemeSpec("kuh", mode="stop_burst", max_dur_s=0.15),
@@ -91,14 +91,14 @@ PHONEME_SPECS: dict[str, PhonemeSpec] = {
     "d": PhonemeSpec("dog.\n...\nduh.\n...\nduh.", mode="last_burst", max_dur_s=0.18),
     "g": PhonemeSpec("go.\n...\nguh.\n...\nguh.", mode="last_burst", max_dur_s=0.18),
     "j": PhonemeSpec("jam.\n...\njuh.\n...\njuh.", mode="last_burst", max_dur_s=0.21),
-    "w": PhonemeSpec("win.\n...\nwuh.\n...\nwuh.", mode="last_burst", max_dur_s=0.20),
-    "y": PhonemeSpec("yes.\n...\nyuh.\n...\nyuh.", mode="last_burst", max_dur_s=0.20),
+    "w": PhonemeSpec("wet, win, wig.\n...\nwuh.\n...\nwuh.", mode="last_burst", max_dur_s=0.25),
+    "y": PhonemeSpec("yellow, yes, yum.\n...\nyuh.\n...\nyuh.", mode="last_burst", max_dur_s=0.18),
     # Short vowels + Magic-e long A
     "a": PhonemeSpec("apple, ant, cat.\n...\næ.\n...\næ.", mode="last_burst", max_dur_s=0.30),
     "e": PhonemeSpec("bed, red, pen.\n...\neeh.\n...\neeh.", mode="last_burst", max_dur_s=0.34),
     "i": PhonemeSpec("itch, igloo, sit.\n...\nih.\n...\nih.", mode="last_burst", max_dur_s=0.30),
-    "o": PhonemeSpec("octopus.\n...\naww.\n...\naww.", mode="last_burst", max_dur_s=0.32),
-    "u": PhonemeSpec("cup.\n...\nuhh.\n...\nuhh.", mode="last_burst", max_dur_s=0.28),
+    "o": PhonemeSpec("octopus, hot, pot.\n...\nahh.\n...\nahh.", mode="last_burst", max_dur_s=0.34),
+    "u": PhonemeSpec("up, cup, bug.\n...\nuhhh.\n...\nuhhh.", mode="last_burst", max_dur_s=0.34),
     "a_e": PhonemeSpec("A", mode="direct", max_dur_s=0.45),
 }
 
