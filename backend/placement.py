@@ -2,9 +2,9 @@
 
 For each sentence turn:
 1. The child reads the displayed sentence aloud and their audio clip is saved.
-2. A multimodal Gemini LLM (`gemini-4-neon`) evaluates the recording using
-   explicit accent-aware phonology guidance (e.g., Australian non-rhotic /r/,
-   TRAP-BATH broad /ɑː/, raised DRESS/KIT vowels, FACE/GOAT diphthongs).
+2. A fast multimodal Gemini LLM (`gemini-helium`, `thinking_level='medium'`) evaluates
+   the recording using explicit accent-aware phonology guidance (e.g., Australian
+   non-rhotic /r/, TRAP-BATH broad /ɑː/, raised DRESS/KIT vowels, FACE/GOAT diphthongs).
 3. In the same structured call, the LLM generates the NEXT sentence calibrated
    to refine the child's exact decoding boundary (1..6 level ladder).
 4. When the test completes, `complete_placement()` applies estimated skill
@@ -32,7 +32,8 @@ from backend.store import DataStore, store_session
 
 logger = logging.getLogger(__name__)
 
-PLACEMENT_MODEL = os.environ.get("READTEACH_PLACEMENT_MODEL", "").strip() or judge.JUDGE_MODEL
+PLACEMENT_MODEL = os.environ.get("READTEACH_PLACEMENT_MODEL", "").strip() or "gemini-helium"
+PLACEMENT_THINKING_LEVEL = os.environ.get("READTEACH_PLACEMENT_THINKING_LEVEL", "").strip() or "medium"
 DEFAULT_TARGET_TURNS = 6
 MAX_TURNS = 8
 MIN_TURNS_FOR_EARLY_FINISH = 4
@@ -459,6 +460,7 @@ def _call_gemini_opening_sentence(
             response_mime_type="application/json",
             response_schema=PlacementOpeningSentenceSchema,
             temperature=0.6,
+            thinking_config=types.ThinkingConfig(thinking_level=PLACEMENT_THINKING_LEVEL),
         ),
     )
     parsed = json.loads(response.text or "{}")
@@ -550,6 +552,7 @@ def _call_gemini_evaluate_and_generate(
             response_mime_type="application/json",
             response_schema=PlacementStepOutputSchema,
             temperature=0.35,
+            thinking_config=types.ThinkingConfig(thinking_level=PLACEMENT_THINKING_LEVEL),
         ),
     )
     parsed = json.loads(response.text or "{}")
