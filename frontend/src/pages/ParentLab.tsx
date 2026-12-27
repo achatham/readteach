@@ -373,7 +373,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
           </div>
         )}
 
-        <MicTestCard />
+        <MicTestCard childId={childId} onUploaded={() => void loadOverview()} />
 
         {loading && !overview ? (
           <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center font-bold text-stone-500">
