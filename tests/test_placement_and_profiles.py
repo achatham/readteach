@@ -180,6 +180,9 @@ def test_placement_test_offline_adaptive_flow(isolated_client):
 
 
 def test_placement_test_with_mocked_gemini_llm(isolated_client):
+    assert placement.PLACEMENT_MODEL == "gemini-helium"
+    assert placement.PLACEMENT_THINKING_LEVEL == "medium"
+
     isolated_client.post(
         "/api/profiles",
         json={
@@ -227,8 +230,8 @@ def test_placement_test_with_mocked_gemini_llm(isolated_client):
 
     with (
         patch("backend.placement.judge.load_gemini_api_key", return_value="test-key"),
-        patch("backend.placement._call_gemini_opening_sentence", return_value=(mock_opening, "gemini-4-neon")),
-        patch("backend.placement._call_gemini_evaluate_and_generate", return_value=(mock_step, "gemini-4-neon")),
+        patch("backend.placement._call_gemini_opening_sentence", return_value=(mock_opening, "gemini-helium")),
+        patch("backend.placement._call_gemini_evaluate_and_generate", return_value=(mock_step, "gemini-helium")),
     ):
         start_res = isolated_client.post(
             "/api/profiles/noah/placement/start",
@@ -237,7 +240,7 @@ def test_placement_test_with_mocked_gemini_llm(isolated_client):
         assert start_res.status_code == 200
         sess = start_res.json()
         assert sess["current_sentence"] == "A big shark swam past the ship."
-        assert sess["model_id"] == "gemini-4-neon"
+        assert sess["model_id"] == "gemini-helium"
 
         turn_res = isolated_client.post(
             f"/api/profiles/noah/placement/{sess['session_id']}/turns",
@@ -247,7 +250,7 @@ def test_placement_test_with_mocked_gemini_llm(isolated_client):
         assert turn_res.status_code == 200
         data = turn_res.json()
         assert data["used_fallback"] is False
-        assert data["turn"]["model_id"] == "gemini-4-neon"
+        assert data["turn"]["model_id"] == "gemini-helium"
         assert data["turn"]["transcript"] == "A big shark swam past the ship."
         assert "Non-rhotic" in data["turn"]["accent_notes"] or "non-rhotic" in data["turn"]["accent_notes"]
         assert data["session"]["current_sentence"] == "Jake made a big wave by the lake."
