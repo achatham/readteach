@@ -6,12 +6,13 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-# Canonical 32 phonemes from CONTRACT.md §2.9
+# Canonical phonemes (Chapter 1 + Chapter 2: Magic-e i_e/o_e/u_e, wh, ng)
 PHONEME_IDS: tuple[str, ...] = (
     "s", "t", "p", "n", "m", "d", "g", "c", "k", "r", "h", "b", "f", "l",
     "w", "j", "v", "x", "y", "z",
     "a", "e", "i", "o", "u",
-    "sh", "ch", "th", "ck", "ll", "ss", "ff", "a_e",
+    "sh", "ch", "th", "ck", "ll", "ss", "ff", "wh", "ng",
+    "a_e", "i_e", "o_e", "u_e",
 )
 
 SINGLE_VOWELS = frozenset({"a", "e", "i", "o", "u"})
@@ -19,7 +20,7 @@ SINGLE_CONSONANTS = frozenset({
     "s", "t", "p", "n", "m", "d", "g", "c", "k", "r", "h", "b", "f", "l",
     "w", "j", "v", "x", "y", "z",
 })
-DIGRAPHS: tuple[str, ...] = ("sh", "ch", "th", "ck", "ll", "ss", "ff")
+DIGRAPHS: tuple[str, ...] = ("sh", "ch", "th", "ck", "ll", "ss", "ff", "wh", "ng")
 VALID_SEGMENT_KINDS = frozenset({
     "consonant",
     "short_vowel",
@@ -35,21 +36,28 @@ SIGHT_WORDS = frozenset({"a", "the", "to", "is", "has", "of"})
 VC_HIGH_FREQ = frozenset({"in", "on", "it"})
 EXPLICIT_DEC_ALLOWLIST = frozenset({"and"})
 
-# Book/story-only words with tied double-letter endings (NOT permitted in drills)
+# Book/story-only words with tied double-letter endings (NOT permitted in Chapter 1 drills)
 BOOK_SPECIAL_WORDS: dict[str, int] = {
     "shell": 1,  # sh + e + ll
     "chick": 3,  # ch + i + ck
     "thick": 4,  # th + i + ck
 }
 
-NON_MAGIC_E_EXCEPTIONS = frozenset({"have", "are"})
+NON_MAGIC_E_EXCEPTIONS = frozenset({
+    "have", "are", "come", "some", "done", "gone", "love", "give", "live",
+    "none", "one", "there", "where", "were", "here", "more", "sure", "blue", "true",
+})
 
-# Strict L55 drill graphemes per unit (pure CVC + unit target; NO ll/ck/ss/ff)
+# Strict L55 drill graphemes per unit (Units 1-4 Chapter 1; Units 5-8 Chapter 2)
 DRILL_GRAPHEMES_BY_UNIT: dict[int, frozenset[str]] = {
     1: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh"}),
     2: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e"}),
     3: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e", "ch"}),
     4: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e", "ch", "th"}),
+    5: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e", "ch", "th", "i_e"}),
+    6: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e", "ch", "th", "i_e", "o_e", "u_e"}),
+    7: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e", "ch", "th", "i_e", "o_e", "u_e", "ck", "ll", "ss", "ff"}),
+    8: SINGLE_CONSONANTS | SINGLE_VOWELS | frozenset({"sh", "a_e", "ch", "th", "i_e", "o_e", "u_e", "ck", "ll", "ss", "ff", "wh", "ng"}),
 }
 
 PROMPT_AUDIO_TEXTS: dict[str, str] = {
@@ -124,6 +132,10 @@ VIDEOS: list[dict[str, Any]] = [
     {"skill_id": "a_e", "unit": 2, "first_node_id": "u2_l1", "title": "Magic E Makes A Say Ā!", "video_url": "/api/media/videos/a_e.mp4"},
     {"skill_id": "ch", "unit": 3, "first_node_id": "u3_l1", "title": "C + H = Ch!", "video_url": "/api/media/videos/ch.mp4"},
     {"skill_id": "th", "unit": 4, "first_node_id": "u4_l1", "title": "T + H = Th!", "video_url": "/api/media/videos/th.mp4"},
+    {"skill_id": "i_e", "unit": 5, "first_node_id": "u5_l1", "title": "Magic E Makes I Say Ī!", "video_url": "/api/media/videos/i_e.mp4"},
+    {"skill_id": "o_e", "unit": 6, "first_node_id": "u6_l1", "title": "Magic E Makes O Say Ō & U Say Ū!", "video_url": "/api/media/videos/o_e.mp4"},
+    {"skill_id": "ck_floss", "unit": 7, "first_node_id": "u7_l1", "title": "C + K = Ck & Double Friends!", "video_url": "/api/media/videos/ck_floss.mp4"},
+    {"skill_id": "wh_ng", "unit": 8, "first_node_id": "u8_l1", "title": "W + H = Wh & N + G = Ng!", "video_url": "/api/media/videos/wh_ng.mp4"},
 ]
 
 REWARD_VIDEOS: list[dict[str, str]] = [
@@ -273,10 +285,33 @@ NODES: list[dict[str, Any]] = [
     {"node_id": "u4_l2", "unit": 4, "title": "Thin & With", "skill_id": "th", "node_type": "solo", "intro_video_url": None, "book_id": None},
     {"node_id": "u4_l3", "unit": 4, "title": "Digraph Dash", "skill_id": "th", "node_type": "solo", "intro_video_url": None, "book_id": None},
     {"node_id": "u4_show", "unit": 4, "title": "The Bath on the Path", "skill_id": "th", "node_type": "showtime", "intro_video_url": None, "book_id": "book_u4"},
+    # Chapter 2 (Land 2) — Units 5-8
+    {"node_id": "u5_l1", "unit": 5, "title": "Kit to Kite", "skill_id": "i_e", "node_type": "solo", "intro_video_url": "/api/media/videos/i_e.mp4", "book_id": None},
+    {"node_id": "u5_l2", "unit": 5, "title": "Ride & Shine", "skill_id": "i_e", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u5_l3", "unit": 5, "title": "Pine & Five", "skill_id": "i_e", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u5_show", "unit": 5, "title": "A Kite in the Pine", "skill_id": "i_e", "node_type": "showtime", "intro_video_url": None, "book_id": "book_u5"},
+    {"node_id": "u6_l1", "unit": 6, "title": "Hop to Hope", "skill_id": "o_e", "node_type": "solo", "intro_video_url": "/api/media/videos/o_e.mp4", "book_id": None},
+    {"node_id": "u6_l2", "unit": 6, "title": "Rose & Cone", "skill_id": "o_e", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u6_l3", "unit": 6, "title": "Cube & Tune", "skill_id": "o_e", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u6_show", "unit": 6, "title": "The Rose in the Cove", "skill_id": "o_e", "node_type": "showtime", "intro_video_url": None, "book_id": "book_u6"},
+    {"node_id": "u7_l1", "unit": 7, "title": "Duck & Sock", "skill_id": "ck_floss", "node_type": "solo", "intro_video_url": "/api/media/videos/ck_floss.mp4", "book_id": None},
+    {"node_id": "u7_l2", "unit": 7, "title": "Bell & Shell", "skill_id": "ck_floss", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u7_l3", "unit": 7, "title": "Moss & Puff", "skill_id": "ck_floss", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u7_show", "unit": 7, "title": "The Duck and the Bell", "skill_id": "ck_floss", "node_type": "showtime", "intro_video_url": None, "book_id": "book_u7"},
+    {"node_id": "u8_l1", "unit": 8, "title": "Whale & Whip", "skill_id": "wh_ng", "node_type": "solo", "intro_video_url": "/api/media/videos/wh_ng.mp4", "book_id": None},
+    {"node_id": "u8_l2", "unit": 8, "title": "Ring & King", "skill_id": "wh_ng", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u8_l3", "unit": 8, "title": "Sing & Wing", "skill_id": "wh_ng", "node_type": "solo", "intro_video_url": None, "book_id": None},
+    {"node_id": "u8_show", "unit": 8, "title": "A Song on the Wing", "skill_id": "wh_ng", "node_type": "showtime", "intro_video_url": None, "book_id": "book_u8"},
 ]
 NODE_BY_ID: dict[str, dict[str, Any]] = {n["node_id"]: n for n in NODES}
 
-_MAGIC_E_RE = re.compile(r"^([a-z]*)a([bcdfghjklmnpqrstvwxz])e(s?)$")
+_MAGIC_E_RE = re.compile(r"^([a-z]*)([aiou])([bcdfghjklmnpqrstvwxz])e(s?)$")
+_MAGIC_E_INFO: dict[str, tuple[str, str]] = {
+    "a": ("a_e", "ā"),
+    "i": ("i_e", "ī"),
+    "o": ("o_e", "ō"),
+    "u": ("u_e", "ū"),
+}
 _TOKEN_STRIP_RE = re.compile(r"^([^A-Za-z]*?)([A-Za-z]+)([^A-Za-z]*?)$")
 
 
@@ -350,24 +385,26 @@ def segment_word(word: str) -> tuple[list[dict[str, Any]], bool]:
             }
         ], True
 
-    # Magic-e `a_e` (including regular -s inflection like 'makes', 'waves', 'takes')
+    # Magic-e `a_e`, `i_e`, `o_e`, `u_e` (including regular -s inflection like 'makes', 'rides', 'waves')
     if lower not in NON_MAGIC_E_EXCEPTIONS:
         m = _MAGIC_E_RE.match(lower)
         if m:
-            prefix_len = len(m.group(1))
             prefix_lower = m.group(1)
-            if not any(v in SINGLE_VOWELS for v in prefix_lower):
+            vowel_lower = m.group(2)
+            prefix_len = len(prefix_lower)
+            if not any(v in SINGLE_VOWELS for v in prefix_lower) and vowel_lower in _MAGIC_E_INFO:
+                gid, macron = _MAGIC_E_INFO[vowel_lower]
                 segments = _segment_prefix(clean[:prefix_len], prefix_lower)
-                a_idx = prefix_len
+                v_idx = prefix_len
                 c_idx = prefix_len + 1
                 e_idx = prefix_len + 2
                 segments.append({
-                    "text": clean[a_idx],
-                    "grapheme_id": "a_e",
+                    "text": clean[v_idx],
+                    "grapheme_id": gid,
                     "kind": "long_vowel_target",
-                    "macron": "ā",
+                    "macron": macron,
                     "link_group": 1,
-                    "audio_url": "/api/media/audio/phonemes/a_e.mp3",
+                    "audio_url": f"/api/media/audio/phonemes/{gid}.mp3",
                 })
                 c_lower = lower[c_idx]
                 segments.append({
@@ -378,12 +415,12 @@ def segment_word(word: str) -> tuple[list[dict[str, Any]], bool]:
                 })
                 segments.append({
                     "text": clean[e_idx],
-                    "grapheme_id": "a_e",
+                    "grapheme_id": gid,
                     "kind": "silent_e",
                     "link_group": 1,
                     "audio_url": None,
                 })
-                if m.group(3):
+                if m.group(4):
                     s_idx = prefix_len + 3
                     segments.append({
                         "text": clean[s_idx],
@@ -405,6 +442,12 @@ def infer_word_skill_id(word: str) -> str | None:
     if is_sight:
         return None
     gids = {seg["grapheme_id"] for seg in segments}
+    if "wh" in gids or "ng" in gids:
+        return "wh_ng"
+    if "o_e" in gids or "u_e" in gids:
+        return "o_e"
+    if "i_e" in gids:
+        return "i_e"
     if "a_e" in gids:
         return "a_e"
     if "th" in gids:
@@ -413,6 +456,8 @@ def infer_word_skill_id(word: str) -> str | None:
         return "ch"
     if "sh" in gids:
         return "sh"
+    if gids.intersection({"ck", "ll", "ss", "ff"}):
+        return "ck_floss"
     return "cvc_bd"
 
 
@@ -490,7 +535,12 @@ def _word_tile_dicts(word: str) -> list[dict[str, Any]]:
         if seg["kind"] == "silent_e":
             tiles.append({"grapheme_id": "magic_e", "text": "e", "audio_url": None})
         elif seg["kind"] == "long_vowel_target":
-            tiles.append({"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3"})
+            gid = seg["grapheme_id"]
+            tiles.append({
+                "grapheme_id": gid,
+                "text": seg["text"].lower(),
+                "audio_url": f"/api/media/audio/phonemes/{gid}.mp3",
+            })
         else:
             gid = seg["grapheme_id"]
             tiles.append({
@@ -505,8 +555,12 @@ def _tile_dict_from_id(tile_id: str) -> dict[str, Any]:
     """Build a distractor tile_bank entry from a grapheme or 'magic_e' identifier."""
     if tile_id == "magic_e":
         return {"grapheme_id": "magic_e", "text": "e", "audio_url": None}
-    if tile_id == "a_e":
-        return {"grapheme_id": "a_e", "text": "a", "audio_url": "/api/media/audio/phonemes/a_e.mp3"}
+    if tile_id in {"a_e", "i_e", "o_e", "u_e"}:
+        return {
+            "grapheme_id": tile_id,
+            "text": tile_id[0],
+            "audio_url": f"/api/media/audio/phonemes/{tile_id}.mp3",
+        }
     return {
         "grapheme_id": tile_id,
         "text": tile_id,
@@ -614,6 +668,82 @@ RAW_SWITCH_IT_CHAINS: dict[str, dict[str, Any]] = {
         "skill_id": "th",
         "words": ["dish", "dash", "mash", "math", "path", "bath"],
         "extra_tiles": ["th", "sh", "d"],
+    },
+    # Chapter 2 — Unit 5 (i_e)
+    "u5_l1": {
+        "chain_id": "u5_chain_1",
+        "skill_id": "i_e",
+        "words": ["kit", "kite", "bite", "bike", "like", "line"],
+        "extra_tiles": ["magic_e", "d", "sh"],
+    },
+    "u5_l2": {
+        "chain_id": "u5_chain_2",
+        "skill_id": "i_e",
+        "words": ["rid", "ride", "hide", "hive", "five", "fine"],
+        "extra_tiles": ["magic_e", "b", "ch"],
+    },
+    "u5_l3": {
+        "chain_id": "u5_chain_3",
+        "skill_id": "i_e",
+        "words": ["pin", "pine", "fine", "dine", "line", "shine"],
+        "extra_tiles": ["magic_e", "ch", "b"],
+    },
+    # Chapter 2 — Unit 6 (o_e & u_e)
+    "u6_l1": {
+        "chain_id": "u6_chain_1",
+        "skill_id": "o_e",
+        "words": ["hop", "hope", "rope", "rode", "code", "cone"],
+        "extra_tiles": ["magic_e", "b", "d"],
+    },
+    "u6_l2": {
+        "chain_id": "u6_chain_2",
+        "skill_id": "o_e",
+        "words": ["not", "note", "nose", "rose", "hose", "hole"],
+        "extra_tiles": ["magic_e", "p", "c"],
+    },
+    "u6_l3": {
+        "chain_id": "u6_chain_3",
+        "skill_id": "o_e",
+        "words": ["cut", "cute", "cube", "tube", "tune", "dune"],
+        "extra_tiles": ["magic_e", "b", "m"],
+    },
+    # Chapter 2 — Unit 7 (ck & Floss ll/ss/ff)
+    "u7_l1": {
+        "chain_id": "u7_chain_1",
+        "skill_id": "ck_floss",
+        "words": ["duck", "buck", "back", "pack", "pick", "chick"],
+        "extra_tiles": ["ck", "ch", "sh"],
+    },
+    "u7_l2": {
+        "chain_id": "u7_chain_2",
+        "skill_id": "ck_floss",
+        "words": ["bell", "shell", "sell", "well", "will", "hill"],
+        "extra_tiles": ["ll", "sh", "ch"],
+    },
+    "u7_l3": {
+        "chain_id": "u7_chain_3",
+        "skill_id": "ck_floss",
+        "words": ["fill", "hill", "hiss", "miss", "moss", "boss"],
+        "extra_tiles": ["ss", "ff", "d"],
+    },
+    # Chapter 2 — Unit 8 (wh & ng)
+    "u8_l1": {
+        "chain_id": "u8_chain_1",
+        "skill_id": "wh_ng",
+        "words": ["hip", "whip", "chip", "ship", "shin", "thin"],
+        "extra_tiles": ["wh", "ch", "sh", "th"],
+    },
+    "u8_l2": {
+        "chain_id": "u8_chain_2",
+        "skill_id": "wh_ng",
+        "words": ["ring", "king", "wing", "sing", "song", "long"],
+        "extra_tiles": ["ng", "wh", "th"],
+    },
+    "u8_l3": {
+        "chain_id": "u8_chain_3",
+        "skill_id": "wh_ng",
+        "words": ["bang", "rang", "sang", "song", "long", "gong"],
+        "extra_tiles": ["ng", "wh", "b", "d"],
     },
 }
 
@@ -838,6 +968,82 @@ WORD_DOORS_BY_NODE: dict[str, list[WordDoorSpec]] = {
         WordDoorSpec("th", "moth", (("mop", "th->p"), ("pot", "th->t"))),
         WordDoorSpec("ch", "rich", (("dish", "ch->sh"), ("rip", "ch->p"))),
     ],
+    # Chapter 2 — Unit 5 (i_e)
+    "u5_l1": [
+        WordDoorSpec("i_e", "kite", (("kit", "i_e->i"), ("bite", "k->b"))),
+        WordDoorSpec("i_e", "bike", (("bit", "i_e->i"), ("bake", "i_e->a_e"))),
+        WordDoorSpec("i_e", "bite", (("bit", "i_e->i"), ("kite", "b->k"))),
+        WordDoorSpec("cvc_bd", "dig", (("big", "d->b"), ("dog", "i->o"))),
+    ],
+    "u5_l2": [
+        WordDoorSpec("i_e", "ride", (("rid", "i_e->i"), ("hide", "r->h"))),
+        WordDoorSpec("i_e", "hide", (("hid", "i_e->i"), ("hive", "d->v"))),
+        WordDoorSpec("i_e", "shine", (("shin", "i_e->i"), ("chin", "sh->ch"))),
+        WordDoorSpec("ch", "chop", (("shop", "ch->sh"), ("chip", "o->i"))),
+    ],
+    "u5_l3": [
+        WordDoorSpec("i_e", "pine", (("pin", "i_e->i"), ("fine", "p->f"))),
+        WordDoorSpec("i_e", "five", (("fin", "i_e->i"), ("hive", "f->h"))),
+        WordDoorSpec("i_e", "dime", (("dim", "i_e->i"), ("time", "d->t"))),
+        WordDoorSpec("cvc_bd", "bad", (("dad", "b->d"), ("bed", "a->e"))),
+    ],
+    # Chapter 2 — Unit 6 (o_e & u_e)
+    "u6_l1": [
+        WordDoorSpec("o_e", "hope", (("hop", "o_e->o"), ("rope", "h->r"))),
+        WordDoorSpec("o_e", "rope", (("rob", "o_e->o"), ("hope", "r->h"))),
+        WordDoorSpec("o_e", "bone", (("box", "o_e->o"), ("cone", "b->c"))),
+        WordDoorSpec("cvc_bd", "bed", (("bad", "e->a"), ("red", "b->r"))),
+    ],
+    "u6_l2": [
+        WordDoorSpec("o_e", "rose", (("rod", "o_e->o"), ("nose", "r->n"))),
+        WordDoorSpec("o_e", "cone", (("cot", "o_e->o"), ("bone", "c->b"))),
+        WordDoorSpec("o_e", "cove", (("cob", "o_e->o"), ("cave", "o_e->a_e"))),
+        WordDoorSpec("ch", "chin", (("shin", "ch->sh"), ("chip", "n->p"))),
+    ],
+    "u6_l3": [
+        WordDoorSpec("o_e", "cube", (("cub", "u_e->u"), ("tube", "c->t"))),
+        WordDoorSpec("o_e", "cute", (("cut", "u_e->u"), ("cube", "t->b"))),
+        WordDoorSpec("o_e", "tune", (("tub", "u_e->u"), ("dune", "t->d"))),
+        WordDoorSpec("o_e", "mule", (("mud", "u_e->u"), ("mole", "u_e->o_e"))),
+    ],
+    # Chapter 2 — Unit 7 (ck & Floss ll/ss/ff)
+    "u7_l1": [
+        WordDoorSpec("ck_floss", "duck", (("buck", "d->b"), ("dock", "u->o"))),
+        WordDoorSpec("ck_floss", "sock", (("lock", "s->l"), ("sack", "o->a"))),
+        WordDoorSpec("ck_floss", "chick", (("shack", "ch->sh"), ("thick", "ch->th"))),
+        WordDoorSpec("ck_floss", "back", (("pack", "b->p"), ("buck", "a->u"))),
+    ],
+    "u7_l2": [
+        WordDoorSpec("ck_floss", "bell", (("shell", "b->sh"), ("bill", "e->i"))),
+        WordDoorSpec("ck_floss", "shell", (("sell", "sh->s"), ("bell", "sh->b"))),
+        WordDoorSpec("ck_floss", "hill", (("fill", "h->f"), ("mill", "h->m"))),
+        WordDoorSpec("ck_floss", "well", (("bell", "w->b"), ("will", "e->i"))),
+    ],
+    "u7_l3": [
+        WordDoorSpec("ck_floss", "moss", (("boss", "m->b"), ("miss", "o->i"))),
+        WordDoorSpec("ck_floss", "puff", (("huff", "p->h"), ("cuff", "p->c"))),
+        WordDoorSpec("ck_floss", "mess", (("miss", "e->i"), ("less", "m->l"))),
+        WordDoorSpec("ck_floss", "rock", (("lock", "r->l"), ("rack", "o->a"))),
+    ],
+    # Chapter 2 — Unit 8 (wh & ng)
+    "u8_l1": [
+        WordDoorSpec("wh_ng", "whip", (("chip", "wh->ch"), ("ship", "wh->sh"))),
+        WordDoorSpec("wh_ng", "whale", (("tale", "wh->t"), ("while", "a_e->i_e"))),
+        WordDoorSpec("wh_ng", "white", (("bite", "wh->b"), ("kite", "wh->k"))),
+        WordDoorSpec("wh_ng", "when", (("then", "wh->th"), ("hen", "wh->h"))),
+    ],
+    "u8_l2": [
+        WordDoorSpec("wh_ng", "king", (("ring", "k->r"), ("wing", "k->w"))),
+        WordDoorSpec("wh_ng", "ring", (("sing", "r->s"), ("rang", "i->a"))),
+        WordDoorSpec("wh_ng", "thing", (("sing", "th->s"), ("king", "th->k"))),
+        WordDoorSpec("wh_ng", "hang", (("bang", "h->b"), ("rang", "h->r"))),
+    ],
+    "u8_l3": [
+        WordDoorSpec("wh_ng", "sing", (("song", "i->o"), ("wing", "s->w"))),
+        WordDoorSpec("wh_ng", "wing", (("king", "w->k"), ("win", "ng->n"))),
+        WordDoorSpec("wh_ng", "long", (("song", "l->s"), ("log", "ng->g"))),
+        WordDoorSpec("wh_ng", "song", (("sing", "o->i"), ("gong", "s->g"))),
+    ],
 }
 
 CONFUSION_TAG_LOOKUP: dict[tuple[str, str], str] = {}
@@ -1014,6 +1220,138 @@ SILLY_SENTENCES: list[dict[str, Any]] = [
         "text": "Then a thin chick hops in the bath!",
         "distractor_scenes": ["silly_u4_pam_path", "silly_u4_pip_math"],
     },
+    # Chapter 2 — Unit 5 (i_e)
+    {
+        "sentence_id": "s_u5_1",
+        "unit": 5,
+        "skill_id": "i_e",
+        "scene_id": "silly_u5_pam_kite",
+        "text": "Pam has a big red kite in a pine!",
+        "distractor_scenes": ["silly_u5_gus_bike", "silly_u5_pip_hive"],
+    },
+    {
+        "sentence_id": "s_u5_2",
+        "unit": 5,
+        "skill_id": "i_e",
+        "scene_id": "silly_u5_gus_bike",
+        "text": "Gus rides a big red bike on the path!",
+        "distractor_scenes": ["silly_u5_pam_kite", "silly_u5_fish_dime"],
+    },
+    {
+        "sentence_id": "s_u5_3",
+        "unit": 5,
+        "skill_id": "i_e",
+        "scene_id": "silly_u5_pip_hive",
+        "text": "Pip hides five rich cakes in a hive!",
+        "distractor_scenes": ["silly_u5_pam_kite", "silly_u5_fish_dime"],
+    },
+    {
+        "sentence_id": "s_u5_4",
+        "unit": 5,
+        "skill_id": "i_e",
+        "scene_id": "silly_u5_fish_dime",
+        "text": "A big fish shines a dime in a dish!",
+        "distractor_scenes": ["silly_u5_gus_bike", "silly_u5_pip_hive"],
+    },
+    # Chapter 2 — Unit 6 (o_e & u_e)
+    {
+        "sentence_id": "s_u6_1",
+        "unit": 6,
+        "skill_id": "o_e",
+        "scene_id": "silly_u6_gus_cone",
+        "text": "Gus has a big red cone in a cove!",
+        "distractor_scenes": ["silly_u6_pam_rose", "silly_u6_pip_bone"],
+    },
+    {
+        "sentence_id": "s_u6_2",
+        "unit": 6,
+        "skill_id": "o_e",
+        "scene_id": "silly_u6_pam_rose",
+        "text": "Pam has a red rose on a cute mule!",
+        "distractor_scenes": ["silly_u6_gus_cone", "silly_u6_mim_tune"],
+    },
+    {
+        "sentence_id": "s_u6_3",
+        "unit": 6,
+        "skill_id": "o_e",
+        "scene_id": "silly_u6_pip_bone",
+        "text": "Pip digs up a big bone by a pole!",
+        "distractor_scenes": ["silly_u6_gus_cone", "silly_u6_mim_tune"],
+    },
+    {
+        "sentence_id": "s_u6_4",
+        "unit": 6,
+        "skill_id": "o_e",
+        "scene_id": "silly_u6_mim_tune",
+        "text": "Mim has a fun tune on a big cube!",
+        "distractor_scenes": ["silly_u6_pam_rose", "silly_u6_pip_bone"],
+    },
+    # Chapter 2 — Unit 7 (ck & Floss ll/ss/ff)
+    {
+        "sentence_id": "s_u7_1",
+        "unit": 7,
+        "skill_id": "ck_floss",
+        "scene_id": "silly_u7_duck_sock",
+        "text": "A cute duck has a red sock on a rock!",
+        "distractor_scenes": ["silly_u7_pam_bell", "silly_u7_gus_moss"],
+    },
+    {
+        "sentence_id": "s_u7_2",
+        "unit": 7,
+        "skill_id": "ck_floss",
+        "scene_id": "silly_u7_pam_bell",
+        "text": "Pam taps a big bell on top of a hill!",
+        "distractor_scenes": ["silly_u7_duck_sock", "silly_u7_pip_puff"],
+    },
+    {
+        "sentence_id": "s_u7_3",
+        "unit": 7,
+        "skill_id": "ck_floss",
+        "scene_id": "silly_u7_gus_moss",
+        "text": "Gus sits on thick moss by a well!",
+        "distractor_scenes": ["silly_u7_duck_sock", "silly_u7_pip_puff"],
+    },
+    {
+        "sentence_id": "s_u7_4",
+        "unit": 7,
+        "skill_id": "ck_floss",
+        "scene_id": "silly_u7_pip_puff",
+        "text": "Pip makes a big puff in a shell!",
+        "distractor_scenes": ["silly_u7_pam_bell", "silly_u7_gus_moss"],
+    },
+    # Chapter 2 — Unit 8 (wh & ng)
+    {
+        "sentence_id": "s_u8_1",
+        "unit": 8,
+        "skill_id": "wh_ng",
+        "scene_id": "silly_u8_whale_ring",
+        "text": "A big white whale has a cute ring!",
+        "distractor_scenes": ["silly_u8_duck_king", "silly_u8_pip_wing"],
+    },
+    {
+        "sentence_id": "s_u8_2",
+        "unit": 8,
+        "skill_id": "wh_ng",
+        "scene_id": "silly_u8_duck_king",
+        "text": "A cute duck is a king with a gong!",
+        "distractor_scenes": ["silly_u8_whale_ring", "silly_u8_gus_bang"],
+    },
+    {
+        "sentence_id": "s_u8_3",
+        "unit": 8,
+        "skill_id": "wh_ng",
+        "scene_id": "silly_u8_pip_wing",
+        "text": "Pip sings a long song on a big wing!",
+        "distractor_scenes": ["silly_u8_whale_ring", "silly_u8_gus_bang"],
+    },
+    {
+        "sentence_id": "s_u8_4",
+        "unit": 8,
+        "skill_id": "wh_ng",
+        "scene_id": "silly_u8_gus_bang",
+        "text": "Gus bangs a big gong when Mim sings!",
+        "distractor_scenes": ["silly_u8_duck_king", "silly_u8_pip_wing"],
+    },
 ]
 
 SILLY_BY_ID: dict[str, dict[str, Any]] = {s["sentence_id"]: s for s in SILLY_SENTENCES}
@@ -1032,6 +1370,18 @@ NODE_SILLY_IDS: dict[str, list[str]] = {
     "u4_l1": ["s_u4_1", "s_u4_2"],
     "u4_l2": ["s_u4_3", "s_u4_4"],
     "u4_l3": ["s_u4_1", "s_u4_4"],
+    "u5_l1": ["s_u5_1", "s_u5_2"],
+    "u5_l2": ["s_u5_3", "s_u5_4"],
+    "u5_l3": ["s_u5_1", "s_u5_4"],
+    "u6_l1": ["s_u6_1", "s_u6_2"],
+    "u6_l2": ["s_u6_3", "s_u6_4"],
+    "u6_l3": ["s_u6_2", "s_u6_4"],
+    "u7_l1": ["s_u7_1", "s_u7_2"],
+    "u7_l2": ["s_u7_3", "s_u7_4"],
+    "u7_l3": ["s_u7_1", "s_u7_3"],
+    "u8_l1": ["s_u8_1", "s_u8_2"],
+    "u8_l2": ["s_u8_3", "s_u8_4"],
+    "u8_l3": ["s_u8_1", "s_u8_4"],
 }
 
 
@@ -1126,6 +1476,59 @@ MINI_BOOKS: list[dict[str, Any]] = [
             "Pip, Pam, Gus, Mim, and the chick hop on that path! Much fun!",
         ],
     },
+    # Chapter 2 Mini-Books
+    {
+        "book_id": "book_u5",
+        "title": "A Kite in the Pine",
+        "unit": 5,
+        "skill_id": "i_e",
+        "pages": [
+            "Pam and Pip ride a big red bike on the path.",
+            "Gus has a fine red kite. The kite shines!",
+            "The big kite hides up in a fine pine!",
+            "Mim has five cakes and a dime on a dish.",
+            "Pam, Pip, Gus, and Mim dine with that kite! Much fun!",
+        ],
+    },
+    {
+        "book_id": "book_u6",
+        "title": "The Rose in the Cove",
+        "unit": 6,
+        "skill_id": "o_e",
+        "pages": [
+            "Pam and Mim hike on a path to the cove.",
+            "A cute mole sits in a hole by a rose!",
+            "Gus has a big rope and a red cone.",
+            "Pip taps a cube and hums a fun tune!",
+            "Pam, Pip, Gus, and the cute mole joke in the cove! Yum!",
+        ],
+    },
+    {
+        "book_id": "book_u7",
+        "title": "The Duck and the Bell",
+        "unit": 7,
+        "skill_id": "ck_floss",
+        "pages": [
+            "A cute duck sits on a big rock by the hill.",
+            "The duck has a red sock and a fun shell!",
+            "Gus and Mim hike up the hill to a well.",
+            "Pip picks up a big bell on the moss.",
+            "The duck, Pip, Pam, Gus, and Mim toss a puff! Much fun!",
+        ],
+    },
+    {
+        "book_id": "book_u8",
+        "title": "A Song on the Wing",
+        "unit": 8,
+        "skill_id": "wh_ng",
+        "pages": [
+            "A big white whale waves in the cove when Pam sings!",
+            "Pip has a fine ring on a long wing.",
+            "A cute duck is a king with a red cape!",
+            "Gus and Mim bang a big gong and sing a fun song.",
+            "Pam, Pip, Gus, Mim, and the whale sing! A fine thing!",
+        ],
+    },
 ]
 BOOK_BY_ID: dict[str, dict[str, Any]] = {b["book_id"]: b for b in MINI_BOOKS}
 
@@ -1171,7 +1574,7 @@ def build_book_payload(
 
 
 def _has_strict_cvc_or_cve_shape(segments: list[dict[str, Any]], unit: int) -> bool:
-    """Verify strict <=1 onset consonant/digraph + vowel/(a_e) + <=1 coda consonant/digraph."""
+    """Verify strict <=1 onset consonant/digraph + vowel/(a_e/i_e/o_e/u_e) + <=1 coda consonant/digraph."""
     allowed = DRILL_GRAPHEMES_BY_UNIT[unit]
     if not segments:
         return False
@@ -1190,7 +1593,7 @@ def _has_strict_cvc_or_cve_shape(segments: list[dict[str, Any]], unit: int) -> b
         return False
 
     if segments[v_idx]["kind"] == "long_vowel_target":
-        # Must be a_e: [a_e_vowel, single_consonant, silent_e]
+        # Must be CVe: [long_vowel_target, single_consonant, silent_e]
         tail = segments[v_idx:]
         return (
             len(tail) == 3
@@ -1275,12 +1678,12 @@ def get_all_curriculum_words() -> list[str]:
 
 def validate_curriculum() -> dict[str, Any]:
     """Validate book word counts, strict L55 decodability, segment integrity, and 1-grapheme chains."""
-    if len(NODES) != 16:
-        raise ValueError(f"Expected 16 map nodes, got {len(NODES)}")
-    if len(SILLY_SENTENCES) != 16:
-        raise ValueError(f"Expected 16 silly sentences, got {len(SILLY_SENTENCES)}")
-    if len(MINI_BOOKS) != 4:
-        raise ValueError(f"Expected 4 mini-books, got {len(MINI_BOOKS)}")
+    if len(NODES) != 32:
+        raise ValueError(f"Expected 32 map nodes, got {len(NODES)}")
+    if len(SILLY_SENTENCES) != 32:
+        raise ValueError(f"Expected 32 silly sentences, got {len(SILLY_SENTENCES)}")
+    if len(MINI_BOOKS) != 8:
+        raise ValueError(f"Expected 8 mini-books, got {len(MINI_BOOKS)}")
     if len(STICKERS) != 8 or len(PROPS) != 4 or len(COMPANIONS) != 4:
         raise ValueError("Canonical reward/companion counts mismatch CONTRACT.md")
 
@@ -1339,7 +1742,7 @@ def validate_curriculum() -> dict[str, Any]:
             if "".join(s["text"] for s in wt["segments"]) != tok["word"]:
                 raise ValueError(f"Segment join mismatch in silly sentence {entry['sentence_id']}")
 
-    # Check Switch-It chains: strict L55 decodability (no ck/ll/blends), 1-grapheme edits, magic_e rules
+    # Check Switch-It chains: strict L55 decodability, 1-grapheme edits, magic_e rules
     chain_stats: dict[str, int] = {}
     for node_id in RAW_SWITCH_IT_CHAINS:
         unit = NODE_BY_ID[node_id]["unit"]
@@ -1358,13 +1761,13 @@ def validate_curriculum() -> dict[str, Any]:
                 raise ValueError(f"First step of {node_id} must have changed_index=None")
             if idx > 0 and step["changed_index"] is None:
                 raise ValueError(f"Step {idx} of {node_id} missing changed_index")
-            if unit == 2:
+            if unit in (2, 5, 6):
                 for tile in step["tile_bank"]:
                     if tile["audio_url"] and tile["audio_url"].startswith("/api/media/audio/phonemes/e.mp3"):
-                        raise ValueError(f"Unit 2 tile_bank leaked short phonemes/e.mp3 in {node_id}")
+                        raise ValueError(f"Unit {unit} tile_bank leaked short phonemes/e.mp3 in {node_id}")
         chain_stats[node_id] = len(steps)
 
-    # Check Word Doors strict L55 decodability (no ck/ll/blends)
+    # Check Word Doors strict L55 decodability
     door_count = 0
     for node_id, specs in WORD_DOORS_BY_NODE.items():
         unit = NODE_BY_ID[node_id]["unit"]

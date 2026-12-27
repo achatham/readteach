@@ -77,11 +77,20 @@ def normalize_signal_key(raw: str) -> str:
         "coda": "coda_attention",
         "final_consonant": "coda_attention",
         "a_e": "short_vs_long:a_e",
+        "i_e": "short_vs_long:i_e",
+        "o_e": "short_vs_long:o_e",
+        "u_e": "short_vs_long:u_e",
         "magic_e": "short_vs_long:a_e",
         "i_a_swap": "short_vowel:i_a_swap",
         "i_a": "short_vowel:i_a_swap",
         "sh": "digraph:sh",
         "ch": "digraph:ch",
+        "th": "digraph:th",
+        "wh": "digraph:wh",
+        "ng": "digraph:ng",
+        "ck": "digraph:ck",
+        "ck_floss": "digraph:ck",
+        "wh_ng": "digraph:wh",
         "hasty_tap": "hasty_tap_tendency",
     }
     if key in aliases:
@@ -92,6 +101,12 @@ def normalize_signal_key(raw: str) -> str:
         return "letter_discrim:b_d_g"
     if "coda" in key or "final" in key:
         return "coda_attention"
+    if "i_e" in key:
+        return "short_vs_long:i_e"
+    if "o_e" in key:
+        return "short_vs_long:o_e"
+    if "u_e" in key:
+        return "short_vs_long:u_e"
     if "a_e" in key or "magic" in key:
         return "short_vs_long:a_e"
     if "i_a" in key:
@@ -120,14 +135,24 @@ def infer_signal_category(signal_key: str) -> str:
 
 
 def signal_to_skill_id(signal_key: str) -> str | None:
-    """Map a signal_key to the coarse Chapter 1 skill_id when applicable."""
+    """Map a signal_key to the coarse phonics skill_id when applicable."""
     norm = normalize_signal_key(signal_key)
     if norm == "digraph:sh":
         return "sh"
     if norm == "digraph:ch":
         return "ch"
+    if norm == "digraph:th":
+        return "th"
+    if norm in {"digraph:wh", "digraph:ng"}:
+        return "wh_ng"
+    if norm in {"digraph:ck", "digraph:ll", "digraph:ss", "digraph:ff"}:
+        return "ck_floss"
     if norm == "short_vs_long:a_e":
         return "a_e"
+    if norm == "short_vs_long:i_e":
+        return "i_e"
+    if norm in {"short_vs_long:o_e", "short_vs_long:u_e"}:
+        return "o_e"
     if norm in {"letter_discrim:b_d_g", "coda_attention"} or norm.startswith("short_vowel:"):
         return "cvc_bd"
     return None

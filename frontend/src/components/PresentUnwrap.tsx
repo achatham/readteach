@@ -1129,15 +1129,18 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
                 {reward.name}
               </h2>
 
-              {completion.mastered && completion.next_node_id === null && (
-                <p
-                  data-testid="chapter-complete-banner"
-                  className="relative z-10 rounded-2xl border-2 border-amber-200 bg-amber-50/95 px-4 py-2 text-sm font-bold text-amber-900 shadow-sm"
-                >
-                  {completion.mastery_message ||
-                    "Chapter 1 Complete! You mastered all 4 magical realms!"}
-                </p>
-              )}
+              {completion.mastered &&
+                (completion.next_node_id === null || completion.node_id === "u4_show") && (
+                  <p
+                    data-testid="chapter-complete-banner"
+                    className="relative z-10 rounded-2xl border-2 border-amber-200 bg-amber-50/95 px-4 py-2 text-sm font-bold text-amber-900 shadow-sm"
+                  >
+                    {completion.mastery_message ||
+                      (completion.node_id === "u4_show"
+                        ? "Chapter 1 Complete! Land 2 is unlocked!"
+                        : "Chapter 2 Complete! You mastered every magical realm!")}
+                  </p>
+                )}
 
               {/* Soft shimmer highlight sweep */}
               <div

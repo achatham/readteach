@@ -1068,16 +1068,19 @@ def test_tts_fricative_lead_in_and_canonical_media_urls() -> None:
 
 
 def test_showtime_auto_rating_masters_final_node(isolated_env) -> None:
-    """Completing a 5-page Showtime book with adult_rating='auto' must master u4_show and mark Chapter 1 complete."""
+    """Already-read Showtime book offers quick 1-tap claim, unlocks Land 2 (u5_l1), and Chapter 2 finale completes cleanly."""
     client: TestClient = isolated_env["client"]
 
-    # Unlock all nodes up to the final node u4_show
-    resp = client.post("/api/profiles/reader/lab/skills/th", json={"unlock_all": True})
-    assert resp.status_code == 200
+    # Unlock all nodes up to u4_show (keep u5_l1 locked initially to verify unlocking)
+    from backend.db import ORDERED_NODE_IDS
+    for nid in ORDERED_NODE_IDS[:16]:
+        resp = client.post("/api/profiles/reader/lab/skills/th", json={"unlock_node_id": nid})
+        assert resp.status_code == 200
 
     st = client.post("/api/profiles/reader/lessons/u4_show/start").json()
     assert st["node_type"] == "showtime"
     assert st["book"]["book_id"] == "book_u4"
+    assert st["ready_to_claim_reward"] is False
     assert len(st["book"]["pages"]) == 5
 
     for pg in st["book"]["pages"]:
@@ -1094,12 +1097,17 @@ def test_showtime_auto_rating_masters_final_node(isolated_env) -> None:
         )
         assert pg_resp.status_code == 200
 
+    # Re-opening u4_show before completing must offer quick 1-tap reward claim!
+    st_claim = client.post("/api/profiles/reader/lessons/u4_show/start").json()
+    assert st_claim["ready_to_claim_reward"] is True
+
+    # One-tap claim completes u4_show without logging any new pages and unlocks Land 2 (u5_l1)
     comp = client.post(
         "/api/profiles/reader/lessons/u4_show/complete",
         json={
-            "session_id": st["session_id"],
+            "session_id": st_claim["session_id"],
             "completion_mode": "auto",
-            "items_completed": 5,
+            "items_completed": 0,
             "items_total": 5,
         },
     ).json()
@@ -1107,13 +1115,37 @@ def test_showtime_auto_rating_masters_final_node(isolated_env) -> None:
     assert comp["advanced"] is True
     assert comp["effort_reward"] is False
     assert comp["stars_earned"] == 1
-    assert comp["next_node_id"] is None
+    assert comp["next_node_id"] == "u5_l1"
     assert comp["reward"]["reward_type"] == "book_trophy"
     assert "Chapter 1 Complete" in comp["mastery_message"]
 
-    # Verify u4_show is marked completed on the map and book_u4 is unlocked
+    # Verify u4_show is completed, u5_l1 (Land 2) is unlocked, and book_u4 is unlocked
     map_data = client.get("/api/profiles/reader/map").json()
-    u4_node = next(n for n in map_data["nodes"] if n["node_id"] == "u4_show")
-    assert u4_node["status"] == "completed"
+    nodes_by_id = {n["node_id"]: n for n in map_data["nodes"]}
+    assert nodes_by_id["u4_show"]["status"] == "completed"
+    assert nodes_by_id["u5_l1"]["status"] == "unlocked"
     u4_book = next(b for b in map_data["books"] if b["book_id"] == "book_u4")
     assert u4_book["unlocked"] is True
+
+    # Verify Chapter 2 finale (u8_show) masters with next_node_id=None
+    client.post("/api/profiles/reader/lab/skills/wh_ng", json={"unlock_all": True})
+    st8 = client.post("/api/profiles/reader/lessons/u8_show/start").json()
+    for pg in st8["book"]["pages"]:
+        client.post(
+            "/api/profiles/reader/showtime/book_u8/page",
+            json={
+                "session_id": st8["session_id"],
+                "page_num": pg["page_num"],
+                "page_text": pg["text"],
+                "adult_rating": "auto",
+                "missed_words": [],
+                "skipped": False,
+            },
+        )
+    comp8 = client.post(
+        "/api/profiles/reader/lessons/u8_show/complete",
+        json={"session_id": st8["session_id"], "completion_mode": "auto"},
+    ).json()
+    assert comp8["mastered"] is True
+    assert comp8["next_node_id"] is None
+    assert "Chapter 2 Complete" in comp8["mastery_message"]

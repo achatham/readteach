@@ -593,10 +593,10 @@ def test_full_firestore_api_roundtrip(cloud_env, monkeypatch: pytest.MonkeyPatch
 
     # 2. World Map & Reward Videos
     mp = client.get("/api/profiles/reader/map").json()
-    assert len(mp["nodes"]) == 16
+    assert len(mp["nodes"]) == 32
     assert mp["nodes"][0]["status"] == "unlocked"
     assert mp["nodes"][1]["status"] == "locked"
-    assert len(mp["skills"]) == 5
+    assert len(mp["skills"]) == 9
     assert len(mp["stickers"]) >= 1
 
     rv = client.get("/api/profiles/reader/reward-videos").json()
@@ -761,7 +761,7 @@ def test_full_firestore_api_roundtrip(cloud_env, monkeypatch: pytest.MonkeyPatch
 
     # Books endpoint
     books = client.get("/api/profiles/reader/books").json()["books"]
-    assert len(books) == 4
+    assert len(books) == 8
     assert client.get("/api/books/book_u1?child_id=reader").status_code == 200
 
     # Mock Gemini Judge to verify audio clip read from GCS + judged=1 + signal/SRS/playlist sync

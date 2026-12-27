@@ -73,6 +73,25 @@ const NODE_COORDS: { x: number; y: number }[] = [
   { x: 95, y: 34 },
 ];
 
+const CHAPTER_BACKDROPS: Array<
+  Array<{ img: string; tint: string }>
+> = [
+  // Land 1 (Chapter 1 — Units 1-4)
+  [
+    { img: "/api/media/art/realms/realm_1.png", tint: "from-sky-200/35 via-transparent to-emerald-950/15" },
+    { img: "/api/media/art/realms/realm_2.png", tint: "from-pink-200/35 via-transparent to-purple-950/15" },
+    { img: "/api/media/art/realms/realm_3.png", tint: "from-indigo-200/35 via-transparent to-amber-950/15" },
+    { img: "/api/media/art/realms/realm_4.png", tint: "from-teal-200/35 via-transparent to-emerald-950/15" },
+  ],
+  // Land 2 (Chapter 2 — Units 5-8)
+  [
+    { img: "/api/media/art/realms/realm_5.png", tint: "from-sky-300/30 via-transparent to-indigo-950/15" },
+    { img: "/api/media/art/realms/realm_6.png", tint: "from-rose-200/35 via-transparent to-cyan-950/15" },
+    { img: "/api/media/art/realms/realm_7.png", tint: "from-amber-200/30 via-transparent to-emerald-950/15" },
+    { img: "/api/media/art/realms/realm_8.png", tint: "from-violet-200/35 via-transparent to-amber-950/15" },
+  ],
+];
+
 const DANCE_OPTIONS: DanceStyle[] = ["rainbow_twirl", "muppet_wiggle", "fairy_spin"];
 
 export const WorldMap: React.FC<WorldMapProps> = ({
@@ -158,11 +177,55 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     };
   }, []);
 
-  const nodes = mapData.nodes;
+  const allNodes = mapData.nodes;
+  const chapterCount = Math.max(1, Math.ceil(allNodes.length / 16));
+  const land2Nodes = useMemo(() => allNodes.slice(16, 32), [allNodes]);
+  const land2Unlocked = useMemo(
+    () => land2Nodes.some((n) => n.status !== "locked"),
+    [land2Nodes]
+  );
+  const land1Completed = useMemo(
+    () => allNodes.slice(0, 16).length === 16 && allNodes.slice(0, 16).every((n) => n.status === "completed"),
+    [allNodes]
+  );
+  const defaultChapter = useMemo(() => {
+    if (chapterCount <= 1) return 0;
+    const firstUnlocked = allNodes.findIndex((n) => n.status === "unlocked");
+    if (firstUnlocked >= 16) return 1;
+    if (firstUnlocked >= 0) return 0;
+    return land2Unlocked ? 1 : 0;
+  }, [allNodes, chapterCount, land2Unlocked]);
+
+  const [selectedChapter, setSelectedChapter] = useState<number>(defaultChapter);
+  const prevLand2UnlockedRef = useRef<boolean>(land2Unlocked);
+  const prevChildIdRef = useRef<string>(activeChildId);
+
+  useEffect(() => {
+    if (prevChildIdRef.current !== activeChildId) {
+      prevChildIdRef.current = activeChildId;
+      setSelectedChapter(defaultChapter);
+    } else if (!prevLand2UnlockedRef.current && land2Unlocked) {
+      setSelectedChapter(1);
+    }
+    prevLand2UnlockedRef.current = land2Unlocked;
+  }, [activeChildId, defaultChapter, land2Unlocked]);
+
+  const safeChapter = Math.max(0, Math.min(chapterCount - 1, selectedChapter));
+  const nodes = useMemo(
+    () => allNodes.slice(safeChapter * 16, (safeChapter + 1) * 16),
+    [allNodes, safeChapter]
+  );
+  const activeBackdrops = CHAPTER_BACKDROPS[safeChapter] ?? CHAPTER_BACKDROPS[0];
+
   const currentActiveNodeIdx = useMemo(() => {
     const firstUnlocked = nodes.findIndex((n) => n.status === "unlocked");
     if (firstUnlocked >= 0) return firstUnlocked;
-    return Math.max(0, nodes.length - 1);
+    let lastCompleted = -1;
+    nodes.forEach((n, idx) => {
+      if (n.status === "completed") lastCompleted = idx;
+    });
+    if (lastCompleted >= 0) return lastCompleted;
+    return 0;
   }, [nodes]);
 
   const pathD = useMemo(() => {
@@ -410,38 +473,16 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       {/* 4 Illustrated Realm Backdrops blended side-by-side with soft feathered seams */}
       <div className="pointer-events-none absolute inset-0">
         <div className="grid h-full w-full grid-cols-4 opacity-80">
-          <div className="relative overflow-hidden">
-            <img
-              src="/api/media/art/realms/realm_1.png"
-              alt=""
-              className="h-full w-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-sky-200/35 via-transparent to-emerald-950/15" />
-          </div>
-          <div className="relative overflow-hidden">
-            <img
-              src="/api/media/art/realms/realm_2.png"
-              alt=""
-              className="h-full w-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-pink-200/35 via-transparent to-purple-950/15" />
-          </div>
-          <div className="relative overflow-hidden">
-            <img
-              src="/api/media/art/realms/realm_3.png"
-              alt=""
-              className="h-full w-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-indigo-200/35 via-transparent to-amber-950/15" />
-          </div>
-          <div className="relative overflow-hidden">
-            <img
-              src="/api/media/art/realms/realm_4.png"
-              alt=""
-              className="h-full w-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-teal-200/35 via-transparent to-emerald-950/15" />
-          </div>
+          {activeBackdrops.map((realm) => (
+            <div key={realm.img} className="relative overflow-hidden">
+              <img
+                src={realm.img}
+                alt=""
+                className="h-full w-full object-cover"
+              />
+              <div className={`absolute inset-0 bg-gradient-to-b ${realm.tint}`} />
+            </div>
+          ))}
         </div>
         <div
           aria-hidden="true"
@@ -673,19 +714,75 @@ export const WorldMap: React.FC<WorldMapProps> = ({
               </span>
             </button>
           )}
-        {nodes.length > 0 &&
-          nodes.every((n) => n.status === "completed") &&
+        {chapterCount > 1 &&
           !(
             onOpenPlacement &&
             activeChildId !== "sandbox" &&
             mapData.profile.placement_status !== "completed"
           ) && (
             <div
-              data-testid="chapter-complete-pill"
-              className="pointer-events-none absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 border-amber-200 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-4 py-1.5 text-xs font-extrabold text-[#2a2138] shadow-xl sm:text-sm"
+              data-testid="chapter-switcher"
+              className="absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border-2 border-white/90 bg-white/90 p-1 shadow-xl backdrop-blur-sm"
             >
-              <Star className="h-4 w-4 fill-[#2a2138] text-[#2a2138]" />
-              <span>Chapter 1 Complete! Replay any quest, read Bookshelf, or play Solo!</span>
+              <button
+                type="button"
+                data-testid="land-tab-1"
+                onClick={() => {
+                  soundFx.playTileTap();
+                  setSelectedChapter(0);
+                }}
+                className={`tactile-btn flex h-10 items-center gap-1.5 rounded-full px-4 text-xs font-extrabold transition-all sm:text-sm ${
+                  safeChapter === 0
+                    ? "bg-gradient-to-r from-emerald-400 to-teal-500 text-white shadow"
+                    : "text-[#4b3f5e] hover:bg-amber-50"
+                }`}
+              >
+                {land1Completed && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                <span>Land 1</span>
+              </button>
+              <button
+                type="button"
+                data-testid="land-tab-2"
+                onClick={() => {
+                  if (!land2Unlocked) {
+                    soundFx.playOopsTone();
+                    setCompanionBubble("Finish Land 1 to unlock Land 2!");
+                    if (soloBubbleTimerRef.current !== null) {
+                      window.clearTimeout(soloBubbleTimerRef.current);
+                    }
+                    soloBubbleTimerRef.current = window.setTimeout(() => {
+                      setCompanionBubble(null);
+                    }, 3000);
+                    return;
+                  }
+                  soundFx.playSuccessChime();
+                  setSelectedChapter(1);
+                }}
+                className={`tactile-btn flex h-10 items-center gap-1.5 rounded-full px-4 text-xs font-extrabold transition-all sm:text-sm ${
+                  safeChapter === 1
+                    ? "bg-gradient-to-r from-fuchsia-500 via-pink-500 to-amber-400 text-white shadow"
+                    : land2Unlocked
+                      ? "animate-pulse bg-gradient-to-r from-amber-300 to-pink-400 text-[#2a2138] shadow"
+                      : "bg-slate-100 text-slate-400"
+                }`}
+              >
+                {!land2Unlocked ? (
+                  <Lock className="h-3.5 w-3.5" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                <span>Land 2</span>
+              </button>
+            </div>
+          )}
+        {allNodes.length > 0 &&
+          allNodes.every((n) => n.status === "completed") && (
+            <div
+              data-testid="chapter-complete-pill"
+              className="pointer-events-none absolute left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border-2 border-amber-200 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-3.5 py-1 text-xs font-extrabold text-[#2a2138] shadow-lg"
+            >
+              <Star className="h-3.5 w-3.5 fill-[#2a2138] text-[#2a2138]" />
+              <span>All Chapters Complete!</span>
             </div>
           )}
         {/* "Together" Duo Pill near the Trail (Trail + Word Cards) */}

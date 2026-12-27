@@ -57,6 +57,10 @@ const SKILL_LABELS: Record<string, string> = {
   a_e: "Magic-e (a_e)",
   ch: "Digraph ch",
   th: "Digraph th",
+  i_e: "Magic-e (i_e)",
+  o_e: "Magic-e (o_e & u_e)",
+  ck_floss: "ck & Double Endings",
+  wh_ng: "wh & -ng",
 };
 
 function pickRecorderMimeType(): string {

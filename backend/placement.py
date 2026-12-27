@@ -213,6 +213,10 @@ class PlacementSkillEstimatesMapSchema(BaseModel):
     a_e: PlacementSkillEstimateSchema | None = None
     ch: PlacementSkillEstimateSchema | None = None
     th: PlacementSkillEstimateSchema | None = None
+    i_e: PlacementSkillEstimateSchema | None = None
+    o_e: PlacementSkillEstimateSchema | None = None
+    ck_floss: PlacementSkillEstimateSchema | None = None
+    wh_ng: PlacementSkillEstimateSchema | None = None
 
 
 class PlacementOpeningSentenceSchema(BaseModel):
@@ -330,6 +334,12 @@ def _pick_fallback_sentence(
 
 def _default_skill_estimates(estimated_level: int) -> dict[str, dict[str, Any]]:
     lvl = max(1, min(6, int(estimated_level)))
+    ch2_upcoming = {
+        "i_e": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Chapter 2 Magic-e unit."},
+        "o_e": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Chapter 2 Magic-e unit."},
+        "ck_floss": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Chapter 2 ending unit."},
+        "wh_ng": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Chapter 2 digraph unit."},
+    }
     if lvl <= 1:
         return {
             "cvc_bd": {"mastery_score": 0.45, "scaffold_level": 3, "note": "Building CVC fluency."},
@@ -337,6 +347,7 @@ def _default_skill_estimates(estimated_level: int) -> dict[str, dict[str, Any]]:
             "a_e": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Will introduce after digraphs."},
             "ch": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Upcoming unit."},
             "th": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Upcoming unit."},
+            **ch2_upcoming,
         }
     if lvl == 2:
         return {
@@ -345,6 +356,7 @@ def _default_skill_estimates(estimated_level: int) -> dict[str, dict[str, Any]]:
             "a_e": {"mastery_score": 0.15, "scaffold_level": 3, "note": "Upcoming unit."},
             "ch": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Upcoming unit."},
             "th": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Upcoming unit."},
+            **ch2_upcoming,
         }
     if lvl == 3:
         return {
@@ -353,6 +365,7 @@ def _default_skill_estimates(estimated_level: int) -> dict[str, dict[str, Any]]:
             "a_e": {"mastery_score": 0.25, "scaffold_level": 3, "note": "Ready to build Magic-e confidence."},
             "ch": {"mastery_score": 0.35, "scaffold_level": 3, "note": "Practice contrasting 'sh' and 'ch'."},
             "th": {"mastery_score": 0.20, "scaffold_level": 3, "note": "Will follow 'ch'."},
+            **ch2_upcoming,
         }
     if lvl == 4:
         return {
@@ -361,6 +374,10 @@ def _default_skill_estimates(estimated_level: int) -> dict[str, dict[str, Any]]:
             "a_e": {"mastery_score": 0.55, "scaffold_level": 2, "note": "Refining Magic-e (a_e) pattern."},
             "ch": {"mastery_score": 0.45, "scaffold_level": 2, "note": "Building 'ch' fluency."},
             "th": {"mastery_score": 0.25, "scaffold_level": 3, "note": "Next digraph unit."},
+            "i_e": {"mastery_score": 0.25, "scaffold_level": 3, "note": "Ready for Magic-e 'i_e' next."},
+            "o_e": {"mastery_score": 0.15, "scaffold_level": 3, "note": "Chapter 2 Magic-e unit."},
+            "ck_floss": {"mastery_score": 0.15, "scaffold_level": 3, "note": "Chapter 2 ending unit."},
+            "wh_ng": {"mastery_score": 0.10, "scaffold_level": 3, "note": "Chapter 2 digraph unit."},
         }
     return {
         "cvc_bd": {"mastery_score": 0.95, "scaffold_level": 0, "note": "Mastered CVC."},
@@ -368,6 +385,10 @@ def _default_skill_estimates(estimated_level: int) -> dict[str, dict[str, Any]]:
         "a_e": {"mastery_score": 0.82, "scaffold_level": 1, "note": "Comfortable with Magic-e."},
         "ch": {"mastery_score": 0.78, "scaffold_level": 1, "note": "Strong 'ch' decoding."},
         "th": {"mastery_score": 0.65, "scaffold_level": 2, "note": "Ready for 'th' and Chapter 2 stretch!"},
+        "i_e": {"mastery_score": 0.45, "scaffold_level": 2, "note": "Ready for Chapter 2 Magic-e 'i_e'."},
+        "o_e": {"mastery_score": 0.35, "scaffold_level": 3, "note": "Chapter 2 Magic-e 'o_e'/'u_e'."},
+        "ck_floss": {"mastery_score": 0.30, "scaffold_level": 3, "note": "Chapter 2 ck & double endings."},
+        "wh_ng": {"mastery_score": 0.25, "scaffold_level": 3, "note": "Chapter 2 wh & ng digraphs."},
     }
 
 
@@ -881,16 +902,20 @@ def submit_placement_turn(
     raw_skill_est = result.get("skill_estimates") or {}
     norm_skill_est: dict[str, dict[str, Any]] = {}
     defaults = _default_skill_estimates(estimated_level)
-    for sid, _, _ in INITIAL_SKILLS:
+    for sid, init_mastery, init_scaffold in INITIAL_SKILLS:
+        fallback_est = defaults.get(
+            sid,
+            {"mastery_score": init_mastery, "scaffold_level": init_scaffold, "note": "Upcoming unit."},
+        )
         entry = raw_skill_est.get(sid) if isinstance(raw_skill_est, dict) else None
         if isinstance(entry, dict):
             norm_skill_est[sid] = {
-                "mastery_score": round(max(0.0, min(1.0, float(entry.get("mastery_score", defaults[sid]["mastery_score"])))), 3),
-                "scaffold_level": max(0, min(3, int(entry.get("scaffold_level", defaults[sid]["scaffold_level"])))),
-                "note": str(entry.get("note") or defaults[sid]["note"]).strip(),
+                "mastery_score": round(max(0.0, min(1.0, float(entry.get("mastery_score", fallback_est["mastery_score"])))), 3),
+                "scaffold_level": max(0, min(3, int(entry.get("scaffold_level", fallback_est["scaffold_level"])))),
+                "note": str(entry.get("note") or fallback_est["note"]).strip(),
             }
         else:
-            norm_skill_est[sid] = defaults[sid]
+            norm_skill_est[sid] = fallback_est
 
     word_evals = result.get("word_evaluations") or []
     accent_notes = str(result.get("accent_notes") or "").strip()

@@ -991,6 +991,265 @@ def render_th_video(client, out_path: Path) -> None:
     _encode_video(draw_frame, stereo, out_path, "th")
 
 
+# ---------------------------------------------------------------------------
+# Episode 5: i_e.mp4 ("Magic E Makes I Say Ī!")
+# ---------------------------------------------------------------------------
+
+def render_ie_video(client, out_path: Path) -> None:
+    bg = _make_stage_backdrop((220, 242, 255), (242, 234, 255), (56, 134, 224))
+    spr_k = _make_letter_sprite("k", (245, 152, 34), font_size=195)
+    spr_i = _make_letter_sprite("i", (94, 108, 228), font_size=195)
+    spr_i_macron = _make_letter_sprite("ī", (228, 54, 134), font_size=195)
+    spr_t = _make_letter_sprite("t", (40, 174, 148), font_size=195)
+    spr_e = _make_letter_sprite("e", (148, 160, 184), font_size=150)
+    card_font = _load_font(86, bold=True)
+    title_font = _load_font(42, bold=True)
+
+    cue_1 = _ensure_cue_mp3(client, "ie_cue_1", "Here comes Magic E!")
+    cue_2 = _ensure_cue_mp3(client, "ie_cue_2", "Magic E makes I say its name! I!")
+
+    def draw_frame(idx: int) -> Image.Image:
+        t = idx / FPS
+        frame = bg.copy()
+        draw = ImageDraw.Draw(frame)
+        _draw_twinkle_stars(draw, t, seed=55)
+
+        draw.rounded_rectangle([300, 24, 980, 90], radius=32, fill=(255, 252, 244), outline=(56, 134, 224), width=5)
+        draw.text((640, 57), "Magic e makes i say ī!", font=title_font, fill=(48, 42, 68), anchor="mm")
+
+        if t < 11.2:
+            magic_hit = t >= 6.8
+            shift = _ease_in_out((t - 3.6) / 1.2) * 85.0 if t >= 3.6 else 0.0
+            cx_k, cx_i, cx_t = 440 - shift, 640 - shift, 840 - shift
+            u_k = _ease_out_back(t / 0.5)
+            u_i = _ease_out_back((t - 0.5) / 0.5) if t >= 0.5 else 0.0
+            u_t = _ease_out_back((t - 1.0) / 0.5) if t >= 1.0 else 0.0
+            if u_k > 0.01:
+                _paste_character_letter(frame, spr_k, cx_k, 430 - (1.0 - u_k) * 160)
+            if u_i > 0.01:
+                bounce = abs(math.sin((t - 6.8) * 6.0)) * 24.0 if magic_hit else 0.0
+                _paste_character_letter(frame, spr_i_macron if magic_hit else spr_i, cx_i, 430 - bounce - (1.0 - u_i) * 160, mouth_open=0.7 if (6.8 <= t <= 9.2) else 0.0)
+            if u_t > 0.01:
+                _paste_character_letter(frame, spr_t, cx_t, 430 - (1.0 - u_t) * 160)
+            if t >= 3.6:
+                fly_u = _ease_out_back((t - 3.6) / 1.6)
+                ex = 1190 + (910 - 1190) * fly_u
+                ey = 160 + (440 - 160) * fly_u - math.sin(fly_u * math.pi) * 85.0
+                _paste_character_letter(frame, spr_e, ex, ey, alpha=0.72 if magic_hit else 1.0, look_dx=-0.8)
+            if t >= 6.05:
+                _draw_dotted_magic_arc(draw, 910, cx_i, 330, (t - 6.05) / 0.85, color=(255, 198, 52))
+        else:
+            _paste_character_letter(frame, spr_i_macron, 265, 360 - abs(math.sin(t * 5.0)) * 14.0, scale_x=0.92, scale_y=0.92)
+            _paste_character_letter(frame, spr_e, 415, 385, scale_x=0.76, scale_y=0.76, alpha=0.72)
+            _draw_dotted_magic_arc(draw, 415, 265, 285, 1.0, color=(255, 198, 52))
+            if t < 13.1:
+                u = _ease_out_back((t - 11.2) / 0.4)
+                _draw_word_card(frame, card_font, "bike", (1, 2), 880, 420, scale=u, accent=(228, 54, 134), macron_idx=1)
+            else:
+                u = _ease_out_back((t - 13.1) / 0.4)
+                _draw_word_card(frame, card_font, "pine", (1, 2), 880, 420, scale=u, accent=(40, 174, 148), macron_idx=1)
+        return frame
+
+    notes = [523.25, 659.25, 783.99, 1046.50, 783.99, 659.25, 587.33, 523.25]
+    sfx = [(0.05, _synth_boing(280, 520), -0.4), (3.65, _synth_sparkle(740.0), 0.5), (6.80, _synth_sparkle(987.77), 0.0)]
+    voices = [
+        (1.65, AUDIO_DIR / "words" / "kit.mp3"),
+        (3.70, cue_1),
+        (6.25, cue_2),
+        (10.35, AUDIO_DIR / "words" / "kite.mp3"),
+        (11.45, AUDIO_DIR / "words" / "bike.mp3"),
+        (13.30, AUDIO_DIR / "words" / "pine.mp3"),
+    ]
+    stereo = _mix_stereo_track(notes, sfx, voices)
+    _encode_video(draw_frame, stereo, out_path, "i_e")
+
+
+# ---------------------------------------------------------------------------
+# Episode 6: o_e.mp4 ("Magic E Makes O Say Ō & U Say Ū!")
+# ---------------------------------------------------------------------------
+
+def render_oe_video(client, out_path: Path) -> None:
+    bg = _make_stage_backdrop((255, 236, 244), (226, 248, 255), (218, 66, 132))
+    spr_h = _make_letter_sprite("h", (54, 166, 136), font_size=195)
+    spr_o = _make_letter_sprite("o", (245, 144, 34), font_size=195)
+    spr_o_macron = _make_letter_sprite("ō", (228, 54, 128), font_size=195)
+    spr_p = _make_letter_sprite("p", (68, 126, 224), font_size=195)
+    spr_e = _make_letter_sprite("e", (148, 160, 184), font_size=150)
+    card_font = _load_font(86, bold=True)
+    title_font = _load_font(40, bold=True)
+
+    cue_1 = _ensure_cue_mp3(client, "oe_cue_1", "Magic E makes O say O, and U say you!")
+
+    def draw_frame(idx: int) -> Image.Image:
+        t = idx / FPS
+        frame = bg.copy()
+        draw = ImageDraw.Draw(frame)
+        _draw_twinkle_stars(draw, t, seed=66)
+
+        draw.rounded_rectangle([240, 24, 1040, 90], radius=32, fill=(255, 252, 244), outline=(218, 66, 132), width=5)
+        draw.text((640, 57), "Magic e: hop → hope, cub → cube!", font=title_font, fill=(48, 42, 68), anchor="mm")
+
+        if t < 9.5:
+            magic_hit = t >= 5.2
+            shift = _ease_in_out((t - 2.6) / 1.2) * 85.0 if t >= 2.6 else 0.0
+            cx_h, cx_o, cx_p = 440 - shift, 640 - shift, 840 - shift
+            _paste_character_letter(frame, spr_h, cx_h, 430)
+            bounce = abs(math.sin((t - 5.2) * 6.0)) * 22.0 if magic_hit else 0.0
+            _paste_character_letter(frame, spr_o_macron if magic_hit else spr_o, cx_o, 430 - bounce, mouth_open=0.7 if (5.2 <= t <= 7.8) else 0.0)
+            _paste_character_letter(frame, spr_p, cx_p, 430)
+            if t >= 2.6:
+                fly_u = _ease_out_back((t - 2.6) / 1.5)
+                ex = 1190 + (910 - 1190) * fly_u
+                ey = 160 + (440 - 160) * fly_u - math.sin(fly_u * math.pi) * 80.0
+                _paste_character_letter(frame, spr_e, ex, ey, alpha=0.72 if magic_hit else 1.0, look_dx=-0.8)
+            if t >= 4.5:
+                _draw_dotted_magic_arc(draw, 910, cx_o, 330, (t - 4.5) / 0.8, color=(255, 198, 52))
+        else:
+            _paste_character_letter(frame, spr_o_macron, 245, 365 - abs(math.sin(t * 5.0)) * 12.0, scale_x=0.88, scale_y=0.88)
+            _paste_character_letter(frame, spr_e, 390, 390, scale_x=0.74, scale_y=0.74, alpha=0.72)
+            _draw_dotted_magic_arc(draw, 390, 245, 290, 1.0, color=(255, 198, 52))
+            if t < 11.4:
+                u = _ease_out_back((t - 9.5) / 0.4)
+                _draw_word_card(frame, card_font, "rose", (1, 2), 860, 415, scale=u, accent=(218, 66, 132), macron_idx=1)
+            elif t < 13.2:
+                u = _ease_out_back((t - 11.4) / 0.4)
+                _draw_word_card(frame, card_font, "cone", (1, 2), 860, 415, scale=u, accent=(245, 144, 34), macron_idx=1)
+            else:
+                u = _ease_out_back((t - 13.2) / 0.4)
+                _draw_word_card(frame, card_font, "cube", (1, 2), 860, 415, scale=u, accent=(106, 90, 205), macron_idx=1)
+        return frame
+
+    notes = [440.00, 523.25, 659.25, 783.99, 659.25, 587.33, 523.25, 440.00]
+    sfx = [(0.1, _synth_boing(260, 500), 0.0), (2.7, _synth_sparkle(740.0), 0.5), (5.2, _synth_sparkle(987.77), 0.0)]
+    voices = [
+        (0.80, AUDIO_DIR / "words" / "hop.mp3"),
+        (2.80, cue_1),
+        (7.80, AUDIO_DIR / "words" / "hope.mp3"),
+        (9.70, AUDIO_DIR / "words" / "rose.mp3"),
+        (11.60, AUDIO_DIR / "words" / "cone.mp3"),
+        (13.40, AUDIO_DIR / "words" / "cube.mp3"),
+    ]
+    stereo = _mix_stereo_track(notes, sfx, voices)
+    _encode_video(draw_frame, stereo, out_path, "o_e")
+
+
+# ---------------------------------------------------------------------------
+# Episode 7: ck_floss.mp4 ("C + K = Ck & Double Friends!")
+# ---------------------------------------------------------------------------
+
+def render_ck_floss_video(client, out_path: Path) -> None:
+    bg = _make_stage_backdrop((255, 248, 214), (222, 250, 236), (224, 140, 24))
+    spr_c = _make_letter_sprite("c", (245, 152, 34), font_size=205)
+    spr_k = _make_letter_sprite("k", (15, 138, 130), font_size=205)
+    spr_ck = _make_letter_sprite("ck", (15, 118, 110), font_size=205)
+    card_font = _load_font(86, bold=True)
+    title_font = _load_font(42, bold=True)
+
+    cue_1 = _ensure_cue_mp3(client, "ck_cue_1", "C and K team up to make one crisp sound! Double letters make one sound too!")
+
+    def draw_frame(idx: int) -> Image.Image:
+        t = idx / FPS
+        frame = bg.copy()
+        draw = ImageDraw.Draw(frame)
+        _draw_twinkle_stars(draw, t, seed=77)
+
+        draw.rounded_rectangle([290, 24, 990, 90], radius=32, fill=(255, 252, 244), outline=(15, 118, 110), width=5)
+        draw.text((640, 57), "ck, ll, ss, ff = One Team Sound!", font=title_font, fill=(48, 42, 68), anchor="mm")
+
+        if t < 5.5:
+            join = _ease_in_out((t - 2.6) / 2.2) if t >= 2.6 else 0.0
+            _paste_character_letter(frame, spr_c, 360 + join * 210, 410 - abs(math.sin(t * 6.5)) * 18.0, look_dx=0.8)
+            _paste_character_letter(frame, spr_k, 920 - join * 210, 410 - abs(math.sin(t * 6.5 + 1.0)) * 18.0, look_dx=-0.8)
+        elif t < 9.5:
+            bob = math.sin(t * 5.0) * 16.0
+            _paste_character_letter(frame, spr_ck, 640, 390 + bob, mouth_open=0.7 if int(t * 2) % 2 == 0 else 0.0)
+            _draw_tie_bar(draw, 505, 775, 515 + bob, color=(15, 118, 110))
+        else:
+            _paste_character_letter(frame, spr_ck, 230, 395 + math.sin(t * 4.0) * 10.0, scale_x=0.80, scale_y=0.80)
+            _draw_tie_bar(draw, 120, 340, 498 + math.sin(t * 4.0) * 10.0, color=(15, 118, 110))
+            if t < 11.4:
+                u = _ease_out_back((t - 9.5) / 0.4)
+                _draw_word_card(frame, card_font, "duck", (2, 4), 830, 395, scale=u, accent=(224, 140, 24))
+            elif t < 13.2:
+                u = _ease_out_back((t - 11.4) / 0.4)
+                _draw_word_card(frame, card_font, "bell", (2, 4), 830, 395, scale=u, accent=(15, 118, 110))
+            else:
+                u = _ease_out_back((t - 13.2) / 0.4)
+                _draw_word_card(frame, card_font, "puff", (2, 4), 830, 395, scale=u, accent=(218, 66, 132))
+        return frame
+
+    notes = [392.00, 493.88, 587.33, 783.99, 659.25, 587.33, 493.88, 392.00]
+    sfx = [(0.45, _synth_boing(260, 520), -0.5), (1.45, _synth_boing(240, 480), 0.5)]
+    voices = [
+        (0.45, AUDIO_DIR / "phonemes" / "c.mp3"),
+        (1.45, AUDIO_DIR / "phonemes" / "k.mp3"),
+        (2.40, cue_1),
+        (7.80, AUDIO_DIR / "phonemes" / "ck.mp3"),
+        (9.70, AUDIO_DIR / "words" / "duck.mp3"),
+        (11.60, AUDIO_DIR / "words" / "bell.mp3"),
+        (13.40, AUDIO_DIR / "words" / "puff.mp3"),
+    ]
+    stereo = _mix_stereo_track(notes, sfx, voices)
+    _encode_video(draw_frame, stereo, out_path, "ck_floss")
+
+
+# ---------------------------------------------------------------------------
+# Episode 8: wh_ng.mp4 ("W + H = Wh & N + G = Ng!")
+# ---------------------------------------------------------------------------
+
+def render_wh_ng_video(client, out_path: Path) -> None:
+    bg = _make_stage_backdrop((236, 232, 255), (222, 246, 255), (124, 58, 237))
+    spr_wh = _make_letter_sprite("wh", (56, 134, 224), font_size=195)
+    spr_ng = _make_letter_sprite("ng", (124, 58, 237), font_size=195)
+    card_font = _load_font(86, bold=True)
+    title_font = _load_font(42, bold=True)
+
+    cue_1 = _ensure_cue_mp3(client, "whng_cue_1", "W and H whisper together like whale! And N and G ring like a bell!")
+
+    def draw_frame(idx: int) -> Image.Image:
+        t = idx / FPS
+        frame = bg.copy()
+        draw = ImageDraw.Draw(frame)
+        _draw_twinkle_stars(draw, t, seed=88)
+
+        draw.rounded_rectangle([290, 24, 990, 90], radius=32, fill=(255, 252, 244), outline=(124, 58, 237), width=5)
+        draw.text((640, 57), "wh & ng = Whisper and Ring!", font=title_font, fill=(48, 42, 68), anchor="mm")
+
+        if t < 9.5:
+            bob1 = math.sin(t * 4.5) * 16.0
+            bob2 = math.sin(t * 4.5 + 1.4) * 16.0
+            _paste_character_letter(frame, spr_wh, 400, 400 + bob1, mouth_open=0.6 if (2.5 <= t <= 5.5) else 0.0)
+            _draw_tie_bar(draw, 255, 545, 515 + bob1, color=(56, 134, 224))
+            _paste_character_letter(frame, spr_ng, 880, 400 + bob2, mouth_open=0.6 if (5.5 <= t <= 9.0) else 0.0)
+            _draw_tie_bar(draw, 745, 1015, 515 + bob2, color=(124, 58, 237))
+        else:
+            _paste_character_letter(frame, spr_ng, 230, 395 + math.sin(t * 4.0) * 10.0, scale_x=0.80, scale_y=0.80)
+            _draw_tie_bar(draw, 120, 340, 498 + math.sin(t * 4.0) * 10.0, color=(124, 58, 237))
+            if t < 11.4:
+                u = _ease_out_back((t - 9.5) / 0.4)
+                _draw_word_card(frame, card_font, "whale", (0, 2), 830, 395, scale=u, accent=(56, 134, 224))
+            elif t < 13.2:
+                u = _ease_out_back((t - 11.4) / 0.4)
+                _draw_word_card(frame, card_font, "ring", (2, 4), 830, 395, scale=u, accent=(124, 58, 237))
+            else:
+                u = _ease_out_back((t - 13.2) / 0.4)
+                _draw_word_card(frame, card_font, "sing", (2, 4), 830, 395, scale=u, accent=(218, 66, 132))
+        return frame
+
+    notes = [523.25, 587.33, 659.25, 783.99, 880.00, 783.99, 659.25, 523.25]
+    sfx = [(0.3, _synth_sparkle(660.0), -0.4), (5.5, _synth_sparkle(880.0), 0.4)]
+    voices = [
+        (0.50, cue_1),
+        (6.80, AUDIO_DIR / "phonemes" / "wh.mp3"),
+        (8.00, AUDIO_DIR / "phonemes" / "ng.mp3"),
+        (9.70, AUDIO_DIR / "words" / "whale.mp3"),
+        (11.60, AUDIO_DIR / "words" / "ring.mp3"),
+        (13.40, AUDIO_DIR / "words" / "sing.mp3"),
+    ]
+    stereo = _mix_stereo_track(notes, sfx, voices)
+    _encode_video(draw_frame, stereo, out_path, "wh_ng")
+
+
 def _encode_video(
     frame_fn: Callable[[int], Image.Image],
     stereo: np.ndarray,
@@ -1095,8 +1354,16 @@ def main() -> int:
         "a_e": render_ae_video,
         "ch": render_ch_video,
         "th": render_th_video,
+        "i_e": render_ie_video,
+        "o_e": render_oe_video,
+        "ck_floss": render_ck_floss_video,
+        "wh_ng": render_wh_ng_video,
     }
-    targets = [s.strip() for s in args.only.split(",")] if args.only else ["sh", "a_e", "ch", "th"]
+    targets = (
+        [s.strip() for s in args.only.split(",")]
+        if args.only
+        else ["sh", "a_e", "ch", "th", "i_e", "o_e", "ck_floss", "wh_ng"]
+    )
     client = create_client()
 
     for skill_id in targets:

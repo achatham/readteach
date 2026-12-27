@@ -578,6 +578,7 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
         book_payload: dict[str, Any] | None = None
         resume_index = 0
         has_bookmark = False
+        ready_to_claim_reward = False
 
         if node["node_type"] == "showtime":
             book_id = node["book_id"]
@@ -589,6 +590,8 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
                 skill_scaffolds=skill_scaffolds,
             )
             items_total = len(book_payload["pages"])
+            if prog["status"] != "completed" and _evaluate_showtime_mastery(store, child_id, book_id):
+                ready_to_claim_reward = True
             if (
                 resume
                 and node_resume_idx > 0
@@ -705,6 +708,7 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
             "resume_index": resume_index,
             "has_bookmark": has_bookmark,
             "items_total": items_total,
+            "ready_to_claim_reward": ready_to_claim_reward,
         }
 
 
@@ -1051,7 +1055,9 @@ def complete_lesson(
             mastered = True
         else:
             # auto mode
-            if len(sess_trials) == 0 and sess_pages_count == 0:
+            if node["node_type"] == "showtime" and _evaluate_showtime_mastery(store, child_id, node["book_id"]):
+                mastered = True
+            elif len(sess_trials) == 0 and sess_pages_count == 0:
                 if (
                     items_total is not None
                     and items_total > 0
@@ -1285,8 +1291,10 @@ def complete_lesson(
 
         if was_completed:
             mastery_message = "Awesome replay! Keep shining!"
+        elif node_id == "u4_show" and next_node_id == "u5_l1":
+            mastery_message = "Chapter 1 Complete! Land 2 is unlocked!"
         elif next_node_id is None:
-            mastery_message = "Chapter 1 Complete! You mastered all 4 magical realms!"
+            mastery_message = "Chapter 2 Complete! You mastered every magical realm!"
         else:
             mastery_message = "Mastered! Next step unlocked!"
         res_mastered: dict[str, Any] = {

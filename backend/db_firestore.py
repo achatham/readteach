@@ -234,6 +234,53 @@ class FirestoreStore(DataStore):
         profiles = self.list_profiles()
         for prof in profiles:
             pid = str(prof["id"])
+
+            existing_skills = {str(d["skill_id"]) for d in _stream_dicts(self._sub(pid, "skill_state"))}
+            for skill_id, mastery_score, scaffold_level in INITIAL_SKILLS:
+                if skill_id not in existing_skills:
+                    self._sub(pid, "skill_state").document(skill_id).set({
+                        "child_id": pid,
+                        "skill_id": skill_id,
+                        "mastery_score": mastery_score if pid in {"reader", "sandbox"} else 0.10,
+                        "scaffold_level": scaffold_level if pid in {"reader", "sandbox"} else 3,
+                        "streak": 0,
+                        "total_trials": 0,
+                        "correct_trials": 0,
+                        "extra_rep_weight": 1.0,
+                        "updated_at": now_iso,
+                    })
+
+            node_docs = {str(d["node_id"]): d for d in _stream_dicts(self._sub(pid, "node_progress"))}
+            for idx, node_id in enumerate(ORDERED_NODE_IDS):
+                if node_id not in node_docs:
+                    prev_completed = (
+                        idx > 0
+                        and str((node_docs.get(ORDERED_NODE_IDS[idx - 1]) or {}).get("status") or "") == "completed"
+                    )
+                    init_status = "unlocked" if (idx == 0 or prev_completed) else "locked"
+                    doc_data = {
+                        "child_id": pid,
+                        "node_id": node_id,
+                        "status": init_status,
+                        "stars": 0,
+                        "intro_watched": 0,
+                        "completed_at": None,
+                        "resume_index": 0,
+                        "resume_state_json": "{}",
+                    }
+                    self._sub(pid, "node_progress").document(node_id).set(doc_data)
+                    node_docs[node_id] = doc_data
+
+            existing_books = {str(d["book_id"]) for d in _stream_dicts(self._sub(pid, "book_unlocks"))}
+            for book_id in BOOK_IDS:
+                if book_id not in existing_books:
+                    self._sub(pid, "book_unlocks").document(book_id).set({
+                        "child_id": pid,
+                        "book_id": book_id,
+                        "unlocked": 0,
+                        "unlocked_at": None,
+                    })
+
             existing_rewards = {str(d["id"]) for d in _stream_dicts(self._sub(pid, "rewards"))}
             for item_id, sname, px, py in STARTER_CHARACTER_STICKERS:
                 rid = f"starter_{pid}_{item_id}"

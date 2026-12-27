@@ -286,6 +286,7 @@ export const App: React.FC = () => {
           scaffoldLevel={view.lesson.scaffold_level}
           profile={mapData.profile}
           initialPageIndex={view.lesson.resume_index ?? 0}
+          readyToClaimReward={Boolean(view.lesson.ready_to_claim_reward)}
           onExitMap={handleExitToMap}
           onCompleted={(completion) => {
             void refreshAll(activeChildId);

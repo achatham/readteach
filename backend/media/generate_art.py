@@ -174,6 +174,55 @@ def build_static_specs() -> list[ArtSpec]:
         ),
         ArtSpec(
             group="realms",
+            rel_path="realms/realm_5.png",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide panoramic children's storybook landscape of Starlight Kite Meadow: tall whimsical emerald pine "
+                "trees on sunlit grassy hills, colorful diamond kites with long ribbon tails soaring through a bright "
+                "pastel sky, sparkling golden firefly stars, and a cozy winding bike path. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/realm_6.png",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide panoramic children's storybook landscape of Rainbow Rose Cove: a dreamy turquoise seaside cove "
+                "framed by blooming giant pastel pink and ruby roses, warm golden sand dunes, a charming pastel wooden "
+                "dock with rope lanterns, and gentle sparkling ocean waves. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/realm_7.png",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide panoramic children's storybook scene of Duck Bell Pond: a cheerful sunny pond beside a mossy "
+                "green hill, a whimsical stone wishing well with a shiny golden bell hanging above it, smooth stepping "
+                "rocks, cute fluffy yellow ducks paddling among lily pads, and soft fluffy clouds. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/realm_8.png",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide panoramic children's storybook scene of Whisper Wing Treehouse: an enchanting sunlit treehouse "
+                "kingdom nestled in giant blossoms high above sparkling clouds, colorful bird wings and musical wind "
+                "chimes swaying gently, a cozy wooden sky bridge, and a distant smiling white whale leaping in a "
+                "shimmering lagoon below. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
             rel_path="realms/sticker_castle.png",
             aspect_ratio="16:9",
             target_size=(1280, 720),
@@ -524,12 +573,176 @@ def build_static_specs() -> list[ArtSpec]:
                 + STYLE_BIBLE
             ),
         ),
+        # Chapter 2 — Unit 5 (i_e)
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u5_pam_kite.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PAM} holding a kite string while laughing playfully at a big bright red diamond kite tangled happily in the leafy branches of a tall emerald pine tree. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u5_gus_bike.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} wearing a tiny star helmet pedaling a big bright red bicycle with colorful handlebar streamers down a sunny garden stepping-stone path. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u5_pip_hive.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PIP} giggling mischievously while tucking five tiny frosted chocolate party cupcakes inside a cozy golden beehive hanging from a tree branch. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u5_fish_dime.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_FISH} polishing a big sparkling silver coin with a soft cloth inside a pretty pastel teacup dish surrounded by tiny star sparkles. "
+                + STYLE_BIBLE
+            ),
+        ),
+        # Chapter 2 — Unit 6 (o_e & u_e)
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u6_gus_cone.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} smiling wide on a sandy beach inside a turquoise seaside cove while holding a giant red waffle ice cream cone piled high with pastel scoops. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u6_pam_rose.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PAM} gently placing a big blooming ruby-red rose behind the ear of a cute friendly little fuzzy gray-brown cartoon mule smiling in a flower meadow. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u6_pip_bone.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PIP} using a tiny pastel garden shovel to dig up a huge comical white cartoon dog bone next to a candy-striped wooden pole on a sunny hill. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u6_mim_tune.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_MIM} singing joyfully with colorful floating musical notes while standing on top of a giant sparkling pastel toy cube on a sunny stage. "
+                + STYLE_BIBLE
+            ),
+        ),
+        # Chapter 2 — Unit 7 (ck & Floss)
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u7_duck_sock.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                "A cute fluffy yellow storybook duck perched proudly on a big smooth gray pond rock wearing one oversized bright red knitted sock on its webbed foot. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u7_pam_bell.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PAM} cheerfully tapping a big gleaming golden storybook bell hanging from a floral arch at the top of a sunny green hill with musical sparkles. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u7_gus_moss.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} relaxing happily on a cushion of lush thick emerald green moss beside a charming little stone wishing well decorated with wildflowers. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u7_pip_puff.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PIP} waving her star wand to conjure a giant fluffy pastel cloud puff rising playfully out of a big pearly pink seashell. "
+                + STYLE_BIBLE
+            ),
+        ),
+        # Chapter 2 — Unit 8 (wh & ng)
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u8_whale_ring.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                "A friendly joyful big snow-white cartoon whale splashing playfully in a sparkling turquoise cove while balancing a shiny golden star ring on its nose. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u8_duck_king.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                "A cute fluffy yellow storybook duck wearing a tiny royal golden crown and red velvet cape standing proudly beside a big shining round golden gong. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u8_pip_wing.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PIP} singing happily with colorful musical sparkles while perched on a giant feathery pastel rainbow bird wing floating among soft clouds. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u8_gus_bang.png",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} enthusiastically tapping a giant gleaming golden gong with a soft red mallet while {CHAR_MIM} sings joyfully beside him with floating sparkles. "
+                + STYLE_BIBLE
+            ),
+        ),
     ]
     return specs
 
 
 def build_book_specs() -> list[ArtSpec]:
-    """Build the 15 Showtime mini-book page specs from backend.curriculum."""
+    """Build Showtime mini-book page specs from backend.curriculum."""
     from backend.curriculum import BOOK_BY_ID
 
     book_settings = {
@@ -537,9 +750,13 @@ def build_book_specs() -> list[ArtSpec]:
         "book_u2": "Setting: Fairy Cake Castle beside a sparkling lake, pastel garden gate, glowing crystal cave, and sunny wooden crate.",
         "book_u3": "Setting: wooden toy ship deck and cozy Fuzzy Puppet Theater with warm lantern lights.",
         "book_u4": "Setting: Cozy Thimble Garden with a sunny stepping-stone path, big red bubble bath tub, thick rainbow mat, cute red moth, and fluffy baby chick.",
+        "book_u5": "Setting: Starlight Kite Meadow with tall emerald pine trees, a big red kite, red bicycle on a sunny path, five cupcakes, and a shiny silver coin.",
+        "book_u6": "Setting: Rainbow Rose Cove beside sparkling turquoise water, blooming red roses, a cute brown cartoon mole peeking from a cozy burrow, red ice cream cone, and glowing pastel toy cube.",
+        "book_u7": "Setting: Duck Bell Pond with a mossy green hill, cute fluffy yellow duck wearing a red sock, stone wishing well, gleaming golden bell, and big smooth pond rock.",
+        "book_u8": "Setting: Whisper Wing Treehouse overlooking a sparkling turquoise cove, a friendly big white whale, a cute royal yellow duck king in a red cape, a gleaming golden gong, and musical sparkles.",
     }
     specs: list[ArtSpec] = []
-    for book_id in ("book_u1", "book_u2", "book_u3", "book_u4"):
+    for book_id in ("book_u1", "book_u2", "book_u3", "book_u4", "book_u5", "book_u6", "book_u7", "book_u8"):
         book = BOOK_BY_ID.get(book_id)
         if not book:
             continue

@@ -253,6 +253,7 @@ export interface LessonStartResponse {
   resume_index?: number;
   has_bookmark?: boolean;
   items_total?: number;
+  ready_to_claim_reward?: boolean;
 }
 
 export interface TrialRequest {

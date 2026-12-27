@@ -28,6 +28,10 @@ INITIAL_SKILLS: list[tuple[str, float, int]] = [
     ("a_e", 0.65, 3),
     ("ch", 0.10, 3),
     ("th", 0.10, 3),
+    ("i_e", 0.10, 3),
+    ("o_e", 0.10, 3),
+    ("ck_floss", 0.10, 3),
+    ("wh_ng", 0.10, 3),
 ]
 
 ORDERED_NODE_IDS: list[str] = [
@@ -47,9 +51,34 @@ ORDERED_NODE_IDS: list[str] = [
     "u4_l2",
     "u4_l3",
     "u4_show",
+    "u5_l1",
+    "u5_l2",
+    "u5_l3",
+    "u5_show",
+    "u6_l1",
+    "u6_l2",
+    "u6_l3",
+    "u6_show",
+    "u7_l1",
+    "u7_l2",
+    "u7_l3",
+    "u7_show",
+    "u8_l1",
+    "u8_l2",
+    "u8_l3",
+    "u8_show",
 ]
 
-BOOK_IDS: list[str] = ["book_u1", "book_u2", "book_u3", "book_u4"]
+BOOK_IDS: list[str] = [
+    "book_u1",
+    "book_u2",
+    "book_u3",
+    "book_u4",
+    "book_u5",
+    "book_u6",
+    "book_u7",
+    "book_u8",
+]
 
 SEED_PROFILES: list[tuple[str, str, str]] = [
     ("reader", "Reader", "pam"),
@@ -1100,10 +1129,56 @@ def init_db(db_path: Path | None = None) -> Path:
                     (profile_id, book_id),
                 )
 
-        # Idempotently seed/backfill starter character friends in Sticker Castle for all profiles
+        # Idempotently seed/backfill skills, nodes, books, and starter stickers for all profiles
         profile_ids = [r["id"] for r in conn.execute("SELECT id FROM profiles").fetchall()]
         now_dt = datetime.now(timezone.utc)
         for pid in profile_ids:
+            for skill_id, mastery_score, scaffold_level in INITIAL_SKILLS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO skill_state (
+                        child_id, skill_id, mastery_score, scaffold_level,
+                        streak, total_trials, correct_trials, extra_rep_weight, updated_at
+                    ) VALUES (?, ?, ?, ?, 0, 0, 0, 1.0, ?)
+                    """,
+                    (
+                        pid,
+                        skill_id,
+                        mastery_score if pid in {"reader", "sandbox"} else 0.10,
+                        scaffold_level if pid in {"reader", "sandbox"} else 3,
+                        now,
+                    ),
+                )
+
+            existing_nodes = {
+                str(r["node_id"]): str(r["status"])
+                for r in conn.execute(
+                    "SELECT node_id, status FROM node_progress WHERE child_id = ?", (pid,)
+                ).fetchall()
+            }
+            for idx, node_id in enumerate(ORDERED_NODE_IDS):
+                if node_id not in existing_nodes:
+                    prev_completed = idx > 0 and existing_nodes.get(ORDERED_NODE_IDS[idx - 1]) == "completed"
+                    status = "unlocked" if (idx == 0 or prev_completed) else "locked"
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO node_progress (
+                            child_id, node_id, status, stars, intro_watched, completed_at
+                        ) VALUES (?, ?, ?, 0, 0, NULL)
+                        """,
+                        (pid, node_id, status),
+                    )
+                    existing_nodes[node_id] = status
+
+            for book_id in BOOK_IDS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO book_unlocks (child_id, book_id, unlocked, unlocked_at)
+                    VALUES (?, ?, 0, NULL)
+                    """,
+                    (pid, book_id),
+                )
+
             for item_id, name, px, py in STARTER_CHARACTER_STICKERS:
                 conn.execute(
                     """

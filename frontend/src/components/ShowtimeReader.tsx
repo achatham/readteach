@@ -37,6 +37,7 @@ interface ShowtimeReaderProps {
   scaffoldLevel: number;
   profile: Profile;
   initialPageIndex?: number;
+  readyToClaimReward?: boolean;
   onExitMap: () => void;
   onCompleted: (completion: LessonCompleteResponse) => void;
 }
@@ -60,6 +61,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   scaffoldLevel,
   profile,
   initialPageIndex = 0,
+  readyToClaimReward = false,
   onExitMap,
   onCompleted,
 }) => {
@@ -491,30 +493,60 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
             <div className="mb-2 flex items-center justify-center gap-2 text-rose-600">
               <Theater className="h-8 w-8" />
               <span className="text-xl font-bold uppercase tracking-wide">
-                Showtime!
+                {readyToClaimReward ? "Book Finished!" : "Showtime!"}
               </span>
             </div>
             <h1 className="text-2xl sm:text-4xl font-bold leading-snug">
-              Together Showtime! Ready to read together?
+              {readyToClaimReward
+                ? `You already read all ${book.pages.length} pages of ${book.title}!`
+                : "Together Showtime! Ready to read together?"}
             </h1>
-            {safeInitialIdx > 0 && (
+            {!readyToClaimReward && safeInitialIdx > 0 && (
               <p className="mt-2 text-sm font-bold text-amber-700">
                 Resuming at Page {safeInitialIdx + 1} of {book.pages.length}
               </p>
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundFx.playSuccessChime();
-              setCurtainOpen(true);
-            }}
-            className="tactile-btn kid-target flex h-20 items-center gap-3 rounded-full border-4 border-white bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-400 px-12 text-2xl font-bold text-[#2a2138] shadow-2xl"
-          >
-            <Sparkles className="h-8 w-8" />
-            <span>Open Curtain</span>
-          </button>
+          {readyToClaimReward ? (
+            <div className="flex flex-col items-center gap-3">
+              <button
+                type="button"
+                data-testid="claim-showtime-reward-btn"
+                disabled={submittingFinish}
+                onClick={() => {
+                  soundFx.playSuccessChime();
+                  void finishStory("auto");
+                }}
+                className="tactile-btn kid-target flex h-20 items-center gap-3 rounded-full border-4 border-white bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-400 px-12 text-2xl font-bold text-[#2a2138] shadow-2xl disabled:opacity-60"
+              >
+                <Sparkles className="h-8 w-8" />
+                <span>{submittingFinish ? "Opening..." : "Open Your Present!"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFx.playTileTap();
+                  setCurtainOpen(true);
+                }}
+                className="tactile-btn rounded-full border-2 border-white/50 bg-black/25 px-6 py-2 text-sm font-bold text-white/95 hover:bg-black/35"
+              >
+                Read Book Again
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.playSuccessChime();
+                setCurtainOpen(true);
+              }}
+              className="tactile-btn kid-target flex h-20 items-center gap-3 rounded-full border-4 border-white bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-400 px-12 text-2xl font-bold text-[#2a2138] shadow-2xl"
+            >
+              <Sparkles className="h-8 w-8" />
+              <span>Open Curtain</span>
+            </button>
+          )}
         </div>
 
         <div className="h-4" />

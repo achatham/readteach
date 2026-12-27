@@ -30,7 +30,17 @@ export interface PhonicsWordProps {
   className?: string;
 }
 
-const DIGRAPHS = ["sh", "ch", "ck", "ll", "ss", "ff"];
+const DIGRAPHS = ["sh", "ch", "th", "ck", "ll", "ss", "ff", "wh", "ng"];
+const MAGIC_E_MACRONS: Record<string, { gid: string; lower: string; upper: string }> = {
+  a: { gid: "a_e", lower: "ā", upper: "Ā" },
+  i: { gid: "i_e", lower: "ī", upper: "Ī" },
+  o: { gid: "o_e", lower: "ō", upper: "Ō" },
+  u: { gid: "u_e", lower: "ū", upper: "Ū" },
+};
+const NON_MAGIC_E_WORDS = new Set([
+  "have", "are", "come", "some", "done", "gone", "love", "give", "live",
+  "none", "one", "there", "where", "were", "here", "more", "sure", "blue", "true",
+]);
 const VOWELS = new Set(["a", "e", "i", "o", "u"]);
 const SIGHT_WORDS = new Set([
   "a",
@@ -118,9 +128,13 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
     };
   }
 
-  // Detect simple CVCe magic-e pattern ending in a_e (e.g. cake, wave, made)
-  const magicEMatch = lower.match(/^(.*)a([^aeiou])e$/);
+  // Detect simple CVCe magic-e pattern ending in a_e/i_e/o_e/u_e (e.g. cake, kite, rose, cube)
+  const magicEMatch = !NON_MAGIC_E_WORDS.has(lower)
+    ? lower.match(/^(.*)([aiou])([^aeiou])e$/)
+    : null;
   if (magicEMatch && lower.length >= 4 && !lower.endsWith("ee")) {
+    const vowelLower = magicEMatch[2];
+    const magicInfo = MAGIC_E_MACRONS[vowelLower];
     const prefix = core.slice(0, core.length - 3);
     const vowelChar = core[core.length - 3];
     const midChar = core[core.length - 2];
@@ -152,11 +166,11 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
 
     segments.push({
       text: vowelChar,
-      grapheme_id: "a_e",
+      grapheme_id: magicInfo.gid,
       kind: "long_vowel_target",
-      macron: vowelChar === "A" ? "Ā" : "ā",
+      macron: vowelChar === vowelChar.toUpperCase() ? magicInfo.upper : magicInfo.lower,
       link_group: 1,
-      audio_url: "/api/media/audio/phonemes/a_e.mp3",
+      audio_url: `/api/media/audio/phonemes/${magicInfo.gid}.mp3`,
     });
     segments.push({
       text: midChar,
@@ -166,7 +180,7 @@ export function buildFallbackPhonicsWord(word: string, scaffoldLevel = 3): Phoni
     });
     segments.push({
       text: endChar,
-      grapheme_id: "a_e",
+      grapheme_id: magicInfo.gid,
       kind: "silent_e",
       link_group: 1,
       audio_url: null,

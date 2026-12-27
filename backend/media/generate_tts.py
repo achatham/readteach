@@ -92,14 +92,19 @@ PHONEME_SPECS: dict[str, PhonemeSpec] = {
     "g": PhonemeSpec("go.\n...\nguh.\n...\nguh.", mode="last_burst", max_dur_s=0.18),
     "j": PhonemeSpec("jam.\n...\njuh.\n...\njuh.", mode="last_burst", max_dur_s=0.21),
     "w": PhonemeSpec("wet, win, wig.\n...\nwuh.\n...\nwuh.", mode="last_burst", max_dur_s=0.25),
+    "wh": PhonemeSpec("whip, whale, white.\n...\nwhuh.\n...\nwhuh.", mode="last_burst", max_dur_s=0.24),
+    "ng": PhonemeSpec("ring, sing, king.\n...\nnnnng.\n...\nnnnng.", mode="last_burst", max_dur_s=0.38),
     "y": PhonemeSpec("yellow, yes, yum.\n...\nyuh.\n...\nyuh.", mode="last_burst", max_dur_s=0.18),
-    # Short vowels + Magic-e long A
+    # Short vowels + Magic-e long vowels
     "a": PhonemeSpec("apple, ant, cat.\n...\næ.\n...\næ.", mode="last_burst", max_dur_s=0.30),
     "e": PhonemeSpec("bed, red, pen.\n...\neeh.\n...\neeh.", mode="last_burst", max_dur_s=0.34),
     "i": PhonemeSpec("itch, igloo, sit.\n...\nih.\n...\nih.", mode="last_burst", max_dur_s=0.30),
     "o": PhonemeSpec("octopus, hot, pot.\n...\nahh.\n...\nahh.", mode="last_burst", max_dur_s=0.34),
     "u": PhonemeSpec("up, cup, bug.\n...\nuhhh.\n...\nuhhh.", mode="last_burst", max_dur_s=0.34),
     "a_e": PhonemeSpec("A", mode="direct", max_dur_s=0.45),
+    "i_e": PhonemeSpec("I", mode="direct", max_dur_s=0.45),
+    "o_e": PhonemeSpec("O", mode="direct", max_dur_s=0.45),
+    "u_e": PhonemeSpec("you.\n...\noooo.\n...\nyooo.", mode="last_burst", max_dur_s=0.45),
 }
 
 
