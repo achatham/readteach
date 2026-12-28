@@ -30,6 +30,7 @@ from backend.db import (
     init_db,
     utc_now_iso,
 )
+from backend.media.image_utils import encode_screenshot_to_webp
 from backend.storage import MIME_BY_EXT, get_media_storage, guess_content_type
 from backend.store import (
     DuplicateClipKeyError,
@@ -41,6 +42,7 @@ from backend.store import (
 VALID_SKILL_IDS = frozenset(s[0] for s in INITIAL_SKILLS)
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 MAX_AUDIO_CLIP_BYTES = 15 * 1024 * 1024
+MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 EXT_BY_MIME = {
     "audio/webm": "webm",
     "audio/webm;codecs=opus": "webm",
@@ -796,6 +798,134 @@ def get_audio_clip(child_id: str, filename: str, request: Request) -> Response:
     return get_media_storage().serve_range(request, f"clips/{child_id}/{filename}")
 
 
+@app.post("/api/profiles/{child_id}/audio/snapshots")
+async def upload_session_snapshot(
+    child_id: str,
+    file: UploadFile = File(...),
+    session_id: str = Form(""),
+    node_id: str = Form(""),
+    context_type: str = Form("reading_session"),
+    label: str = Form(""),
+    offset_ms: int = Form(0),
+    chunk_index: int = Form(0),
+    client_snapshot_key: str = Form(""),
+) -> dict[str, Any]:
+    """Accept a session screen capture, normalize to lossy high-quality WebP, and persist for Judge."""
+    if not SAFE_ID_RE.match(child_id):
+        raise HTTPException(status_code=400, detail="Invalid child_id")
+    if context_type not in {"qa_trial", "showtime_page", "reading_session", "showtime_session", "srs_session", "solo_session", "placement_turn"}:
+        raise HTTPException(status_code=400, detail="Invalid context_type")
+
+    clean_key = (client_snapshot_key or "").strip()[:128]
+    with store_session() as store:
+        prof = store.get_profile(child_id)
+        if not prof:
+            raise HTTPException(status_code=404, detail=f"Profile '{child_id}' not found")
+        if clean_key:
+            existing = store.get_session_snapshot_by_client_key(child_id, clean_key)
+            if existing:
+                return {
+                    "snapshot_id": existing["id"],
+                    "file_path": existing["file_path"],
+                    "image_url": existing["image_url"],
+                    "mime_type": existing.get("mime_type") or "image/webp",
+                    "width": int(existing.get("width") or 0),
+                    "height": int(existing.get("height") or 0),
+                    "byte_size": int(existing.get("byte_size") or 0),
+                    "deduplicated": True,
+                }
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(512 * 1024)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > MAX_SCREENSHOT_BYTES:
+            raise HTTPException(status_code=413, detail="Screen snapshot exceeds 5 MB limit")
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty screen snapshot")
+
+    try:
+        webp_bytes, width, height = encode_screenshot_to_webp(raw_bytes)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"Invalid image payload: {exc}") from exc
+
+    snapshot_id = str(uuid.uuid4())
+    filename = f"{snapshot_id}.webp"
+    rel_file_path = f"clips/{child_id}/screens/{filename}"
+    image_url = f"/api/clips/{child_id}/screens/{filename}"
+    now = utc_now_iso()
+
+    storage = get_media_storage()
+    try:
+        storage.write_bytes(rel_file_path, webp_bytes, content_type="image/webp")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        with store_session() as store:
+            store.insert_session_snapshot(
+                child_id,
+                {
+                    "id": snapshot_id,
+                    "session_id": (session_id or "").strip()[:128],
+                    "node_id": (node_id or "").strip()[:128],
+                    "context_type": context_type,
+                    "label": (label or "").strip()[:500],
+                    "offset_ms": max(0, int(offset_ms)),
+                    "chunk_index": max(0, int(chunk_index)),
+                    "file_path": rel_file_path,
+                    "image_url": image_url,
+                    "mime_type": "image/webp",
+                    "width": width,
+                    "height": height,
+                    "byte_size": len(webp_bytes),
+                    "client_snapshot_key": clean_key,
+                    "judged": 0,
+                    "created_at": now,
+                },
+            )
+    except DuplicateClipKeyError as exc:
+        storage.delete(rel_file_path)
+        existing = exc.existing
+        return {
+            "snapshot_id": existing["id"],
+            "file_path": existing["file_path"],
+            "image_url": existing["image_url"],
+            "mime_type": existing.get("mime_type") or "image/webp",
+            "width": int(existing.get("width") or 0),
+            "height": int(existing.get("height") or 0),
+            "byte_size": int(existing.get("byte_size") or 0),
+            "deduplicated": True,
+        }
+    except Exception:
+        storage.delete(rel_file_path)
+        raise
+
+    return {
+        "snapshot_id": snapshot_id,
+        "file_path": rel_file_path,
+        "image_url": image_url,
+        "mime_type": "image/webp",
+        "width": width,
+        "height": height,
+        "byte_size": len(webp_bytes),
+    }
+
+
+@app.api_route("/api/clips/{child_id}/screens/{filename}", methods=["GET", "HEAD"])
+def get_session_snapshot(child_id: str, filename: str, request: Request) -> Response:
+    if not SAFE_ID_RE.match(child_id):
+        raise HTTPException(status_code=400, detail="Invalid child_id")
+    if not filename or "/" in filename or "\\" in filename or filename in {".", ".."}:
+        raise HTTPException(status_code=400, detail="Invalid snapshot path")
+    return get_media_storage().serve_range(request, f"clips/{child_id}/screens/{filename}")
+
+
 @app.get("/api/profiles/{child_id}/books")
 def get_profile_books(child_id: str) -> dict[str, Any]:
     with store_session() as store:
@@ -1085,6 +1215,15 @@ def post_srs_review(child_id: str, body: SrsReviewRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _run_srs_post_complete(child_id: str) -> None:
+    """Judge fresh SRS audio/snapshots first so the next SRS plan incorporates audio insights."""
+    try:
+        judge.run_judgment(child_id)
+    except Exception:  # noqa: BLE001
+        pass
+    srs.generate_srs_plan(child_id, True)
+
+
 @app.post("/api/profiles/{child_id}/srs/complete")
 def post_srs_complete(
     child_id: str,
@@ -1110,7 +1249,7 @@ def post_srs_complete(
         background_tasks.add_task(srs.generate_srs_reward_image_background, gen_reward_id, child_id)
     if needs_refill:
         background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id)
-    background_tasks.add_task(srs.generate_srs_plan, child_id, True)
+    background_tasks.add_task(_run_srs_post_complete, child_id)
     return result
 
 

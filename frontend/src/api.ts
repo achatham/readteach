@@ -318,6 +318,20 @@ export async function uploadAudioClip(
   );
 }
 
+export async function uploadSessionSnapshot(
+  childId: string,
+  formData: FormData
+): Promise<import("./types").SessionSnapshotUploadResponse> {
+  return apiFetch<import("./types").SessionSnapshotUploadResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/audio/snapshots`,
+    {
+      method: "POST",
+      body: formData,
+    },
+    { reportOffline: false }
+  );
+}
+
 export async function getBooks(childId: string): Promise<BookSummary[]> {
   const data = await apiFetch<BookSummary[] | { books: BookSummary[] }>(
     `/api/profiles/${encodeURIComponent(childId)}/books`

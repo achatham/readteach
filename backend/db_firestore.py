@@ -1283,6 +1283,84 @@ class FirestoreStore(DataStore):
         return len(_stream_dicts(self._sub(child_id, "audio_clips")))
 
     # ------------------------------------------------------------------
+    # Session Screen Snapshots (lossy WebP)
+    # ------------------------------------------------------------------
+    def insert_session_snapshot(self, child_id: str, row: dict[str, Any]) -> None:
+        clean_key = str(row.get("client_snapshot_key") or "").strip()
+        if clean_key:
+            existing = self.get_session_snapshot_by_client_key(child_id, clean_key)
+            if existing is not None:
+                raise DuplicateClipKeyError(existing)
+        doc = {
+            "id": row["id"],
+            "child_id": child_id,
+            "session_id": row.get("session_id", ""),
+            "node_id": row.get("node_id", ""),
+            "context_type": row.get("context_type", "reading_session"),
+            "label": row.get("label", ""),
+            "offset_ms": int(row.get("offset_ms", 0)),
+            "chunk_index": int(row.get("chunk_index", 0)),
+            "file_path": row["file_path"],
+            "image_url": row["image_url"],
+            "mime_type": row.get("mime_type", "image/webp"),
+            "width": int(row.get("width", 0)),
+            "height": int(row.get("height", 0)),
+            "byte_size": int(row.get("byte_size", 0)),
+            "client_snapshot_key": clean_key,
+            "judged": int(row.get("judged", 0)),
+            "created_at": row["created_at"],
+        }
+        self._sub(child_id, "session_snapshots").document(row["id"]).set(doc)
+
+    def get_session_snapshot_by_client_key(
+        self, child_id: str, client_snapshot_key: str
+    ) -> dict[str, Any] | None:
+        if not client_snapshot_key:
+            return None
+        for r in _stream_dicts(self._sub(child_id, "session_snapshots")):
+            if str(r.get("client_snapshot_key") or "") == client_snapshot_key:
+                return r
+        return None
+
+    def list_session_snapshots(
+        self,
+        child_id: str,
+        *,
+        session_id: str | None = None,
+        judged: int | None = None,
+        order_asc: bool = True,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        rows = _stream_dicts(self._sub(child_id, "session_snapshots"))
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            if session_id is not None and r.get("session_id") != session_id:
+                continue
+            if judged is not None and int(r.get("judged") or 0) != int(judged):
+                continue
+            out.append(r)
+        out.sort(
+            key=lambda r: (
+                int(r.get("chunk_index") or 0),
+                int(r.get("offset_ms") or 0),
+                str(r.get("created_at") or ""),
+            ),
+            reverse=not order_asc,
+        )
+        if limit is not None:
+            return out[: int(limit)]
+        return out
+
+    def update_session_snapshot(
+        self, child_id: str, snapshot_id: str, fields: dict[str, Any]
+    ) -> None:
+        if not fields:
+            return
+        ref = self._sub(child_id, "session_snapshots").document(snapshot_id)
+        if getattr(ref.get(), "exists", False):
+            ref.update(dict(fields))
+
+    # ------------------------------------------------------------------
     # Rewards
     # ------------------------------------------------------------------
     def insert_reward(self, child_id: str, row: dict[str, Any]) -> None:

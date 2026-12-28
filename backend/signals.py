@@ -9,8 +9,16 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from backend.curriculum import SINGLE_VOWELS, infer_word_skill_id, strip_word_punctuation
+from backend.curriculum import (
+    DIGRAPHS,
+    PHONEME_IDS,
+    SINGLE_VOWELS,
+    infer_word_skill_id,
+    segment_word,
+    strip_word_punctuation,
+)
 from backend.db import (
+    INITIAL_SKILLS,
     SRS_SIGHT_WORDS,
     classify_srs_word,
     seed_initial_signals_for_iris,
@@ -20,6 +28,7 @@ from backend.store import DataStore, as_store
 
 __all__ = [
     "CANONICAL_SIGNAL_KEYS",
+    "canonical_signals_for_skill",
     "decay_signal_weight",
     "get_signals_summary",
     "infer_signal_category",
@@ -29,24 +38,91 @@ __all__ = [
     "record_together_trial_signal",
     "seed_initial_signals_for_iris",
     "signal_to_skill_id",
+    "skill_id_to_primary_signal",
     "sync_from_judgment",
     "upsert_signal",
 ]
 
-CANONICAL_SIGNAL_KEYS: frozenset[str] = frozenset({
-    "short_vowel:a",
-    "short_vowel:e",
-    "short_vowel:i",
-    "short_vowel:o",
-    "short_vowel:u",
-    "short_vowel:i_a_swap",
-    "letter_discrim:b_d_g",
-    "coda_attention",
-    "short_vs_long:a_e",
-    "digraph:sh",
-    "digraph:ch",
-    "hasty_tap_tendency",
-})
+_MAGIC_E_GRAPHEMES: tuple[str, ...] = tuple(
+    p for p in PHONEME_IDS if len(p) == 3 and p.endswith("_e") and p[0] in SINGLE_VOWELS
+)
+
+
+def canonical_signals_for_skill(skill_id: str) -> tuple[str, ...]:
+    """Return canonical phonetic signal_key(s) associated with a curriculum skill_id."""
+    sid = (skill_id or "").strip().lower()
+    if sid == "cvc_bd":
+        return (
+            "letter_discrim:b_d_g",
+            "coda_attention",
+            "short_vowel:a",
+            "short_vowel:e",
+            "short_vowel:i",
+            "short_vowel:o",
+            "short_vowel:u",
+            "short_vowel:i_a_swap",
+        )
+    if sid == "o_e":
+        return ("short_vs_long:o_e", "short_vs_long:u_e")
+    if sid == "ck_floss":
+        return ("digraph:ck", "digraph:ll", "digraph:ss", "digraph:ff")
+    if sid == "wh_ng":
+        return ("digraph:wh", "digraph:ng")
+    if sid in _MAGIC_E_GRAPHEMES:
+        return (f"short_vs_long:{sid}",)
+    if sid in DIGRAPHS:
+        return (f"digraph:{sid}",)
+    if sid:
+        return (f"phonics:{sid}",)
+    return ("short_vowel:a",)
+
+
+def skill_id_to_primary_signal(skill_id: str, word: str = "") -> str:
+    """Return the most specific canonical signal_key for a skill_id (and optional word)."""
+    sid = (skill_id or "").strip().lower()
+    if word:
+        _, clean, _ = strip_word_punctuation(word)
+        if clean:
+            segs, _ = segment_word(clean)
+            gids = {str(seg.get("grapheme_id") or "") for seg in segs}
+            if sid == "o_e":
+                if "u_e" in gids:
+                    return "short_vs_long:u_e"
+                return "short_vs_long:o_e"
+            if sid == "wh_ng":
+                if "ng" in gids and "wh" not in gids:
+                    return "digraph:ng"
+                return "digraph:wh"
+            if sid == "ck_floss":
+                for g in ("ck", "ll", "ss", "ff"):
+                    if g in gids:
+                        return f"digraph:{g}"
+    sigs = canonical_signals_for_skill(sid)
+    return sigs[0] if sigs else "letter_discrim:b_d_g"
+
+
+def _build_canonical_signal_keys() -> frozenset[str]:
+    keys: set[str] = {
+        "short_vowel:a",
+        "short_vowel:e",
+        "short_vowel:i",
+        "short_vowel:o",
+        "short_vowel:u",
+        "short_vowel:i_a_swap",
+        "letter_discrim:b_d_g",
+        "coda_attention",
+        "hasty_tap_tendency",
+    }
+    for g in _MAGIC_E_GRAPHEMES:
+        keys.add(f"short_vs_long:{g}")
+    for d in DIGRAPHS:
+        keys.add(f"digraph:{d}")
+    for sid, _, _ in INITIAL_SKILLS:
+        keys.update(canonical_signals_for_skill(sid))
+    return frozenset(keys)
+
+
+CANONICAL_SIGNAL_KEYS: frozenset[str] = _build_canonical_signal_keys()
 
 _SAFE_WORD_RE = re.compile(r"[^a-z]")
 _READY_MIN_NON_HASTY_ATTEMPTS = 6
@@ -62,7 +138,7 @@ def normalize_signal_key(raw: str) -> str:
     key = (raw or "").strip().lower().replace(" ", "_")
     if not key:
         return "short_vowel:a"
-    if key in CANONICAL_SIGNAL_KEYS or key.startswith("sight_leech:"):
+    if key in CANONICAL_SIGNAL_KEYS or key.startswith("sight_leech:") or key.startswith("phonics:"):
         if key.startswith("sight_leech:"):
             word = _SAFE_WORD_RE.sub("", key.split(":", 1)[1])
             return f"sight_leech:{word or 'the'}"
@@ -89,6 +165,10 @@ def normalize_signal_key(raw: str) -> str:
         "wh": "digraph:wh",
         "ng": "digraph:ng",
         "ck": "digraph:ck",
+        "ll": "digraph:ll",
+        "ss": "digraph:ss",
+        "ff": "digraph:ff",
+        "floss": "digraph:ll",
         "ck_floss": "digraph:ck",
         "wh_ng": "digraph:wh",
         "hasty_tap": "hasty_tap_tendency",
@@ -101,16 +181,16 @@ def normalize_signal_key(raw: str) -> str:
         return "letter_discrim:b_d_g"
     if "coda" in key or "final" in key:
         return "coda_attention"
-    if "i_e" in key:
-        return "short_vs_long:i_e"
-    if "o_e" in key:
-        return "short_vs_long:o_e"
-    if "u_e" in key:
-        return "short_vs_long:u_e"
-    if "a_e" in key or "magic" in key:
+    for g in _MAGIC_E_GRAPHEMES:
+        if g in key:
+            return f"short_vs_long:{g}"
+    if "magic" in key:
         return "short_vs_long:a_e"
     if "i_a" in key:
         return "short_vowel:i_a_swap"
+    for d in DIGRAPHS:
+        if key == f"digraph:{d}" or key.endswith(f":{d}"):
+            return f"digraph:{d}"
     return key
 
 
@@ -155,6 +235,18 @@ def signal_to_skill_id(signal_key: str) -> str | None:
         return "o_e"
     if norm in {"letter_discrim:b_d_g", "coda_attention"} or norm.startswith("short_vowel:"):
         return "cvc_bd"
+    if norm.startswith("phonics:"):
+        cand = norm.split(":", 1)[1]
+        valid = {sid for sid, _, _ in INITIAL_SKILLS}
+        return cand if cand in valid else None
+    if norm.startswith("digraph:"):
+        cand = norm.split(":", 1)[1]
+        valid = {sid for sid, _, _ in INITIAL_SKILLS}
+        return cand if cand in valid else None
+    if norm.startswith("short_vs_long:"):
+        cand = norm.split(":", 1)[1]
+        valid = {sid for sid, _, _ in INITIAL_SKILLS}
+        return cand if cand in valid else None
     return None
 
 
@@ -319,16 +411,46 @@ def _infer_solo_signal_key(solo_game_type: str, target_word: str) -> str:
     low = clean.lower()
     if solo_game_type == "sight_pop" or low in SRS_SIGHT_WORDS:
         return f"sight_leech:{low or 'the'}"
+    skill = infer_word_skill_id(low)
+    if skill and skill != "cvc_bd":
+        return skill_id_to_primary_signal(skill, low)
     if solo_game_type == "sound_builders":
         if any(ch in low for ch in ("b", "d", "g")):
             return "letter_discrim:b_d_g"
         return "coda_attention"
-    if "a" in low and low.endswith("e"):
-        return "short_vs_long:a_e"
     for v in ("i", "a", "o", "e", "u"):
         if v in low:
             return f"short_vowel:{v}"
     return "short_vowel:a"
+
+
+def _extract_primary_spoken_attempt(raw_said: str, target_word: str) -> str:
+    """Extract the first erroneous word token from strings like 'bit -> bite' or 'back / bick -> bike'."""
+    text = (raw_said or "").strip().lower()
+    if not text:
+        return ""
+    parts = [p.strip() for p in re.split(r"->|/|,", text) if p.strip()]
+    for part in parts:
+        _, cleaned, _ = strip_word_punctuation(part)
+        word = _SAFE_WORD_RE.sub("", cleaned.lower())
+        if word and word != target_word:
+            return word
+    _, fallback, _ = strip_word_punctuation(text)
+    return _SAFE_WORD_RE.sub("", fallback.lower())
+
+
+def _magic_e_signal_for_word(word: str) -> str | None:
+    """Return 'short_vs_long:{v}_e' if `word` contains a Magic-e grapheme, else None."""
+    if not word:
+        return None
+    segs, is_sight = segment_word(word)
+    if is_sight:
+        return None
+    for seg in segs:
+        gid = str(seg.get("grapheme_id") or "")
+        if gid in _MAGIC_E_GRAPHEMES:
+            return f"short_vs_long:{gid}"
+    return None
 
 
 def record_solo_trial_signal(
@@ -454,9 +576,8 @@ def infer_signals_from_word_error(
 ) -> list[tuple[str, float, list[list[str]]]]:
     """Infer phonetic/sight signal keys from a word miss and what was substituted."""
     _, t_clean, _ = strip_word_punctuation(target_word)
-    _, d_clean, _ = strip_word_punctuation(distractor_or_said or "")
-    tw = t_clean.lower()
-    dw = d_clean.lower()
+    tw = _SAFE_WORD_RE.sub("", t_clean.lower())
+    dw = _extract_primary_spoken_attempt(distractor_or_said or "", tw)
     tag = (confusion_tag or "").strip().lower()
     if not tw:
         return []
@@ -471,32 +592,52 @@ def infer_signals_from_word_error(
     if tag in {"i->a", "a->i"} or ({tw, dw} == {"dish", "dash"}) or ({tw, dw} == {"big", "bag"}):
         found.append(("short_vowel:i_a_swap", 0.78, pair))
     if tag in {"b->d", "d->b", "b->g", "g->b"} or (
-        len(tw) == len(dw) == 3 and tw[1:] == dw[1:] and {tw[0], dw[0]}.issubset({"b", "d", "g"})
+        len(tw) == len(dw) >= 3 and tw[1:] == dw[1:] and {tw[0], dw[0]}.issubset({"b", "d", "g"})
     ):
         found.append(("letter_discrim:b_d_g", 0.80, pair))
-    if tag in {"a->a_e", "a_e->a"} or (
-        (tw.endswith("e") and not dw.endswith("e") and tw[:-1] == dw)
-        or (dw.endswith("e") and not tw.endswith("e") and dw[:-1] == tw)
+
+    # Inflectional / final-coda omission or addition (e.g. rides->ride, sits->sit, bike->bikes, hop->hopped)
+    if dw and dw != tw and (
+        (tw.endswith("s") and tw[:-1] == dw)
+        or (dw.endswith("s") and dw[:-1] == tw)
+        or (dw.endswith("ed") and dw.startswith(tw))
+        or (tw.endswith("ed") and tw.startswith(dw))
     ):
-        found.append(("short_vs_long:a_e", 0.76, pair))
+        found.append(("coda_attention", 0.65, pair))
+
+    # Magic-e short vs. long vowel confusion (a_e, i_e, o_e, u_e)
+    magic_e_sig: str | None = None
+    if "->" in tag:
+        left, right = tag.split("->", 1)
+        if left in _MAGIC_E_GRAPHEMES:
+            magic_e_sig = f"short_vs_long:{left}"
+        elif right in _MAGIC_E_GRAPHEMES:
+            magic_e_sig = f"short_vs_long:{right}"
+    if magic_e_sig is None and dw and dw != tw:
+        if tw.endswith("e") and not dw.endswith("e") and tw[:-1] == dw:
+            magic_e_sig = _magic_e_signal_for_word(tw)
+        elif dw.endswith("e") and not tw.endswith("e") and dw[:-1] == tw:
+            magic_e_sig = _magic_e_signal_for_word(dw)
+    if magic_e_sig is not None:
+        found.append((magic_e_sig, 0.76, pair))
 
     if "->" in tag:
         left, right = tag.split("->", 1)
-        if left in SINGLE_VOWELS:
+        if left in SINGLE_VOWELS and right not in _MAGIC_E_GRAPHEMES:
             found.append((f"short_vowel:{left}", 0.70, pair))
-        elif left in {"sh", "ch"} and right in {"sh", "ch", "s", "c"}:
+        elif left in DIGRAPHS:
             found.append((f"digraph:{left}", 0.70, pair))
+        elif right in DIGRAPHS and left in {"s", "c", "t", "w", "n", "k", "l", "f"}:
+            found.append((f"digraph:{right}", 0.70, pair))
         elif len(tw) >= 3 and len(dw) >= 3 and tw[:2] == dw[:2] and tw[-1] != dw[-1]:
             found.append(("coda_attention", 0.65, pair))
 
     if not found:
         skill = infer_word_skill_id(tw)
-        if skill == "sh":
-            found.append(("digraph:sh", 0.60, pair))
-        elif skill == "ch":
-            found.append(("digraph:ch", 0.60, pair))
-        elif skill == "a_e":
-            found.append(("short_vs_long:a_e", 0.62, pair))
+        if skill and skill != "cvc_bd":
+            sig_key = skill_id_to_primary_signal(skill, tw)
+            sev = 0.62 if sig_key.startswith("short_vs_long:") else 0.60
+            found.append((sig_key, sev, pair))
         else:
             if any(c in tw for c in ("b", "d", "g")):
                 found.append(("letter_discrim:b_d_g", 0.62, pair))

@@ -254,6 +254,31 @@ class DataStore:
     def count_audio_clips(self, child_id: str) -> int:
         raise NotImplementedError
 
+    # --- Session Screen Snapshots (lossy WebP) ---
+    def insert_session_snapshot(self, child_id: str, row: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def get_session_snapshot_by_client_key(
+        self, child_id: str, client_snapshot_key: str
+    ) -> dict[str, Any] | None:
+        raise NotImplementedError
+
+    def list_session_snapshots(
+        self,
+        child_id: str,
+        *,
+        session_id: str | None = None,
+        judged: int | None = None,
+        order_asc: bool = True,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def update_session_snapshot(
+        self, child_id: str, snapshot_id: str, fields: dict[str, Any]
+    ) -> None:
+        raise NotImplementedError
+
     # --- Rewards ---
     def insert_reward(self, child_id: str, row: dict[str, Any]) -> None:
         raise NotImplementedError
@@ -1173,6 +1198,97 @@ class SqliteStore(DataStore):
             (child_id,),
         ).fetchone()
         return int(row["cnt"]) if row else 0
+
+    # --- Session Screen Snapshots (lossy WebP) ---
+    def insert_session_snapshot(self, child_id: str, row: dict[str, Any]) -> None:
+        clean_key = str(row.get("client_snapshot_key") or "").strip()
+        try:
+            self.conn.execute(
+                """
+                INSERT INTO session_snapshots (
+                    id, child_id, session_id, node_id, context_type, label,
+                    offset_ms, chunk_index, file_path, image_url, mime_type,
+                    width, height, byte_size, client_snapshot_key, judged, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["id"],
+                    child_id,
+                    row.get("session_id", ""),
+                    row.get("node_id", ""),
+                    row.get("context_type", "reading_session"),
+                    row.get("label", ""),
+                    int(row.get("offset_ms", 0)),
+                    int(row.get("chunk_index", 0)),
+                    row["file_path"],
+                    row["image_url"],
+                    row.get("mime_type", "image/webp"),
+                    int(row.get("width", 0)),
+                    int(row.get("height", 0)),
+                    int(row.get("byte_size", 0)),
+                    clean_key,
+                    int(row.get("judged", 0)),
+                    row["created_at"],
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            if clean_key:
+                existing = self.get_session_snapshot_by_client_key(child_id, clean_key)
+                if existing:
+                    raise DuplicateClipKeyError(existing) from exc
+            raise
+
+    def get_session_snapshot_by_client_key(
+        self, child_id: str, client_snapshot_key: str
+    ) -> dict[str, Any] | None:
+        if not client_snapshot_key:
+            return None
+        return _row_to_dict(
+            self.conn.execute(
+                "SELECT * FROM session_snapshots WHERE child_id = ? AND client_snapshot_key = ? LIMIT 1",
+                (child_id, client_snapshot_key),
+            ).fetchone()
+        )
+
+    def list_session_snapshots(
+        self,
+        child_id: str,
+        *,
+        session_id: str | None = None,
+        judged: int | None = None,
+        order_asc: bool = True,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses = ["child_id = ?"]
+        params: list[Any] = [child_id]
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if judged is not None:
+            clauses.append("judged = ?")
+            params.append(int(judged))
+        order = "ASC" if order_asc else "DESC"
+        sql = (
+            f"SELECT * FROM session_snapshots WHERE {' AND '.join(clauses)} "
+            f"ORDER BY chunk_index {order}, offset_ms {order}, created_at {order}"
+        )
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def update_session_snapshot(
+        self, child_id: str, snapshot_id: str, fields: dict[str, Any]
+    ) -> None:
+        if not fields:
+            return
+        cols = list(fields.keys())
+        set_clause = ", ".join(f"{c} = ?" for c in cols)
+        vals = [fields[c] for c in cols] + [snapshot_id, child_id]
+        self.conn.execute(
+            f"UPDATE session_snapshots SET {set_clause} WHERE id = ? AND child_id = ?",
+            vals,
+        )
 
     # --- Rewards ---
     def insert_reward(self, child_id: str, row: dict[str, Any]) -> None:

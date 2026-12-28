@@ -20,7 +20,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from backend.curriculum import build_phonics_word
-from backend.db import classify_srs_word, utc_now_iso
+from backend.db import INITIAL_SKILLS, classify_srs_word, utc_now_iso
 from backend.judge import load_gemini_api_key
 from backend.media.gemini_client import MODEL_ART, create_client, generate_image_bytes
 from backend.media.image_utils import encode_bytes_to_webp
@@ -141,15 +141,35 @@ def _is_tricky_card(card: dict[str, Any]) -> bool:
     )
 
 
+def _is_effortful_card(card: dict[str, Any]) -> bool:
+    """Return True if a card is tricky OR recently needed help with prior lapses (not a breather)."""
+    if _is_tricky_card(card):
+        return True
+    last = str(card.get("last_rating") or "")
+    return last == "helped" and int(card.get("lapse_count") or 0) >= 1
+
+
 def _is_anchor_card(card: dict[str, Any]) -> bool:
     """Return True if a card is a confident anchor suitable for warm-up or cooldown."""
     if _is_tricky_card(card):
         return False
+    last = str(card.get("last_rating") or "")
+    if int(card.get("total_reviews") or 0) > 0 and last != "got_it":
+        return False
     return (
         int(card.get("streak") or 0) >= 2
         or float(card.get("stability_days") or 0.0) >= 5.0
-        or (str(card.get("last_rating") or "") == "got_it" and int(card.get("lapse_count") or 0) == 0)
+        or (last == "got_it" and int(card.get("lapse_count") or 0) == 0)
     )
+
+
+def _is_breather_card(card: dict[str, Any]) -> bool:
+    """Return True if a card is genuinely low-friction for interleaving between tricky cards."""
+    if _is_effortful_card(card):
+        return False
+    if _is_anchor_card(card):
+        return True
+    return str(card.get("last_rating") or "") == "got_it"
 
 
 def _card_row_to_summary(row: sqlite3.Row | dict[str, Any], now: datetime) -> dict[str, Any]:
@@ -652,32 +672,52 @@ def _apply_deck_guardrails(
                         cleaned.pop(-2)
         cleaned[-1]["role"] = "cooldown"
 
-    # 5. Enforce max 2 consecutive tricky/leech cards
+    # 5. Enforce max 2 consecutive tricky/effortful cards and gate breathers to got_it anchors
+    for item in cleaned[1:-1] if len(cleaned) >= 2 else []:
+        card = cards_by_id[item["card_id"]]
+        if item["role"] in ("interleave", "anchor") and not _is_breather_card(card):
+            item["role"] = "sight_drill" if card["card_type"] == "sight" else "target"
+
     consec = 0
     for i in range(len(cleaned)):
-        if _is_tricky_card(cards_by_id[cleaned[i]["card_id"]]):
+        if _is_effortful_card(cards_by_id[cleaned[i]["card_id"]]):
             consec += 1
             if consec > 2:
-                # Find a non-tricky card in middle slots (preferring after i, else earlier non-warmup)
+                # Find a true breather card in middle slots after i first
                 swap_idx = next(
-                    (j for j in range(i + 1, len(cleaned) - 1) if not _is_tricky_card(cards_by_id[cleaned[j]["card_id"]])),
+                    (j for j in range(i + 1, len(cleaned) - 1) if _is_breather_card(cards_by_id[cleaned[j]["card_id"]])),
                     None,
                 )
+                if swap_idx is None:
+                    swap_idx = next(
+                        (j for j in range(i + 1, len(cleaned) - 1) if not _is_effortful_card(cards_by_id[cleaned[j]["card_id"]])),
+                        None,
+                    )
                 if swap_idx is not None:
                     cleaned[i], cleaned[swap_idx] = cleaned[swap_idx], cleaned[i]
                     consec = 0
                 else:
-                    # Pull an external non-tricky card to break the streak
-                    ext_easy = [c for c in all_cards if c["card_id"] not in seen and not _is_tricky_card(c)]
-                    if ext_easy:
-                        e = ext_easy[0]
+                    # Pull an external got_it anchor/breather card to break the streak
+                    ext_breathers = [
+                        c for c in all_cards if c["card_id"] not in seen and _is_anchor_card(c)
+                    ]
+                    if not ext_breathers:
+                        ext_breathers = [
+                            c for c in all_cards if c["card_id"] not in seen and _is_breather_card(c)
+                        ]
+                    if not ext_breathers:
+                        ext_breathers = [
+                            c for c in all_cards if c["card_id"] not in seen and not _is_effortful_card(c)
+                        ]
+                    if ext_breathers:
+                        e = ext_breathers[0]
                         seen.add(e["card_id"])
                         cleaned[i] = {
                             "card_id": e["card_id"],
                             "role": "interleave",
                             "target_scaffold": 0 if e["card_type"] == "sight" else int(e["scaffold_level"]),
                             "cluster_id": "",
-                            "rationale": "Interleaved breather card to prevent fatigue.",
+                            "rationale": "Interleaved confident breather card to prevent fatigue.",
                         }
                         consec = 0
         else:
@@ -725,21 +765,22 @@ def _call_gemini_srs_planner(api_key: str, prompt_payload: dict[str, Any]) -> tu
         raise RuntimeError(f"Forbidden model ID: {SRS_MODEL}")
 
     client = genai.Client(api_key=api_key)
+    skills_csv = ", ".join(s[0] for s in INITIAL_SKILLS)
 
     prompt = (
         "You are an expert early-literacy reading specialist designing the next 8-10 word flashcard "
-        "round for a 4.5-year-old child learning both phonics decoding (CVC, b/d, sh, a_e, ch) and "
+        f"round for a young child learning both phonics decoding ({skills_csv}) and "
         "Pre-K sight words.\n"
         "All timing data is given strictly as relative days (`days_ago`, `due`, `last_seen`).\n"
         "Analyze the child's card history, lapses, reaction times, phonetic notes, and cross-app misses "
         "to spot underlying confusion patterns (e.g., short vowel confusion, b/d flips, sticky sight words, "
-        "digraph sh/ch confusion) and design a joyful, confidence-building 8-10 card deck.\n"
+        "digraph confusion, Magic-e patterns) and design a joyful, confidence-building 8-10 card deck.\n"
         "RULES:\n"
         "1) ONLY use exact `card_id` values present in `candidate_cards`. Never invent card_ids.\n"
         "2) Return 8 to 10 unique cards.\n"
-        "3) Slot 0 MUST be a confident `warmup` anchor card.\n"
-        "4) Last slot MUST be a confident `cooldown` anchor card.\n"
-        "5) Never place more than 2 tricky/lapsed cards in a row; interleave with phonics or anchors.\n"
+        "3) Slot 0 MUST be a confident `warmup` anchor card (last_rating == 'got_it').\n"
+        "4) Last slot MUST be a confident `cooldown` anchor card (last_rating == 'got_it').\n"
+        "5) Never place more than 2 tricky/lapsed/helped cards in a row; interleave ONLY with genuine `got_it` breathers/anchors.\n"
         "6) Set `target_scaffold` in 0..3 (use 0 for sight words; 2-3 for tricky phonics, 0-1 for mastered phonics).\n"
         "7) Provide concise, warm parent-friendly `diagnosis_summary`, `parent_tip`, and 1-4 `pattern_clusters`.\n\n"
         f"LEARNER DATA:\n{json.dumps(prompt_payload, indent=2)}"

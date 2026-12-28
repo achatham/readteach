@@ -1,4 +1,5 @@
-import { uploadAudioClip } from "../api";
+import { uploadAudioClip, uploadSessionSnapshot } from "../api";
+import { captureElementAsWebpBlob } from "../utils/screenCapture";
 
 export type MicPermissionState = "unknown" | "granted" | "denied" | "unsupported";
 
@@ -197,6 +198,7 @@ class BackgroundRecorder {
   private rolloverPromise: Promise<string | null> | null = null;
   private stopPromise: Promise<string | null> | null = null;
   private inFlightUploads = new Set<Promise<string | null>>();
+  private capturedSnapshotKeys = new Set<string>();
 
   private setPermission(next: MicPermissionState): void {
     this.permission = next;
@@ -618,6 +620,59 @@ class BackgroundRecorder {
     if (chunkElapsed >= ROLLOVER_SOFT_MS && !this.rolloverPromise) {
       void this.rolloverCurrentChunk(this.sessionSeq);
     }
+  }
+
+  captureScreenSnapshot(
+    element: HTMLElement | null,
+    opts: {
+      childId: string;
+      sessionId: string;
+      nodeId: string;
+      contextType: "reading_session" | "showtime_session" | "srs_session";
+      label: string;
+      snapshotKey: string;
+    }
+  ): void {
+    if (!element || !opts.childId || !opts.sessionId || !opts.snapshotKey) return;
+    if (this.capturedSnapshotKeys.has(opts.snapshotKey)) return;
+    this.capturedSnapshotKeys.add(opts.snapshotKey);
+    if (this.capturedSnapshotKeys.size > 200) {
+      const oldest = this.capturedSnapshotKeys.values().next().value;
+      if (oldest) this.capturedSnapshotKeys.delete(oldest);
+    }
+
+    const sameSession = this.activeMeta?.sessionId === opts.sessionId;
+    const offsetMs =
+      sameSession && this.chunkStartedAt > 0
+        ? Math.max(0, Math.round(performance.now() - this.chunkStartedAt))
+        : 0;
+    const chunkIdx = sameSession ? this.chunkIndex : 0;
+
+    const task: Promise<string | null> = (async () => {
+      try {
+        const captured = await captureElementAsWebpBlob(element);
+        if (!captured) return null;
+        const formData = new FormData();
+        formData.append("file", captured.blob, captured.filename);
+        formData.append("session_id", opts.sessionId);
+        formData.append("node_id", opts.nodeId);
+        formData.append("context_type", opts.contextType);
+        formData.append("label", opts.label.slice(0, 480));
+        formData.append("offset_ms", String(offsetMs));
+        formData.append("chunk_index", String(chunkIdx));
+        formData.append("client_snapshot_key", opts.snapshotKey.slice(0, 120));
+        const res = await uploadSessionSnapshot(opts.childId, formData);
+        return res.snapshot_id ?? null;
+      } catch (err) {
+        console.warn("[recorder] screen snapshot upload failed:", err);
+        return null;
+      }
+    })();
+
+    this.inFlightUploads.add(task);
+    void task.finally(() => {
+      this.inFlightUploads.delete(task);
+    });
   }
 
   private cleanupHardware(): void {

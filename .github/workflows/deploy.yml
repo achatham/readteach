@@ -71,7 +71,7 @@ jobs:
           READTEACH_DISABLE_REWARD_ART: "1"
           READTEACH_DISABLE_AUTO_REWARD_VIDEOS: "1"
         run: |
-          python -m pytest -q tests/test_cloud_backend.py tests/test_solo_and_parent_loop.py -k "not zero_missing_mp3s"
+          python -m pytest -q tests/test_cloud_backend.py tests/test_solo_and_parent_loop.py tests/test_judge_snapshots_and_skills.py -k "not zero_missing_mp3s"
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4

@@ -343,6 +343,17 @@ export interface AudioClipUploadResponse {
   playback_url: string;
 }
 
+export interface SessionSnapshotUploadResponse {
+  snapshot_id: string;
+  file_path: string;
+  image_url: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  byte_size: number;
+  deduplicated?: boolean;
+}
+
 export interface ConfusionPair {
   pair: string;
   count: number;

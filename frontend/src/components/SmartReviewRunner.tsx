@@ -120,6 +120,7 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
   const cardShownAtRef = useRef<number>(performance.now());
   const pendingReviewsRef = useRef<Promise<unknown>[]>([]);
   const srsRecStartedRef = useRef(false);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
   const loadDeck = useCallback(
     async (preloadedDeck?: SrsDeckResponse | null) => {
@@ -227,13 +228,15 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
     setHearCuePulse(false);
     cardShownAtRef.current = performance.now();
 
+    const srsSessionId = deck.session_id || `srs-${deck.plan_id}`;
+    const srsNodeId = `srs_plan_${deck.plan_id}`;
     const label = `Card ${cardIdx + 1}: ${currentCard.word}`;
     if (!srsRecStartedRef.current) {
       srsRecStartedRef.current = true;
       void recorder.startSessionRecording({
         childId,
-        sessionId: deck.session_id || `srs-${deck.plan_id}`,
-        nodeId: `srs_plan_${deck.plan_id}`,
+        sessionId: srsSessionId,
+        nodeId: srsNodeId,
         contextType: "srs_session",
         mode: "srs",
         initialLabel: label,
@@ -242,12 +245,24 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
       recorder.markEvent(label);
     }
 
+    const snapTimer = window.setTimeout(() => {
+      recorder.captureScreenSnapshot(stageRef.current, {
+        childId,
+        sessionId: srsSessionId,
+        nodeId: srsNodeId,
+        contextType: "srs_session",
+        label,
+        snapshotKey: `${srsSessionId}:card_${cardIdx}_${currentCard.card_id}`,
+      });
+    }, 450);
+
     const cueTimer = window.setTimeout(() => {
       if (currentCard.word_token?.audio_url) {
         setHearCuePulse(true);
       }
     }, 6000);
     return () => {
+      window.clearTimeout(snapTimer);
       window.clearTimeout(cueTimer);
     };
   }, [deck, currentCard, cardIdx, completion, childId]);
@@ -738,7 +753,10 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
   const roleMeta = getRoleMeta(currentCard.role);
 
   return (
-    <div className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-2 overflow-hidden bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-3 lg:gap-4 lg:p-6">
+    <div
+      ref={stageRef}
+      className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-2 overflow-hidden bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-3 lg:gap-4 lg:p-6"
+    >
       {/* Top Bar */}
       <header className="flex shrink-0 items-center justify-between gap-3">
         <button

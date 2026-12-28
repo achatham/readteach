@@ -93,6 +93,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   const completedRowsRef = useRef<Set<number>>(new Set());
   const turnRoleRef = useRef<"child" | "parent_turn" | "shared">("child");
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const linesWrapperRef = useRef<HTMLDivElement | null>(null);
   const lastViewportRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const rowContainerRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -224,6 +225,17 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       recorder.markEvent(label);
     }
 
+    const snapTimer = window.setTimeout(() => {
+      recorder.captureScreenSnapshot(stageRef.current, {
+        childId,
+        sessionId,
+        nodeId,
+        contextType: "showtime_session",
+        label,
+        snapshotKey: `${sessionId}:p${page.page_num}`,
+      });
+    }, 550);
+
     telemetry.track(childId, {
       session_id: sessionId,
       mode: "together",
@@ -233,6 +245,10 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       target_id: `${book.book_id}_p${page.page_num}`,
       payload: { page_num: page.page_num, page_idx: pageIdx },
     });
+
+    return () => {
+      window.clearTimeout(snapTimer);
+    };
   }, [curtainOpen, pageIdx, page, childId, sessionId, nodeId, book.book_id]);
 
   const fallbackStepCounts = useMemo(
@@ -564,7 +580,10 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
       : spotlightLineIdx;
 
   return (
-    <div className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-2 overflow-hidden bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-3 lg:gap-3 lg:p-5">
+    <div
+      ref={stageRef}
+      className="safe-area-shell relative flex h-full w-full flex-col justify-between gap-2 overflow-hidden bg-gradient-to-br from-[#fff5e4] via-[#fdf2f8] to-[#e0f2fe] p-3 lg:gap-3 lg:p-5"
+    >
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"

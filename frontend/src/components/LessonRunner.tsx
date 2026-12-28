@@ -112,6 +112,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
 
   const retriedIdsRef = useRef<Set<string>>(new Set());
   const sessionRecStartedRef = useRef<boolean>(false);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const unsub = recorder.subscribeRecording(setIsRecording);
@@ -132,7 +133,7 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
       currentItem.activity_type === "switch_it"
         ? `Switch-It: ${currentItem.target_word}`
         : currentItem.activity_type === "word_doors"
-          ? `Word Door: ${currentItem.target_word}`
+          ? `Word Door: ${currentItem.target_word} [${currentItem.choices.map((c) => c.word).join(", ")}]`
           : `Silly Match: ${currentItem.sentence_text}`;
 
     if (!sessionRecStartedRef.current) {
@@ -148,7 +149,22 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
     } else {
       recorder.markEvent(label);
     }
-  }, [showIntro, finishing, completion, currentItem, childId, lesson.session_id, lesson.node_id]);
+
+    const snapTimer = window.setTimeout(() => {
+      recorder.captureScreenSnapshot(stageRef.current, {
+        childId,
+        sessionId: lesson.session_id,
+        nodeId: lesson.node_id,
+        contextType: "reading_session",
+        label,
+        snapshotKey: `${lesson.session_id}:${index}:${currentItem.item_id}`,
+      });
+    }, 450);
+
+    return () => {
+      window.clearTimeout(snapTimer);
+    };
+  }, [showIntro, finishing, completion, currentItem, index, childId, lesson.session_id, lesson.node_id]);
 
   const prevItem =
     index > 0 && queue[index - 1]?.activity_type === "switch_it"
@@ -241,7 +257,10 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
   }
 
   return (
-    <div className="safe-area-shell relative flex h-full w-full flex-col overflow-hidden bg-gradient-to-br from-[#fff5e4] via-[#fef2f8] to-[#e0f2fe]">
+    <div
+      ref={stageRef}
+      className="safe-area-shell relative flex h-full w-full flex-col overflow-hidden bg-gradient-to-br from-[#fff5e4] via-[#fef2f8] to-[#e0f2fe]"
+    >
       <header className="flex items-center justify-between gap-3 px-4 pt-3 sm:px-6">
         <button
           type="button"

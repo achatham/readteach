@@ -12,6 +12,8 @@ from typing import Any
 from backend import signals, srs
 from backend.curriculum import (
     DANCE_STYLES,
+    RAW_SWITCH_IT_CHAINS,
+    WORD_DOORS_BY_NODE,
     _compute_single_edit,
     _enrich_tile_with_scaffold,
     _tile_dict_from_id,
@@ -137,6 +139,9 @@ _BUILDER_DOORS_TARGETS: tuple[tuple[str, tuple[str, str], str], ...] = (
     ("hop", ("hot", "hat"), "coda_attention"),
     ("cap", ("cat", "cup"), "coda_attention"),
     ("fish", ("fit", "dish"), "coda_attention"),
+    ("chop", ("shop", "chip"), "digraph:ch"),
+    ("chin", ("shin", "chip"), "digraph:ch"),
+    ("chip", ("ship", "chop"), "digraph:ch"),
 )
 
 _BUILDER_DOORS_FINALE: tuple[tuple[str, tuple[str, str], str], ...] = (
@@ -144,6 +149,69 @@ _BUILDER_DOORS_FINALE: tuple[tuple[str, tuple[str, str], str], ...] = (
     ("dog", ("dig", "dug"), "letter_discrim:b_d_g"),
     ("red", ("fed", "bed"), "letter_discrim:b_d_g"),
     ("ship", ("shop", "sip"), "coda_attention"),
+)
+
+
+def _derive_curriculum_solo_pools() -> tuple[
+    tuple[tuple[str, tuple[str, str], str], ...],
+    tuple[tuple[str, tuple[str, str], str], ...],
+    tuple[tuple[str, tuple[str, str, str], tuple[str, ...], str], ...],
+]:
+    """Automatically derive Solo Play Word Door and Switch-It drills for every skill in curriculum.py."""
+    vowel_doors: list[tuple[str, tuple[str, str], str]] = list(_VOWEL_DOORS_TARGETS)
+    seen_vowel: set[tuple[str, str]] = {(t.lower(), sig) for t, _, sig in vowel_doors}
+
+    builder_doors: list[tuple[str, tuple[str, str], str]] = list(_BUILDER_DOORS_TARGETS)
+    seen_builder: set[tuple[str, str]] = {(t.lower(), sig) for t, _, sig in builder_doors}
+
+    for specs in WORD_DOORS_BY_NODE.values():
+        for spec in specs:
+            target = spec.target.lower()
+            dists = tuple(w.lower() for w, _ in spec.distractors[:2])
+            if len(dists) < 2:
+                continue
+            sig_key = signals.skill_id_to_primary_signal(spec.skill_id, target)
+            entry = (target, (dists[0], dists[1]), sig_key)
+            if sig_key.startswith(("short_vs_long:", "short_vowel:")):
+                if (target, sig_key) not in seen_vowel:
+                    seen_vowel.add((target, sig_key))
+                    vowel_doors.append(entry)
+            else:
+                if (target, sig_key) not in seen_builder:
+                    seen_builder.add((target, sig_key))
+                    builder_doors.append(entry)
+
+    builder_chains: list[tuple[str, tuple[str, str, str], tuple[str, ...], str]] = list(_BUILDER_CHAINS)
+    seen_chains: set[tuple[str, str, str]] = {ch[1] for ch in builder_chains}
+
+    for node_id, spec in RAW_SWITCH_IT_CHAINS.items():
+        skill_id = str(spec.get("skill_id") or "cvc_bd")
+        raw_words = [str(w).lower() for w in (spec.get("words") or [])]
+        if len(raw_words) < 3:
+            continue
+        extras = tuple(str(t).lower() for t in (spec.get("extra_tiles") or [])[:4])
+        for start in range(len(raw_words) - 2):
+            tri = (raw_words[start], raw_words[start + 1], raw_words[start + 2])
+            if tri in seen_chains:
+                continue
+            try:
+                t0 = word_grapheme_tiles(tri[0])
+                t1 = word_grapheme_tiles(tri[1])
+                t2 = word_grapheme_tiles(tri[2])
+                _compute_single_edit(t0, t1)
+                _compute_single_edit(t1, t2)
+            except ValueError:
+                continue
+            sig_key = signals.skill_id_to_primary_signal(skill_id, tri[-1])
+            seen_chains.add(tri)
+            builder_chains.append((f"solo_curr_{node_id}_{start}", tri, extras, sig_key))
+            break
+
+    return tuple(vowel_doors), tuple(builder_doors), tuple(builder_chains)
+
+
+_ALL_VOWEL_DOORS_TARGETS, _ALL_BUILDER_DOORS_TARGETS, _ALL_BUILDER_CHAINS = (
+    _derive_curriculum_solo_pools()
 )
 
 
@@ -175,9 +243,14 @@ def available_word_audio_set() -> set[str]:
     fallback: set[str] = set(_SIGHT_ANCHORS) | set(_SIGHT_DEFAULT_LEECHES) | SRS_SIGHT_WORDS
     for _, _, _, w, _, _ in _VOWEL_SLOT_SPECS:
         fallback.add(w)
-    for t, (d1, d2), _ in (*_VOWEL_DOORS_TARGETS, *_VOWEL_DOORS_EASY, *_BUILDER_DOORS_TARGETS, *_BUILDER_DOORS_FINALE):
+    for t, (d1, d2), _ in (
+        *_ALL_VOWEL_DOORS_TARGETS,
+        *_VOWEL_DOORS_EASY,
+        *_ALL_BUILDER_DOORS_TARGETS,
+        *_BUILDER_DOORS_FINALE,
+    ):
         fallback.update((t, d1, d2))
-    for _, words, _, _ in _BUILDER_CHAINS:
+    for _, words, _, _ in _ALL_BUILDER_CHAINS:
         fallback.update(words)
     return fallback
 
@@ -198,10 +271,16 @@ def _resolve_solo_scaffold(
     signal_key: str,
     words: tuple[str, ...] | list[str],
 ) -> int:
-    if signal_key.startswith("short_vs_long:a_e") or any(
-        infer_word_skill_id(w) == "a_e" for w in words
-    ):
-        return int(skill_scaffolds.get("a_e", 3))
+    sig_skill = signals.signal_to_skill_id(signal_key)
+    if sig_skill and sig_skill != "cvc_bd" and sig_skill in skill_scaffolds:
+        return int(skill_scaffolds[sig_skill])
+    non_cvc_levels = [
+        int(skill_scaffolds[sk])
+        for w in words
+        if (sk := infer_word_skill_id(w)) and sk != "cvc_bd" and sk in skill_scaffolds
+    ]
+    if non_cvc_levels:
+        return max(non_cvc_levels)
     cvc_level = int(skill_scaffolds.get("cvc_bd", 0))
     if cvc_level > 0:
         return cvc_level
@@ -489,7 +568,7 @@ def _compile_vowel_pop(
         if sp[3] in avail and all(f"{sp[0]}{dv}{sp[1]}" in avail for dv in sp[4])
     ]
     valid_doors = [
-        sp for sp in _VOWEL_DOORS_TARGETS
+        sp for sp in _ALL_VOWEL_DOORS_TARGETS
         if sp[0] in avail and sp[1][0] in avail and sp[1][1] in avail
     ]
     valid_easy = [
@@ -683,14 +762,17 @@ def _compile_sound_builders(
     sig_priority = {
         str(s["signal_key"]): i
         for i, s in enumerate(sig_rows)
-        if str(s["signal_key"]) in {"letter_discrim:b_d_g", "coda_attention", "short_vowel:o"}
+        if (
+            str(s["signal_key"]) in {"letter_discrim:b_d_g", "coda_attention", "short_vowel:o"}
+            or str(s["signal_key"]).startswith(("digraph:", "phonics:", "short_vs_long:"))
+        )
     }
 
     valid_chains = [
-        ch for ch in _BUILDER_CHAINS if all(w in avail for w in ch[1])
+        ch for ch in _ALL_BUILDER_CHAINS if all(w in avail for w in ch[1])
     ]
     valid_doors = [
-        d for d in _BUILDER_DOORS_TARGETS
+        d for d in _ALL_BUILDER_DOORS_TARGETS
         if d[0] in avail and d[1][0] in avail and d[1][1] in avail
     ]
     valid_finale = [

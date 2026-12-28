@@ -573,6 +573,26 @@ CREATE TABLE IF NOT EXISTS audio_clips (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS session_snapshots (
+    id TEXT PRIMARY KEY,
+    child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL DEFAULT '',
+    node_id TEXT NOT NULL DEFAULT '',
+    context_type TEXT NOT NULL DEFAULT 'reading_session',
+    label TEXT NOT NULL DEFAULT '',
+    offset_ms INTEGER NOT NULL DEFAULT 0,
+    chunk_index INTEGER NOT NULL DEFAULT 0,
+    file_path TEXT NOT NULL,
+    image_url TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT 'image/webp',
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    client_snapshot_key TEXT NOT NULL DEFAULT '',
+    judged INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS rewards (
     id TEXT PRIMARY KEY,
     child_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -912,6 +932,8 @@ _POST_MIGRATION_INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_trials_child_mode ON trials(child_id, mode, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_clips_session_chunk ON audio_clips(child_id, session_id, chunk_index ASC)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_clips_dedup_key ON audio_clips(child_id, client_clip_key) WHERE client_clip_key != ''",
+    "CREATE INDEX IF NOT EXISTS idx_snapshots_session_offset ON session_snapshots(child_id, session_id, chunk_index ASC, offset_ms ASC)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshots_dedup_key ON session_snapshots(child_id, client_snapshot_key) WHERE client_snapshot_key != ''",
     "CREATE INDEX IF NOT EXISTS idx_ui_events_child_session ON ui_events(child_id, session_id, client_seq)",
     "CREATE INDEX IF NOT EXISTS idx_ui_events_child_created ON ui_events(child_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_learner_signals_child_sev ON learner_signals(child_id, severity DESC)",

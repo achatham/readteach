@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from google import genai
 from google.genai import types
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
 from backend import signals
 from backend.curriculum import SIGHT_WORDS, SILLY_BY_ID, get_all_curriculum_words, infer_word_skill_id
@@ -22,8 +22,10 @@ logger = logging.getLogger(__name__)
 
 JUDGE_MODEL = "gemini-4-neon"
 DEFAULT_GEMINI_ENV_PATH = Path("/home/user/.secrets/gemini.env")
-VALID_SKILL_IDS = frozenset(s[0] for s in INITIAL_SKILLS)
+ORDERED_SKILL_IDS: tuple[str, ...] = tuple(s[0] for s in INITIAL_SKILLS)
+VALID_SKILL_IDS = frozenset(ORDERED_SKILL_IDS)
 CURRICULUM_WORDS_SET = frozenset(get_all_curriculum_words())
+_CANONICAL_SIGNALS_DESC = ", ".join(sorted(signals.CANONICAL_SIGNAL_KEYS))
 
 
 class SkillAdjustmentSchema(BaseModel):
@@ -32,19 +34,21 @@ class SkillAdjustmentSchema(BaseModel):
     note: str
 
 
-class SkillAdjustmentsMapSchema(BaseModel):
-    cvc_bd: SkillAdjustmentSchema | None = None
-    sh: SkillAdjustmentSchema | None = None
-    a_e: SkillAdjustmentSchema | None = None
-    ch: SkillAdjustmentSchema | None = None
+# Dynamically generated from INITIAL_SKILLS so adding new units/skills automatically
+# expands the Gemini structured output schema without manual edits.
+SkillAdjustmentsMapSchema: type[BaseModel] = create_model(
+    "SkillAdjustmentsMapSchema",
+    **{
+        sid: (SkillAdjustmentSchema | None, None)
+        for sid in ORDERED_SKILL_IDS
+    },
+)
 
 
 class PhoneticSignalSchema(BaseModel):
     signal_key: str = Field(
         description=(
-            "Canonical signal key: short_vowel:a|e|i|o|u, short_vowel:i_a_swap, "
-            "letter_discrim:b_d_g, coda_attention, short_vs_long:a_e, digraph:sh|ch, "
-            "sight_leech:<word>, or hasty_tap_tendency."
+            f"Canonical signal key ({_CANONICAL_SIGNALS_DESC}, or sight_leech:<word>)."
         )
     )
     category: str = ""
@@ -128,6 +132,19 @@ def _read_clip_bytes(child_id: str, file_path: str) -> bytes | None:
     if not filename or "/" in filename or "\\" in filename:
         raise ValueError("Unsafe clip path")
     return get_media_storage().read_bytes(f"clips/{child_id}/{filename}")
+
+
+def _read_snapshot_bytes(child_id: str, file_path: str) -> bytes | None:
+    """Read lossy WebP screen snapshot bytes from active storage (local filesystem or GCS)."""
+    filename = Path(file_path).name
+    if not filename or "/" in filename or "\\" in filename:
+        raise ValueError("Unsafe snapshot path")
+    norm = (file_path or "").strip().lstrip("/")
+    if norm.startswith(f"clips/{child_id}/screens/"):
+        key = f"clips/{child_id}/screens/{filename}"
+    else:
+        key = f"clips/{child_id}/{filename}"
+    return get_media_storage().read_bytes(key)
 
 
 def _resolve_clip_path(child_id: str, file_path: str) -> Path:
@@ -488,6 +505,11 @@ def _normalize_judge_output(
     }
 
 
+def _format_offset_mmss(offset_ms: int) -> str:
+    sec = max(0, int(offset_ms) // 1000)
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
 def _call_gemini_judge(
     api_key: str,
     child_name: str,
@@ -498,12 +520,14 @@ def _call_gemini_judge(
     *,
     last_judgment_at: str | None = None,
     child_profile: dict[str, Any] | None = None,
+    snapshots: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Invoke gemini-4-neon (thinking_level='high') with telemetry and ordered multi-chunk audio clips."""
+    """Invoke gemini-4-neon (thinking_level='high') with telemetry, audio clips, and lossy WebP screen snapshots."""
     if JUDGE_MODEL.startswith("gemini-3.1"):
         raise RuntimeError(f"Forbidden model ID: {JUDGE_MODEL}")
 
     client = genai.Client(api_key=api_key)
+    snap_list = list(snapshots or [])
 
     prof = child_profile or {}
     age_years = prof.get("age_years")
@@ -524,6 +548,7 @@ def _call_gemini_judge(
             f"IMPORTANT ACCENT NOTE: The child speaks with a {accent} accent. Distinguish natural accent differences from decoding errors. "
         )
 
+    skills_csv = ", ".join(ORDERED_SKILL_IDS)
     context_payload = {
         "child_name": child_name,
         "child_age_years": age_years,
@@ -550,28 +575,47 @@ def _call_gemini_judge(
             }
             for c in clips
         ],
+        "screen_snapshots_metadata": [
+            {
+                "id": s["id"],
+                "session_id": s.get("session_id") or "",
+                "chunk_index": int(s.get("chunk_index") or 0),
+                "offset_ms": int(s.get("offset_ms") or 0),
+                "offset_mmss": _format_offset_mmss(int(s.get("offset_ms") or 0)),
+                "context_type": s.get("context_type") or "",
+                "label": s.get("label") or "",
+                "width": int(s.get("width") or 0),
+                "height": int(s.get("height") or 0),
+            }
+            for s in snap_list
+        ],
     }
 
     prompt_text = (
         f"You are an encouraging early-literacy pedagogical coach reviewing a {age_label} child's "
-        "ReadQuest phonics session (skills: cvc_bd, sh, a_e, ch, th, i_e, o_e, ck_floss, wh_ng; scaffolds 0..3 where 3=full guides, 0=plain print). "
+        f"ReadQuest phonics session (skills: {skills_csv}; scaffolds 0..3 where 3=full guides, 0=plain print). "
         f"{accent_clause}"
         "Analyze the attached JSON session telemetry (reaction times, hasty taps <1200ms, minimal-pair confusions, "
-        "Showtime parent ratings) AND any newly attached unjudged child voice audio clips (including multi-chunk rolling "
-        "`reading_session` / `showtime_session` recordings ordered by chunk_index and annotated with `[mm:ss]` timeline markers). "
-        "IMPORTANT EVALUATION BOUNDARY: `audio_clips_metadata` contains ONLY newly recorded unjudged clips since the previous judgment. "
+        "Showtime parent ratings), any newly attached unjudged child voice audio clips (including multi-chunk rolling "
+        "`reading_session` / `showtime_session` / `srs_session` recordings ordered by chunk_index and annotated with `[mm:ss]` timeline markers), "
+        "AND any attached lossy WebP screen snapshots (`image/webp`) captured during the session. "
+        "USE THE SCREEN SNAPSHOTS: They show the exact screen the child was looking at (all Word Door options/distractors, "
+        "Switch-It tile bank & letter slots, visual scaffolds like macrons/silent-e/dots, Silly Match illustrations, Showtime pages, "
+        "or SRS flashcards) at matching `[mm:ss]` timestamps. Always check the screenshots before marking an utterance as an error—"
+        "for instance, if the child reads a Word Door distractor word left-to-right aloud accurately, credit that as accurate reading "
+        "of the on-screen distractor rather than a misreading of the target word, and note any visual/scaffold confusion you spot on screen. "
+        "IMPORTANT EVALUATION BOUNDARY: `audio_clips_metadata` and `screen_snapshots_metadata` contain ONLY newly captured unjudged media since the previous judgment. "
         "If `audio_clips_metadata` is empty, do NOT recall, quote, or invent prior audio observations. "
         "Emit `word_observations` and `phonetic_signals` ONLY from newly attached unjudged audio clips and trials/pages "
         "marked `is_new_since_last_judgment: true` (use older trials/pages with `is_new_since_last_judgment: false` ONLY for high-level trend context and `ready_to_advance`). "
         f"Listen carefully across the new audio for what the child read aloud well, where {subj_pronoun} hesitated, self-corrected, "
-        "or substituted sounds (short vowels i/e/a/o/u, b/d/g onset confusion, final consonant coda dropping, sh/ch/th/wh/ng/ck/ll/ss/ff, Magic-e a_e/i_e/o_e/u_e, sight words).\n"
+        "or substituted sounds (short vowels i/e/a/o/u, b/d/g onset confusion, final consonant coda dropping, digraphs/floss/blends, Magic-e vowels, sight words).\n"
         "Return strict JSON matching the schema with:\n"
         "1) concise parent-friendly summary_text (2-5 sentences),\n"
-        "2) skill_adjustments for skills with total_trials > 0 OR observed in new audio/word_observations (including cvc_bd!), "
+        f"2) skill_adjustments for ANY skill in ({skills_csv}) with total_trials > 0 OR observed in new audio/word_observations (including cvc_bd and newer unit skills!), "
         "with extra_rep_weight in [0.5, 2.0], recommended_scaffold within +-1 of current scaffold_level in [0, 3], and brief note,\n"
         "3) 2-6 recommended_words from the child's phonics curriculum,\n"
-        "4) phonetic_signals using canonical keys (short_vowel:a|e|i|o|u, short_vowel:i_a_swap, letter_discrim:b_d_g, "
-        "coda_attention, short_vs_long:a_e|i_e|o_e|u_e, digraph:sh|ch|th|wh|ng|ck, sight_leech:<word>) ONLY when evidenced in new telemetry/audio,\n"
+        f"4) phonetic_signals using canonical keys ({_CANONICAL_SIGNALS_DESC}, or sight_leech:<word>) ONLY when evidenced in new telemetry/audio,\n"
         "5) word_observations listing words actually heard in newly attached unjudged audio clips or missed in new Showtime/trials "
         "(if zero audio clips are attached and no new missed words exist, return word_observations: []),\n"
         "6) ready_to_advance (bool) and brief mastery_rationale.\n\n"
@@ -579,12 +623,12 @@ def _call_gemini_judge(
     )
 
     contents: list[Any] = [prompt_text]
-    attached_bytes = 0
+    audio_attached_bytes = 0
     for clip in clips:
         try:
             audio_bytes = _read_clip_bytes(clip["child_id"], clip["file_path"])
-            if audio_bytes and (attached_bytes + len(audio_bytes) <= 14 * 1024 * 1024):
-                attached_bytes += len(audio_bytes)
+            if audio_bytes and (audio_attached_bytes + len(audio_bytes) <= 12 * 1024 * 1024):
+                audio_attached_bytes += len(audio_bytes)
                 chunk_idx = int(clip.get("chunk_index") or 0)
                 seg_start = int(clip.get("segment_start_ms") or 0)
                 seg_end = int(clip.get("segment_end_ms") or 0)
@@ -602,6 +646,27 @@ def _call_gemini_judge(
                 )
         except (OSError, ValueError) as exc:
             logger.warning("Skipping unreadable audio clip %s: %s", clip.get("id"), exc)
+
+    image_attached_bytes = 0
+    for snap in snap_list:
+        try:
+            img_bytes = _read_snapshot_bytes(snap["child_id"], snap["file_path"])
+            if img_bytes and (image_attached_bytes + len(img_bytes) <= 4 * 1024 * 1024):
+                image_attached_bytes += len(img_bytes)
+                stamp = _format_offset_mmss(int(snap.get("offset_ms") or 0))
+                contents.append(
+                    f"Screen snapshot {snap['id']} at [{stamp}] "
+                    f"(session={snap.get('session_id') or ''}, chunk_index={int(snap.get('chunk_index') or 0)}, "
+                    f"type={snap.get('context_type') or ''}, label='{snap.get('label') or ''}'):"
+                )
+                contents.append(
+                    types.Part.from_bytes(
+                        data=img_bytes,
+                        mime_type=snap.get("mime_type") or "image/webp",
+                    )
+                )
+        except (OSError, ValueError) as exc:
+            logger.warning("Skipping unreadable screen snapshot %s: %s", snap.get("id"), exc)
 
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
@@ -673,6 +738,50 @@ def _select_ordered_clips(conn, child_id: str, limit: int = 8) -> list[dict[str,
         )
     )
     return clips[:limit]
+
+
+def _select_session_snapshots(
+    conn,
+    child_id: str,
+    clips: list[dict[str, Any]],
+    limit: int = 16,
+) -> list[dict[str, Any]]:
+    """Select unjudged lossy WebP screen snapshots matching the judged clip sessions (or latest unjudged)."""
+    store = as_store(conn)
+    unjudged = store.list_session_snapshots(child_id, judged=0, order_asc=True)
+    if not unjudged:
+        return []
+
+    clip_session_ids = [
+        str(c.get("session_id") or "").strip()
+        for c in clips
+        if str(c.get("session_id") or "").strip()
+    ]
+    if clip_session_ids:
+        sess_order = {sid: idx for idx, sid in enumerate(dict.fromkeys(clip_session_ids))}
+        matched = [
+            s for s in unjudged if str(s.get("session_id") or "").strip() in sess_order
+        ]
+        if matched:
+            matched.sort(
+                key=lambda s: (
+                    sess_order[str(s.get("session_id") or "").strip()],
+                    int(s.get("chunk_index") or 0),
+                    int(s.get("offset_ms") or 0),
+                    str(s.get("created_at") or ""),
+                )
+            )
+            return matched[:limit]
+
+    # Fallback: include latest session's unjudged snapshots if clips were absent (e.g., mic denied)
+    unjudged.sort(
+        key=lambda s: (
+            str(s.get("created_at") or ""),
+            int(s.get("chunk_index") or 0),
+            int(s.get("offset_ms") or 0),
+        )
+    )
+    return unjudged[-limit:]
 
 
 def run_judgment(child_id: str) -> dict[str, Any]:
@@ -749,15 +858,17 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         ]
 
         clips_list = _select_ordered_clips(store, child_id, limit=8)
+        snapshots_list = _select_session_snapshots(store, child_id, clips_list, limit=16)
 
     api_key = load_gemini_api_key()
     service_logger = logging.getLogger("uvicorn.error")
     new_trials_cnt = sum(1 for t in trials_list if t["is_new_since_last_judgment"])
     new_pages_cnt = sum(1 for p in pages_list if p["is_new_since_last_judgment"])
     service_logger.info(
-        "[judge] Starting judgment for child=%s (unjudged_clips=%d, new_trials=%d/%d, new_pages=%d/%d, has_api_key=%s)",
+        "[judge] Starting judgment for child=%s (unjudged_clips=%d, unjudged_snapshots=%d, new_trials=%d/%d, new_pages=%d/%d, has_api_key=%s)",
         child_id,
         len(clips_list),
+        len(snapshots_list),
         new_trials_cnt,
         len(trials_list),
         new_pages_cnt,
@@ -778,6 +889,7 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 clips=clips_list,
                 last_judgment_at=last_judgment_at,
                 child_profile=prof,
+                snapshots=snapshots_list,
             )
             normalized = _normalize_judge_output(raw_parsed, skills_by_id, has_audio_clips=has_clips)
             used_gemini = True
@@ -818,10 +930,12 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 },
             )
 
-        # Only mark clips judged when real/mocked Gemini ran (preserve unjudged on offline fallback)
+        # Only mark clips & snapshots judged when real/mocked Gemini ran (preserve unjudged on offline fallback)
         if used_gemini:
             for clip in clips_list:
                 store.update_audio_clip(child_id, str(clip["id"]), {"judged": 1})
+            for snap in snapshots_list:
+                store.update_session_snapshot(child_id, str(snap["id"]), {"judged": 1})
 
         signals.sync_from_judgment(
             store,
@@ -858,12 +972,13 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         )
 
     service_logger.info(
-        "[judge] Finished judgment id=%d for child=%s (model=%s, used_gemini=%s, clips_judged=%d, signals=%d, ready_to_advance=%s)",
+        "[judge] Finished judgment id=%d for child=%s (model=%s, used_gemini=%s, clips_judged=%d, snapshots_judged=%d, signals=%d, ready_to_advance=%s)",
         judgment_id,
         child_id,
         JUDGE_MODEL,
         used_gemini,
         len(clips_list) if used_gemini else 0,
+        len(snapshots_list) if used_gemini else 0,
         len(normalized["phonetic_signals"]),
         normalized["ready_to_advance"],
     )
