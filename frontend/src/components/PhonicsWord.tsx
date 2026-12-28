@@ -506,7 +506,13 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
                   ? seg.macron.toUpperCase()
                   : seg.macron;
             } else {
-              displayChar = seg.text === "A" ? "Ā" : "ā";
+              const info = MAGIC_E_MACRONS[seg.text.toLowerCase()];
+              if (info) {
+                displayChar =
+                  seg.text === seg.text.toUpperCase() && seg.text !== seg.text.toLowerCase()
+                    ? info.upper
+                    : info.lower;
+              }
             }
           }
 
@@ -520,20 +526,20 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
               letterClasses = "text-[#e11d48]";
             } else if (seg.kind === "silent_e") {
               letterClasses = prominentSilentE
-                ? "text-slate-400 text-[0.88em] font-bold opacity-90"
-                : "text-slate-400 text-[0.62em] font-normal opacity-85";
+                ? "text-slate-400 opacity-90"
+                : "text-slate-400 opacity-85";
             } else if (seg.kind === "digraph") {
               letterClasses = "text-[#0f766e]";
             } else if (seg.kind === "short_vowel") {
               letterClasses = "text-[#7c3aed]";
             }
           } else if (effectiveScaffold === 2) {
-            // Gradual S2 fade: keep muted 60% silent_e + subtle focal underline on target pattern;
+            // Gradual S2 fade: keep muted gray silent_e + subtle focal underline on target pattern;
             // digraph tie-bars, macrons, Magic-e arc, and phoneme dots fade out.
             if (seg.kind === "silent_e") {
               letterClasses = prominentSilentE
-                ? "text-slate-400 text-[0.88em] font-bold opacity-85"
-                : "text-slate-400 text-[0.62em] font-normal opacity-80";
+                ? "text-slate-400 opacity-85"
+                : "text-slate-400 opacity-80";
             } else if (seg.kind === "digraph") {
               letterClasses = "text-[#0f766e] border-b-[3px] border-teal-400";
             } else if (seg.kind === "long_vowel_target") {

@@ -755,16 +755,31 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
               const isDropTarget = hoveredSlotIdx === idx;
               const isMagicE =
                 placed?.grapheme_id === "magic_e" ||
-                (placed?.text === "e" && item.skill_id === "a_e");
+                (placed?.text === "e" && magicIndices?.silentIdx === idx);
               const isLongVowelSlot =
                 Boolean(magicIndices) && magicIndices?.vowelIdx === idx;
               const isDigraph = placed && placed.text.length > 1;
               const isSlideLit =
                 solved && (slideDone || activeSlideIdx === idx);
 
+              const vowelSeg = item.word_token?.segments?.[idx];
+              const macronMap: Record<string, string> = {
+                a: "ā",
+                e: "ē",
+                i: "ī",
+                o: "ō",
+                u: "ū",
+                A: "Ā",
+                E: "Ē",
+                I: "Ī",
+                O: "Ō",
+                U: "Ū",
+              };
               const displayGlyph =
                 solved && isLongVowelSlot && effectiveScaffold >= 3
-                  ? "ā"
+                  ? vowelSeg?.macron ||
+                    (placed?.text ? macronMap[placed.text] : undefined) ||
+                    placed?.text
                   : placed?.text;
 
               return (
@@ -803,7 +818,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
                     <span
                       className={
                         solved && isMagicE && effectiveScaffold >= 2
-                          ? "text-[0.68em] text-slate-400"
+                          ? "text-slate-400"
                           : ""
                       }
                     >
