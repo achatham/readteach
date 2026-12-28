@@ -1342,7 +1342,7 @@ def test_unit2_magic_e_wrong_door_retry_and_auth_overlay(
                         and item["target_word"].endswith("e")
                         and "a" in item["target_word"]
                     ):
-                        assert page.locator('svg path[stroke-dasharray="6 5"]').count() >= 1, (
+                        assert page.locator('svg[data-magic-arc="true"] path[stroke-dasharray="4 4"]').count() >= 1, (
                             f"Missing Magic-e SVG arc above Switch-It boxes for {item['target_word']}"
                         )
                         slot_texts = [
@@ -1376,7 +1376,7 @@ def test_unit2_magic_e_wrong_door_retry_and_auth_overlay(
 
                     # Verify PhonicsWord Magic-e SVG arc + macron 'ā' render on a_e door choices
                     if not verified_magic_e_phonics_word:
-                        has_arc = page.locator('button[data-door-word] svg path[stroke-dasharray="4 4"]').count() >= 1
+                        has_arc = page.locator('button[data-door-word] svg[data-magic-arc="true"] path[stroke-dasharray="4 4"]').count() >= 1
                         door_text = " ".join(doors.all_inner_texts())
                         if has_arc and "ā" in door_text:
                             verified_magic_e_phonics_word = True

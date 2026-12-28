@@ -422,10 +422,8 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
                 >
                   <PhonicsWord
                     wordData={tok.word_token}
+                    preset="reading"
                     hintRevealed={hintRevealed}
-                    autoHintOnS1={true}
-                    prominentSilentE={true}
-                    disableWordTap={true}
                     activeSegmentIdx={isWordActive ? trackedPos.segmentIdx : null}
                     telemetryContext={{
                       childId,

@@ -4,10 +4,12 @@ import { completeLesson } from "../api";
 import { player } from "../audio/player";
 import { recorder } from "../audio/recorder";
 import { telemetry } from "../telemetry/events";
+import { skillIdForGrapheme } from "../phonics/graphemeConfig";
 import type {
   LessonCompleteResponse,
   LessonItem,
   LessonStartResponse,
+  PhonicsWordData,
   Profile,
   SwitchItItem,
   TrialResponse,
@@ -27,12 +29,31 @@ interface LessonRunnerProps {
   onOpenStickerCastle: () => void;
 }
 
+function applyScaffoldToWordToken(
+  token: PhonicsWordData,
+  skillId: string,
+  scaffoldLevel: number,
+  updateWordLevel: boolean
+): PhonicsWordData {
+  return {
+    ...token,
+    scaffold_level: updateWordLevel ? scaffoldLevel : token.scaffold_level,
+    segments: token.segments.map((seg) => {
+      const segSkill = skillIdForGrapheme(seg.grapheme_id);
+      if (segSkill === skillId) {
+        return { ...seg, scaffold_level: scaffoldLevel };
+      }
+      return seg;
+    }),
+  };
+}
+
 function applyScaffoldToItem(item: LessonItem, scaffoldLevel: number): LessonItem {
   if (item.activity_type === "switch_it") {
     return {
       ...item,
       scaffold_level: scaffoldLevel,
-      word_token: { ...item.word_token, scaffold_level: scaffoldLevel },
+      word_token: applyScaffoldToWordToken(item.word_token, item.skill_id, scaffoldLevel, true),
     };
   }
   if (item.activity_type === "word_doors") {
@@ -41,17 +62,27 @@ function applyScaffoldToItem(item: LessonItem, scaffoldLevel: number): LessonIte
       scaffold_level: scaffoldLevel,
       choices: item.choices.map((c) => ({
         ...c,
-        word_token: { ...c.word_token, scaffold_level: scaffoldLevel },
+        word_token: applyScaffoldToWordToken(c.word_token, item.skill_id, scaffoldLevel, true),
       })),
     };
   }
   return {
     ...item,
     scaffold_level: scaffoldLevel,
-    sentence_tokens: item.sentence_tokens.map((tok) => ({
-      ...tok,
-      word_token: { ...tok.word_token, scaffold_level: scaffoldLevel },
-    })),
+    sentence_tokens: item.sentence_tokens.map((tok) => {
+      const hasMatchingSkill = tok.word_token.segments.some(
+        (seg) => skillIdForGrapheme(seg.grapheme_id) === item.skill_id
+      );
+      return {
+        ...tok,
+        word_token: applyScaffoldToWordToken(
+          tok.word_token,
+          item.skill_id,
+          scaffoldLevel,
+          hasMatchingSkill || item.skill_id === "cvc_bd"
+        ),
+      };
+    }),
   };
 }
 

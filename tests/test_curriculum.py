@@ -14,6 +14,7 @@ from backend.curriculum import (
     build_book_payload,
     build_phonics_word,
     build_sentence_tokens,
+    build_silly_match_item,
     build_switch_it_chain,
     build_word_door_item,
     get_all_curriculum_words,
@@ -304,3 +305,61 @@ def test_switch_it_replay_variation_windows_all_nodes() -> None:
                 assert any(t["grapheme_id"] == "magic_e" for t in step["tile_bank"])
             else:
                 assert all(t["grapheme_id"] != "magic_e" for t in step["tile_bank"])
+
+
+def test_per_grapheme_scaffold_retirement_across_builders() -> None:
+    scaffolds = {
+        "cvc_bd": 0,
+        "sh": 3,
+        "a_e": 2,
+        "ch": 0,  # retired helper underline for 'ch'
+        "th": 3,
+        "i_e": 3,
+        "o_e": 3,
+        "ck_floss": 3,
+        "wh_ng": 3,
+    }
+
+    # Multi-pattern word 'chick' (ch=0 retired, ck=3 active): word scaffold stays 3, ch segment is 0, ck is 3
+    chick_tok = build_sentence_tokens("chick", scaffold_level=3, skill_scaffolds=scaffolds)[0]["word_token"]
+    assert chick_tok["scaffold_level"] == 3
+    seg_by_gid = {s["grapheme_id"]: s for s in chick_tok["segments"]}
+    assert seg_by_gid["ch"]["scaffold_level"] == 0
+    assert seg_by_gid["ck"]["scaffold_level"] == 3
+
+    # Multi-pattern word 'whale' (wh=3 active, a_e=2 light macron): each pattern keeps its own scaffold
+    whale_tok = build_sentence_tokens("whale", scaffold_level=3, skill_scaffolds=scaffolds)[0]["word_token"]
+    assert whale_tok["scaffold_level"] == 3
+    wh_seg = next(s for s in whale_tok["segments"] if s["grapheme_id"] == "wh")
+    ae_segs = [s for s in whale_tok["segments"] if s["grapheme_id"] == "a_e"]
+    assert wh_seg["scaffold_level"] == 3
+    assert len(ae_segs) == 2
+    assert all(s["scaffold_level"] == 2 for s in ae_segs)
+
+    # Silly Match respects per-word and per-grapheme scaffolds identically to books
+    silly = build_silly_match_item("s_u3_2", scaffold_level=3, skill_scaffolds=scaffolds)
+    silly_by_word = {t["clean_word"]: t["word_token"] for t in silly["sentence_tokens"]}
+    assert silly_by_word["Gus"]["scaffold_level"] == 0
+    assert silly_by_word["chop"]["scaffold_level"] == 0
+    assert next(s for s in silly_by_word["chop"]["segments"] if s["grapheme_id"] == "ch")["scaffold_level"] == 0
+    assert silly_by_word["cake"]["scaffold_level"] == 2
+    assert next(s for s in silly_by_word["cake"]["segments"] if s["grapheme_id"] == "a_e")["scaffold_level"] == 2
+
+    # Word Doors keeps uniform word-level scaffold across choices while marking retired 'ch' segment as 0
+    th_door_spec = next(d for d in WORD_DOORS_BY_NODE["u4_l3"] if d.target == "that")
+    door = build_word_door_item(th_door_spec, scaffold_level=3, skill_scaffolds=scaffolds)
+    by_choice = {c["word"]: c["word_token"] for c in door["choices"]}
+    assert all(tok["scaffold_level"] == 3 for tok in by_choice.values())
+    assert next(s for s in by_choice["that"]["segments"] if s["grapheme_id"] == "th")["scaffold_level"] == 3
+    assert next(s for s in by_choice["chat"]["segments"] if s["grapheme_id"] == "ch")["scaffold_level"] == 0
+
+    # Switch-It enriches both word_token segments and tile_bank tiles with per-grapheme scaffolds
+    sw_items = build_switch_it_chain("u4_l1", scaffold_level=3, max_steps=3, skill_scaffolds=scaffolds)
+    assert sw_items
+    for item in sw_items:
+        for tile in item["tile_bank"]:
+            if tile["grapheme_id"] == "ch":
+                assert tile["scaffold_level"] == 0
+            elif tile["grapheme_id"] == "th":
+                assert tile["scaffold_level"] == 3
+

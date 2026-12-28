@@ -14,6 +14,7 @@ export interface WordSegment {
   macron?: string | null;
   link_group?: number | null;
   audio_url: string | null;
+  scaffold_level?: number | null;
 }
 
 export interface PhonicsWordData {
@@ -150,6 +151,7 @@ export interface TileBankItem {
   grapheme_id: string;
   text: string;
   audio_url: string | null;
+  scaffold_level?: number | null;
 }
 
 export interface SwitchItItem {
@@ -592,6 +594,8 @@ export interface SoloVowelSlotItem {
   target_vowel: string;
   target_word: string;
   target_audio_url: string | null;
+  scaffold_level?: number;
+  word_token?: PhonicsWordData;
   options: SoloVowelSlotOption[];
 }
 

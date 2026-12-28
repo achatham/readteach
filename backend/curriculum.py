@@ -461,14 +461,75 @@ def infer_word_skill_id(word: str) -> str | None:
     return "cvc_bd"
 
 
-def build_phonics_word(word: str, scaffold_level: int = 3) -> dict[str, Any]:
-    """Build a PhonicsWord payload conforming strictly to CONTRACT.md §4."""
+GRAPHEME_TO_SKILL_ID: dict[str, str] = {
+    "sh": "sh",
+    "ch": "ch",
+    "th": "th",
+    "a_e": "a_e",
+    "i_e": "i_e",
+    "o_e": "o_e",
+    "u_e": "o_e",
+    "ck": "ck_floss",
+    "ll": "ck_floss",
+    "ss": "ck_floss",
+    "ff": "ck_floss",
+    "wh": "wh_ng",
+    "ng": "wh_ng",
+}
+
+
+def grapheme_skill_id(grapheme_id: str) -> str | None:
+    """Return the skill_id governing a pattern grapheme, or None for single CVC letters."""
+    return GRAPHEME_TO_SKILL_ID.get(grapheme_id.lower())
+
+
+def _resolve_word_scaffold_from_skills(
+    segments: list[dict[str, Any]],
+    is_sight: bool,
+    fallback_scaffold: int,
+    skill_scaffolds: dict[str, int],
+) -> int:
+    if is_sight:
+        return 0
+    pattern_levels = [
+        int(skill_scaffolds.get(sk, fallback_scaffold))
+        for seg in segments
+        if (sk := grapheme_skill_id(str(seg.get("grapheme_id", "")))) is not None
+    ]
+    if pattern_levels:
+        return max(0, min(3, max(pattern_levels)))
+    return max(0, min(3, int(skill_scaffolds.get("cvc_bd", fallback_scaffold))))
+
+
+def build_phonics_word(
+    word: str,
+    scaffold_level: int = 3,
+    *,
+    skill_scaffolds: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Build a PhonicsWord payload conforming strictly to CONTRACT.md §4.
+
+    When ``skill_scaffolds`` is provided, each pattern segment (digraph, long_vowel_target,
+    silent_e) carries its own per-grapheme ``scaffold_level`` so retiring one pattern
+    (e.g. setting ``ch`` to S0) immediately retires its helper across every word and view.
+    """
     _, clean, _ = strip_word_punctuation(word)
     lower = clean.lower()
     segments, is_sight = segment_word(clean)
+    clamped = max(0, min(3, int(scaffold_level)))
+    if skill_scaffolds is not None and not is_sight:
+        enriched: list[dict[str, Any]] = []
+        for seg in segments:
+            seg_copy = dict(seg)
+            if seg_copy["kind"] in ("digraph", "long_vowel_target", "silent_e"):
+                sk = grapheme_skill_id(str(seg_copy["grapheme_id"]))
+                if sk is not None and sk in skill_scaffolds:
+                    seg_copy["scaffold_level"] = max(0, min(3, int(skill_scaffolds[sk])))
+            enriched.append(seg_copy)
+        segments = enriched
     payload: dict[str, Any] = {
         "word": clean,
-        "scaffold_level": max(0, min(3, int(scaffold_level))),
+        "scaffold_level": clamped,
         "audio_url": _word_audio_url(lower),
         "segments": segments,
     }
@@ -488,13 +549,19 @@ def build_sentence_tokens(
         leading, clean, trailing = strip_word_punctuation(raw_tok)
         if not clean:
             continue
-        word_skill = infer_word_skill_id(clean)
         if skill_scaffolds is not None:
-            word_scaffold = 0 if word_skill is None else int(skill_scaffolds.get(word_skill, scaffold_level))
+            raw_segs, is_sight = segment_word(clean)
+            word_scaffold = _resolve_word_scaffold_from_skills(
+                raw_segs, is_sight, scaffold_level, skill_scaffolds
+            )
         else:
             word_scaffold = scaffold_level
 
-        word_token = build_phonics_word(clean, scaffold_level=word_scaffold)
+        word_token = build_phonics_word(
+            clean,
+            scaffold_level=word_scaffold,
+            skill_scaffolds=skill_scaffolds,
+        )
         segments = list(word_token["segments"])
         if leading:
             segments.insert(0, {
@@ -748,6 +815,22 @@ RAW_SWITCH_IT_CHAINS: dict[str, dict[str, Any]] = {
 }
 
 
+def _enrich_tile_with_scaffold(
+    td: dict[str, Any],
+    *,
+    word_skill_id: str | None,
+    fallback_scaffold: int,
+    skill_scaffolds: dict[str, int] | None,
+) -> dict[str, Any]:
+    if skill_scaffolds is None:
+        return td
+    gid = str(td.get("grapheme_id", ""))
+    sk = word_skill_id if gid == "magic_e" else grapheme_skill_id(gid)
+    if sk is not None and sk in skill_scaffolds:
+        return {**td, "scaffold_level": max(0, min(3, int(skill_scaffolds[sk])))}
+    return {**td, "scaffold_level": max(0, min(3, int(fallback_scaffold)))}
+
+
 def build_switch_it_chain(
     node_id: str,
     scaffold_level: int = 3,
@@ -755,6 +838,7 @@ def build_switch_it_chain(
     max_steps: int | None = None,
     variation_index: int = 0,
     avoid_words: tuple[str, ...] | list[str] | None = None,
+    skill_scaffolds: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Construct validated Switch-It items for a solo node, with optional replay rotation."""
     spec = RAW_SWITCH_IT_CHAINS[node_id]
@@ -826,13 +910,19 @@ def build_switch_it_chain(
         bank_order: list[str] = []
         word_tiles = _word_tile_dicts(word)
         word_needs_magic_e = any(td["grapheme_id"] == "magic_e" for td in word_tiles)
+        word_skill = infer_word_skill_id(word)
 
         def _add_tile(td: dict[str, Any]) -> None:
             if not word_needs_magic_e and td["grapheme_id"] == "magic_e":
                 return
             txt = td["text"]
             if txt not in bank_by_text:
-                bank_by_text[txt] = td
+                bank_by_text[txt] = _enrich_tile_with_scaffold(
+                    td,
+                    word_skill_id=word_skill,
+                    fallback_scaffold=scaffold_level,
+                    skill_scaffolds=skill_scaffolds,
+                )
                 bank_order.append(txt)
 
         # Target word's own tiles determine exact phoneme/magic_e metadata first
@@ -861,7 +951,11 @@ def build_switch_it_chain(
             "step_index": idx,
             "target_word": word,
             "scaffold_level": scaffold_level,
-            "word_token": build_phonics_word(word, scaffold_level=scaffold_level),
+            "word_token": build_phonics_word(
+                word,
+                scaffold_level=scaffold_level,
+                skill_scaffolds=skill_scaffolds,
+            ),
             "prompt_audio_url": (
                 "/api/media/audio/prompts/build_word.mp3"
                 if idx == 0
@@ -1053,21 +1147,34 @@ for _specs in WORD_DOORS_BY_NODE.values():
             CONFUSION_TAG_LOOKUP[(_spec.target.lower(), _dist_word.lower())] = _tag
 
 
-def build_word_door_item(spec: WordDoorSpec, scaffold_level: int = 3) -> dict[str, Any]:
+def build_word_door_item(
+    spec: WordDoorSpec,
+    scaffold_level: int = 3,
+    *,
+    skill_scaffolds: dict[str, int] | None = None,
+) -> dict[str, Any]:
     """Build a single Word Doors payload item."""
     choices = [
         {
             "word": spec.target,
             "is_target": True,
             "confusion_tag": None,
-            "word_token": build_phonics_word(spec.target, scaffold_level=scaffold_level),
+            "word_token": build_phonics_word(
+                spec.target,
+                scaffold_level=scaffold_level,
+                skill_scaffolds=skill_scaffolds,
+            ),
         },
         *[
             {
                 "word": dist_word,
                 "is_target": False,
                 "confusion_tag": tag,
-                "word_token": build_phonics_word(dist_word, scaffold_level=scaffold_level),
+                "word_token": build_phonics_word(
+                    dist_word,
+                    scaffold_level=scaffold_level,
+                    skill_scaffolds=skill_scaffolds,
+                ),
             }
             for dist_word, tag in spec.distractors
         ],
@@ -1385,7 +1492,12 @@ NODE_SILLY_IDS: dict[str, list[str]] = {
 }
 
 
-def build_silly_match_item(sentence_id: str, scaffold_level: int = 3) -> dict[str, Any]:
+def build_silly_match_item(
+    sentence_id: str,
+    scaffold_level: int = 3,
+    *,
+    skill_scaffolds: dict[str, int] | None = None,
+) -> dict[str, Any]:
     """Build a Silly Sentence picture-matching item."""
     entry = SILLY_BY_ID[sentence_id]
     choices = [
@@ -1411,7 +1523,11 @@ def build_silly_match_item(sentence_id: str, scaffold_level: int = 3) -> dict[st
         "sentence_id": sentence_id,
         "target_word": entry["text"],
         "sentence_text": entry["text"],
-        "sentence_tokens": build_sentence_tokens(entry["text"], scaffold_level=scaffold_level),
+        "sentence_tokens": build_sentence_tokens(
+            entry["text"],
+            scaffold_level=scaffold_level,
+            skill_scaffolds=skill_scaffolds,
+        ),
         "scaffold_level": scaffold_level,
         "prompt_audio_url": "/api/media/audio/prompts/read_match.mp3",
         "sentence_audio_url": f"/api/media/audio/sentences/{sentence_id}.mp3",

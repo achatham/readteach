@@ -695,10 +695,7 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
                           >
                             <PhonicsWord
                               wordData={tok.word_token}
-                              autoHintOnS1={true}
-                              prominentSilentE={true}
-                              alwaysShowMacron={true}
-                              disableWordTap={true}
+                              preset="reading"
                               activeSegmentIdx={
                                 isTracked ? trackedPos.segmentIdx : null
                               }

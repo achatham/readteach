@@ -40,6 +40,7 @@ import type {
   SrsRewardRecord,
 } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
+import { PhonicsWord, buildFallbackPhonicsWord } from "./PhonicsWord";
 import { ScratchRevealCanvas } from "./ScratchRevealCanvas";
 
 interface SmartReviewRunnerProps {
@@ -811,20 +812,22 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
         </div>
       </header>
 
-      {/* Center Giant Flashcard (plain letters only — no reading helpers) */}
+      {/* Center Giant Flashcard (unified PhonicsWord with intentional word_card preset: plain letters, no helpers) */}
       <main className="flex min-h-0 flex-1 items-center justify-center">
         <div
           data-testid="srs-card"
           data-card-id={currentCard.card_id}
           className="flex h-full max-h-[460px] w-full max-w-3xl flex-col items-center justify-center gap-4 rounded-[2.25rem] border-4 border-white bg-white/95 px-6 py-5 shadow-2xl sm:gap-6 sm:px-10 sm:py-8"
         >
-          <span
-            data-word={currentCard.word}
-            data-scaffold={0}
-            className="select-none text-center text-6xl font-bold leading-none tracking-wide text-[#2a2138] sm:text-7xl lg:text-8xl"
-          >
-            {currentCard.word}
-          </span>
+          <PhonicsWord
+            wordData={
+              currentCard.word_token ??
+              buildFallbackPhonicsWord(currentCard.word, 0)
+            }
+            preset="word_card"
+            size="xl"
+            className="select-none text-center !text-6xl sm:!text-7xl lg:!text-8xl"
+          />
         </div>
       </main>
 

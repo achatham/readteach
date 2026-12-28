@@ -25,6 +25,7 @@ import type {
   Profile,
 } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
+import { PhonicsWord, buildFallbackPhonicsWord } from "./PhonicsWord";
 
 interface PlacementTestRunnerProps {
   childId: string;
@@ -545,13 +546,30 @@ export const PlacementTestRunner: React.FC<PlacementTestRunnerProps> = ({
               <p className="text-xs font-extrabold uppercase tracking-wider text-sky-600">
                 Read this sentence aloud!
               </p>
-              <p
-                className="mt-4 text-4xl font-bold leading-snug tracking-wide text-slate-900 sm:text-5xl"
-                style={{ fontFamily: "'Andika', sans-serif" }}
+              <div
+                className="mt-4 flex flex-wrap items-baseline justify-center gap-x-3 gap-y-2 leading-snug"
                 data-testid="placement-sentence"
               >
-                {session.current_sentence}
-              </p>
+                {(session.current_sentence_tokens &&
+                session.current_sentence_tokens.length > 0
+                  ? session.current_sentence_tokens
+                  : (session.current_sentence || "")
+                      .split(/\s+/)
+                      .filter(Boolean)
+                      .map((w) => ({
+                        word: w,
+                        word_token: buildFallbackPhonicsWord(w, 0),
+                      }))
+                ).map((tok, idx) => (
+                  <PhonicsWord
+                    key={`${idx}-${tok.word}`}
+                    wordData={tok.word_token}
+                    preset="assessment"
+                    size="lg"
+                    className="!text-4xl sm:!text-5xl"
+                  />
+                ))}
+              </div>
 
               {/* Record Button */}
               <div className="mt-8 flex flex-col items-center gap-3">

@@ -23,7 +23,7 @@ import type {
   SoloWordChoiceOption,
 } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
-import { PhonicsWord } from "./PhonicsWord";
+import { PhonicsWord, buildFallbackPhonicsWord } from "./PhonicsWord";
 import { ScratchRevealCanvas } from "./ScratchRevealCanvas";
 import { SwitchItActivity } from "./SwitchItActivity";
 
@@ -839,32 +839,82 @@ export const SoloGameRunner: React.FC<SoloGameRunnerProps> = ({
               </button>
             </div>
 
-            {/* Word Frame with Missing Vowel Slot */}
+            {/* Word Frame with Missing Vowel Slot (prefix/suffix rendered via unified PhonicsWord tile_builder preset) */}
             <div className="flex flex-1 flex-col items-center justify-center gap-6">
-              <div className="flex items-center gap-3 rounded-[2.25rem] border-4 border-white bg-white/95 px-8 py-6 shadow-2xl sm:gap-4 sm:px-12 sm:py-8">
-                {currentItem.prefix && (
-                  <span className="text-6xl font-bold text-[#2a2138] sm:text-7xl">
-                    {currentItem.prefix}
-                  </span>
-                )}
-                <span
-                  data-testid="vowel-slot-box"
-                  className={`flex h-24 w-24 items-center justify-center rounded-3xl border-4 text-6xl font-bold transition-all sm:h-28 sm:w-28 sm:text-7xl ${
-                    solvedItem
-                      ? "scale-110 border-emerald-400 bg-emerald-50 text-emerald-700 ring-6 ring-emerald-200"
-                      : contrastVowel
-                        ? "animate-wobble border-amber-400 bg-amber-50 text-amber-800 ring-4 ring-amber-200"
-                        : "animate-slot-pulse border-dashed border-fuchsia-400 bg-fuchsia-50 text-fuchsia-400"
-                  }`}
-                >
-                  {slottedVowel ?? "?"}
-                </span>
-                {currentItem.suffix && (
-                  <span className="text-6xl font-bold text-[#2a2138] sm:text-7xl">
-                    {currentItem.suffix}
-                  </span>
-                )}
-              </div>
+              {(() => {
+                const slotScaffold =
+                  currentItem.word_token?.scaffold_level ??
+                  currentItem.scaffold_level ??
+                  3;
+                const fullToken =
+                  currentItem.word_token ??
+                  buildFallbackPhonicsWord(currentItem.target_word, slotScaffold);
+                const vowelSegIdx = fullToken.segments.findIndex(
+                  (s) =>
+                    s.kind === "short_vowel" || s.kind === "long_vowel_target"
+                );
+                const prefixSegs =
+                  vowelSegIdx > 0 ? fullToken.segments.slice(0, vowelSegIdx) : [];
+                const suffixSegs =
+                  vowelSegIdx >= 0
+                    ? fullToken.segments.slice(vowelSegIdx + 1)
+                    : [];
+                const prefixToken =
+                  currentItem.prefix
+                    ? prefixSegs.length > 0
+                      ? {
+                          word: currentItem.prefix,
+                          scaffold_level: fullToken.scaffold_level,
+                          audio_url: null,
+                          segments: prefixSegs,
+                        }
+                      : buildFallbackPhonicsWord(currentItem.prefix, slotScaffold)
+                    : null;
+                const suffixToken =
+                  currentItem.suffix
+                    ? suffixSegs.length > 0
+                      ? {
+                          word: currentItem.suffix,
+                          scaffold_level: fullToken.scaffold_level,
+                          audio_url: null,
+                          segments: suffixSegs,
+                        }
+                      : buildFallbackPhonicsWord(currentItem.suffix, slotScaffold)
+                    : null;
+
+                return (
+                  <div className="flex items-center gap-3 rounded-[2.25rem] border-4 border-white bg-white/95 px-8 py-6 shadow-2xl sm:gap-4 sm:px-12 sm:py-8">
+                    {prefixToken && (
+                      <PhonicsWord
+                        wordData={prefixToken}
+                        preset="tile_builder"
+                        size="xl"
+                        className="!text-6xl sm:!text-7xl"
+                      />
+                    )}
+                    <span
+                      data-testid="vowel-slot-box"
+                      className={`flex h-24 w-24 items-center justify-center rounded-3xl border-4 text-6xl font-bold transition-all sm:h-28 sm:w-28 sm:text-7xl ${
+                        solvedItem
+                          ? "scale-110 border-emerald-400 bg-emerald-50 text-emerald-700 ring-6 ring-emerald-200"
+                          : contrastVowel
+                            ? "animate-wobble border-amber-400 bg-amber-50 text-amber-800 ring-4 ring-amber-200"
+                            : "animate-slot-pulse border-dashed border-fuchsia-400 bg-fuchsia-50 text-fuchsia-400"
+                      }`}
+                    >
+                      {slottedVowel ?? "?"}
+                    </span>
+                    {suffixToken && (
+                      <PhonicsWord
+                        wordData={suffixToken}
+                        preset="tile_builder"
+                        size="xl"
+                        className="!text-6xl sm:!text-7xl"
+                      />
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Vowel Tile Choices */}
               <div
@@ -1009,9 +1059,7 @@ export const SoloGameRunner: React.FC<SoloGameRunnerProps> = ({
 
                     <PhonicsWord
                       wordData={choice.word_token}
-                      autoHintOnS1={true}
-                      interactive={false}
-                      disableWordTap={true}
+                      preset="word_choice"
                       size="xl"
                     />
 

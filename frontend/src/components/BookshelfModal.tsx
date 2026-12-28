@@ -29,6 +29,9 @@ interface BookshelfModalProps {
   onClose: () => void;
 }
 
+/** Intentional Bookshelf difference vs Showtime: allow tapping any word for Read-Along & Word Hunt. */
+const BOOKSHELF_WORD_CONFIG = { allowWordTap: true } as const;
+
 const SKIP_HUNT_WORDS = new Set([
   "a",
   "an",
@@ -380,7 +383,8 @@ export const BookshelfModal: React.FC<BookshelfModalProps> = ({
                               >
                                 <PhonicsWord
                                   wordData={tok.word_token}
-                                  prominentSilentE={true}
+                                  preset="reading"
+                                  config={BOOKSHELF_WORD_CONFIG}
                                   activeSegmentIdx={
                                     isTracked ? trackedPos.segmentIdx : null
                                   }

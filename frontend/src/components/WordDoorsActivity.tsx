@@ -359,10 +359,8 @@ export const WordDoorsActivity: React.FC<WordDoorsActivityProps> = ({
 
               <PhonicsWord
                 wordData={choice.word_token}
+                preset="word_choice"
                 hintRevealed={hintRevealed}
-                autoHintOnS1={true}
-                interactive={false}
-                disableWordTap={true}
                 size="xl"
               />
 

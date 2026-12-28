@@ -324,6 +324,7 @@ def _build_adaptive_lesson_items(
 ) -> list[dict[str, Any]]:
     primary_skill = skill_rows[skill_id]
     scaffold_level = int(primary_skill["scaffold_level"])
+    skill_scaffolds = {sid: int(r["scaffold_level"]) for sid, r in skill_rows.items()}
     extra_rep_weight = float(primary_skill["extra_rep_weight"])
     mastery_score = float(primary_skill["mastery_score"])
 
@@ -339,6 +340,7 @@ def _build_adaptive_lesson_items(
         max_steps=3,
         variation_index=attempt_index,
         avoid_words=last_switch_words if attempt_index > 0 else None,
+        skill_scaffolds=skill_scaffolds,
     )
     items.extend(switch_items)
 
@@ -398,10 +400,17 @@ def _build_adaptive_lesson_items(
                 if len(selected_doors) >= primary_door_count:
                     break
 
-        door_items = [build_word_door_item(spec, scaffold_level=scaffold_level) for spec in selected_doors]
+        door_items = [
+            build_word_door_item(spec, scaffold_level=scaffold_level, skill_scaffolds=skill_scaffolds)
+            for spec in selected_doors
+        ]
         if include_bd:
             door_items.append(
-                build_word_door_item(node_bd_doors[0], scaffold_level=int(bd_state["scaffold_level"]))
+                build_word_door_item(
+                    node_bd_doors[0],
+                    scaffold_level=int(bd_state["scaffold_level"]),
+                    skill_scaffolds=skill_scaffolds,
+                )
             )
     else:
         seen_skill_targets: set[str] = set()
@@ -463,7 +472,10 @@ def _build_adaptive_lesson_items(
             if len(selected_doors) >= primary_door_count:
                 break
 
-        door_items = [build_word_door_item(spec, scaffold_level=scaffold_level) for spec in selected_doors]
+        door_items = [
+            build_word_door_item(spec, scaffold_level=scaffold_level, skill_scaffolds=skill_scaffolds)
+            for spec in selected_doors
+        ]
 
         if include_bd:
             seen_bd_targets: set[str] = set()
@@ -498,7 +510,11 @@ def _build_adaptive_lesson_items(
             else:
                 bd_spec = unit_bd_doors[attempt_index % len(unit_bd_doors)]
             door_items.append(
-                build_word_door_item(bd_spec, scaffold_level=int(bd_state["scaffold_level"]))
+                build_word_door_item(
+                    bd_spec,
+                    scaffold_level=int(bd_state["scaffold_level"]),
+                    skill_scaffolds=skill_scaffolds,
+                )
             )
 
         random.shuffle(door_items)
@@ -517,7 +533,13 @@ def _build_adaptive_lesson_items(
         silly_ids = (fresh_silly + seen_silly)[:silly_budget]
 
     for sid in silly_ids:
-        items.append(build_silly_match_item(sid, scaffold_level=scaffold_level))
+        items.append(
+            build_silly_match_item(
+                sid,
+                scaffold_level=scaffold_level,
+                skill_scaffolds=skill_scaffolds,
+            )
+        )
 
     # P0-2: Shuffle tile_bank and choices so index 0 is never deterministically the answer
     for idx, item in enumerate(items, start=1):

@@ -38,6 +38,8 @@ import type {
   SrsCardOverview,
   SrsLabResponse,
 } from "../types";
+import { PhonicsWord, buildFallbackPhonicsWord } from "../components/PhonicsWord";
+import { SKILL_PREVIEW_WORDS } from "../phonics/graphemeConfig";
 
 interface ParentLabProps {
   childId: string;
@@ -57,13 +59,18 @@ const SKILL_NAMES: Record<string, string> = {
   sh: "Digraph sh",
   a_e: "Magic-e (a_e)",
   ch: "Digraph ch & sh/ch",
+  th: "Digraph th",
+  i_e: "Magic-e (i_e)",
+  o_e: "Magic-e (o_e & u_e)",
+  ck_floss: "ck & Double Endings",
+  wh_ng: "Digraphs wh & -ng",
 };
 
 const SCAFFOLD_LABELS: Record<number, string> = {
   3: "S3 Full Guides",
-  2: "S2 Underline",
+  2: "S2 Light Guides",
   1: "S1 Hint Ready",
-  0: "S0 Plain Print",
+  0: "S0 Plain Print (Retired)",
 };
 
 const SRS_ROLE_LABELS: Record<string, { label: string; style: string }> = {
@@ -754,9 +761,28 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                             {SKILL_NAMES[skill.skill_id] ?? skill.skill_id}
                           </h3>
                         </div>
-                        <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">
-                          {SCAFFOLD_LABELS[skill.scaffold_level] ?? `S${skill.scaffold_level}`}
-                        </span>
+                        <div className="flex flex-col items-end gap-1.5">
+                          <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">
+                            {SCAFFOLD_LABELS[skill.scaffold_level] ?? `S${skill.scaffold_level}`}
+                          </span>
+                          {SKILL_PREVIEW_WORDS[skill.skill_id] && (
+                            <div
+                              data-skill-preview={skill.skill_id}
+                              className="flex items-center justify-center rounded-xl border border-stone-200 bg-stone-50 px-3 py-0.5"
+                              title="Live preview of how this pattern renders across reading & games"
+                            >
+                              <PhonicsWord
+                                wordData={buildFallbackPhonicsWord(
+                                  SKILL_PREVIEW_WORDS[skill.skill_id],
+                                  skill.scaffold_level
+                                )}
+                                preset="preview"
+                                size="sm"
+                                className="!text-xl"
+                              />
+                            </div>
+                          )}
+                        </div>
                       </div>
 
                       {/* Mastery Bar */}

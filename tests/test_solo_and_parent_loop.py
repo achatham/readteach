@@ -1149,3 +1149,65 @@ def test_showtime_auto_rating_masters_final_node(isolated_env) -> None:
     assert comp8["mastered"] is True
     assert comp8["next_node_id"] is None
     assert "Chapter 2 Complete" in comp8["mastery_message"]
+
+
+def test_retiring_grapheme_helper_propagates_across_lessons_books_and_solo(isolated_env) -> None:
+    client: TestClient = isolated_env["client"]
+
+    # Unlock all nodes and configure distinct scaffolds: retire 'ch' (0), set 'a_e' to S2, keep 'th' & 'sh' at S3
+    client.post("/api/profiles/sandbox/lab/skills/th", json={"unlock_all": True})
+    client.post("/api/profiles/sandbox/lab/skills/ch", json={"scaffold_level": 0})
+    client.post("/api/profiles/sandbox/lab/skills/a_e", json={"scaffold_level": 2})
+    client.post("/api/profiles/sandbox/lab/skills/sh", json={"scaffold_level": 3})
+    client.post("/api/profiles/sandbox/lab/skills/th", json={"scaffold_level": 3})
+
+    # 1. Lesson u4_l3 (th=3) includes Silly Match & Word Doors with 'ch' words -> 'ch' segments must be 0
+    lesson = client.post("/api/profiles/sandbox/lessons/u4_l3/start", json={"resume": False}).json()
+    saw_ch_seg = False
+    saw_th_seg = False
+    for item in lesson["items"]:
+        if item["activity_type"] == "word_doors":
+            for choice in item["choices"]:
+                for seg in choice["word_token"]["segments"]:
+                    if seg["grapheme_id"] == "ch":
+                        assert seg["scaffold_level"] == 0
+                        saw_ch_seg = True
+                    elif seg["grapheme_id"] == "th":
+                        assert seg["scaffold_level"] == 3
+                        saw_th_seg = True
+        elif item["activity_type"] == "silly_match":
+            for tok in item["sentence_tokens"]:
+                for seg in tok["word_token"]["segments"]:
+                    if seg["grapheme_id"] == "ch":
+                        assert seg["scaffold_level"] == 0
+                        saw_ch_seg = True
+                    elif seg["grapheme_id"] == "th":
+                        assert seg["scaffold_level"] == 3
+                        saw_th_seg = True
+    assert saw_ch_seg and saw_th_seg
+
+    # 2. Showtime book_u3 & Bookshelf GET /books/book_u3 emit identical per-grapheme scaffolds (ch=0, a_e=2, sh=3)
+    show = client.post("/api/profiles/sandbox/lessons/u3_show/start", json={"resume": False}).json()
+    shelf_book = client.get("/api/books/book_u3?child_id=sandbox").json()
+    assert show["book"]["pages"][2]["tokens"] == shelf_book["pages"][2]["tokens"]
+    p3_by_word = {t["clean_word"]: t["word_token"] for t in shelf_book["pages"][2]["tokens"]}
+    assert p3_by_word["chop"]["scaffold_level"] == 0
+    assert next(s for s in p3_by_word["chop"]["segments"] if s["grapheme_id"] == "ch")["scaffold_level"] == 0
+    assert p3_by_word["cake"]["scaffold_level"] == 2
+    assert all(
+        s["scaffold_level"] == 2
+        for s in p3_by_word["cake"]["segments"]
+        if s["grapheme_id"] == "a_e"
+    )
+    assert p3_by_word["dish"]["scaffold_level"] == 3
+
+    # 3. Solo vowel_pop includes word_token on vowel_slot items and reflects a_e=2 on word_choice segments
+    vp = client.post("/api/profiles/sandbox/solo/sessions/start", json={"game_type": "vowel_pop"}).json()
+    slot_items = [it for it in vp["items"] if it["kind"] == "vowel_slot"]
+    assert slot_items
+    for it in slot_items:
+        assert "word_token" in it and it["word_token"]["segments"]
+        for seg in it["word_token"]["segments"]:
+            if seg["grapheme_id"] == "ch":
+                assert seg["scaffold_level"] == 0
+

@@ -5,13 +5,23 @@ import { player } from "../audio/player";
 import { recorder } from "../audio/recorder";
 import { soundFx } from "../audio/soundFx";
 import { telemetry } from "../telemetry/events";
+import {
+  DIGRAPHS,
+  PHONICS_VIEW_PRESETS,
+  clampScaffold,
+  resolveSegmentFlags,
+  resolveSegmentPresentation,
+  shouldShowMagicEArcForPair,
+} from "../phonics/graphemeConfig";
 import type {
   Profile,
   SwitchItItem,
   TileBankItem,
   TrialResponse,
+  WordSegment,
 } from "../types";
 import { CompanionAvatar } from "./CompanionAvatar";
+import { DigraphCueMark, MagicEArc } from "./GraphemeVisuals";
 import { SoundSlider } from "./SoundSlider";
 import {
   measureElementListSliderGeometry,
@@ -38,6 +48,7 @@ interface PlacedSlot {
   text: string;
   grapheme_id: string;
   audio_url: string | null;
+  scaffold_level?: number | null;
 }
 
 interface DragState {
@@ -52,6 +63,8 @@ interface DragState {
 
 const DRAG_THRESHOLD_PX = 24;
 const TAP_RELEASE_FALLBACK_PX = 40;
+const SINGLE_VOWELS = new Set(["a", "e", "i", "o", "u"]);
+const TILE_BUILDER_CONFIG = PHONICS_VIEW_PRESETS.tile_builder;
 
 export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
   item,
@@ -84,12 +97,14 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
         const bankMatch = item.tile_bank.find(
           (t) => t.text === g || t.grapheme_id === g
         );
+        const segMatch = item.word_token?.segments?.[idx];
         return {
           text: g,
           grapheme_id: bankMatch?.grapheme_id ?? g,
           audio_url:
             bankMatch?.audio_url ??
             `/api/media/audio/phonemes/${encodeURIComponent(g)}.mp3`,
+          scaffold_level: bankMatch?.scaffold_level ?? segMatch?.scaffold_level,
         };
       }
       return null;
@@ -493,6 +508,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
         text: tile.text,
         grapheme_id: tile.grapheme_id,
         audio_url: tile.audio_url,
+        scaffold_level: tile.scaffold_level,
       };
       setSlots(nextSlots);
 
@@ -634,11 +650,32 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
     }
   };
 
-  const effectiveScaffold =
-    item.scaffold_level === 1 && hintRevealed ? 3 : item.scaffold_level;
+  const hintActive = item.scaffold_level === 1 && hintRevealed;
+  const effectiveScaffold = clampScaffold(
+    hintActive ? 3 : item.scaffold_level,
+    3
+  );
+
+  const showSolvedMagicArc = useMemo(() => {
+    if (!solved || !magicIndices) return false;
+    const segs = item.word_token?.segments ?? [];
+    const vSeg = segs[magicIndices.vowelIdx];
+    const sSeg = segs[magicIndices.silentIdx];
+    if (!vSeg || !sSeg) return false;
+    return shouldShowMagicEArcForPair(
+      vSeg,
+      sSeg,
+      effectiveScaffold,
+      TILE_BUILDER_CONFIG,
+      hintActive
+    );
+  }, [solved, magicIndices, item.word_token, effectiveScaffold, hintActive]);
+
   const arcLit =
     Boolean(magicIndices) &&
-    (slideDone || activeSlideIdx === magicIndices?.vowelIdx);
+    (slideDone ||
+      activeSlideIdx === magicIndices?.vowelIdx ||
+      activeSlideIdx === magicIndices?.silentIdx);
 
   return (
     <div className="relative flex h-full w-full flex-col items-center justify-between gap-4 px-4 py-4 sm:px-8 sm:py-6">
@@ -718,34 +755,18 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
           <div
             ref={slotRowRef}
             className={`relative flex flex-wrap items-center justify-center gap-3 sm:gap-5 ${
-              solved && magicArc && effectiveScaffold >= 3 ? "pt-8" : ""
+              showSolvedMagicArc && magicArc ? "pt-8" : ""
             } ${wobble ? "animate-wobble" : ""}`}
           >
-            {/* Magic-e SVG arc above solved boxes, lighting up brightly when sliding under the vowel */}
-            {solved && magicArc && effectiveScaffold >= 3 && (
-              <svg
-                viewBox={`0 0 ${magicArc.width} 32`}
-                preserveAspectRatio="none"
-                style={{ width: `${magicArc.width}px` }}
-                className="pointer-events-none absolute top-0 left-0 h-8 overflow-visible"
-                aria-hidden="true"
-              >
-                <path
-                  d={`M ${magicArc.x2} 28 Q ${(magicArc.x1 + magicArc.x2) / 2} 2 ${magicArc.x1} 22`}
-                  fill="none"
-                  stroke={arcLit ? "#ec4899" : "#f43f5e"}
-                  strokeWidth={arcLit ? "4.5" : "3"}
-                  strokeLinecap="round"
-                  strokeDasharray="6 5"
-                  className="transition-all duration-150"
-                />
-                <circle
-                  cx={magicArc.x1}
-                  cy={22}
-                  r={arcLit ? "5" : "3.5"}
-                  fill={arcLit ? "#ec4899" : "#f43f5e"}
-                />
-              </svg>
+            {/* Unified Magic-e SVG arc above solved boxes, lighting up when sliding under vowel/e */}
+            {showSolvedMagicArc && magicArc && (
+              <MagicEArc
+                x1={magicArc.x1}
+                x2={magicArc.x2}
+                width={magicArc.width}
+                active={arcLit}
+                heightClassName="h-8"
+              />
             )}
 
             {item.target_graphemes.map((_, idx) => {
@@ -753,34 +774,53 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
               const isChangedSlot = isMutationStep && item.changed_index === idx;
               const isSelected = selectedSlotIdx === idx;
               const isDropTarget = hoveredSlotIdx === idx;
-              const isMagicE =
-                placed?.grapheme_id === "magic_e" ||
-                (placed?.text === "e" && magicIndices?.silentIdx === idx);
-              const isLongVowelSlot =
-                Boolean(magicIndices) && magicIndices?.vowelIdx === idx;
-              const isDigraph = placed && placed.text.length > 1;
               const isSlideLit =
                 solved && (slideDone || activeSlideIdx === idx);
 
-              const vowelSeg = item.word_token?.segments?.[idx];
-              const macronMap: Record<string, string> = {
-                a: "ā",
-                e: "ē",
-                i: "ī",
-                o: "ō",
-                u: "ū",
-                A: "Ā",
-                E: "Ē",
-                I: "Ī",
-                O: "Ō",
-                U: "Ū",
-              };
-              const displayGlyph =
-                solved && isLongVowelSlot && effectiveScaffold >= 3
-                  ? vowelSeg?.macron ||
-                    (placed?.text ? macronMap[placed.text] : undefined) ||
-                    placed?.text
-                  : placed?.text;
+              const solvedSeg = solved ? item.word_token?.segments?.[idx] : undefined;
+              const placedSeg: WordSegment | null = placed
+                ? solvedSeg ?? {
+                    text: placed.text,
+                    grapheme_id: placed.grapheme_id,
+                    kind:
+                      placed.grapheme_id === "magic_e" ||
+                      (placed.text === "e" && magicIndices?.silentIdx === idx)
+                        ? "silent_e"
+                        : placed.text.length > 1 ||
+                            DIGRAPHS.includes(placed.text.toLowerCase())
+                          ? "digraph"
+                          : SINGLE_VOWELS.has(placed.text.toLowerCase())
+                            ? "short_vowel"
+                            : "consonant",
+                    audio_url: placed.audio_url,
+                    scaffold_level: placed.scaffold_level,
+                  }
+                : null;
+
+              const presentation = placedSeg
+                ? resolveSegmentPresentation(
+                    placedSeg,
+                    item.word_token ?? { is_sight_word: false },
+                    effectiveScaffold,
+                    TILE_BUILDER_CONFIG,
+                    hintActive,
+                    isSlideLit
+                  )
+                : null;
+
+              const slotBoxPalette = !placed
+                ? isChangedSlot
+                  ? "animate-slot-pulse border-amber-400 bg-amber-50 text-slate-300"
+                  : isSelected
+                    ? "border-sky-400 bg-sky-50 ring-4 ring-sky-200 text-slate-300"
+                    : "border-dashed border-slate-300 bg-white/75 text-slate-300"
+                : presentation?.isDigraph && presentation.flags.colorCode
+                  ? "border-teal-400 bg-teal-50"
+                  : presentation?.isSilentE && presentation.flags.mutedSilentE
+                    ? "border-slate-300 bg-slate-50"
+                    : presentation?.isLongVowel && presentation.flags.colorCode
+                      ? "border-rose-400 bg-rose-50"
+                      : "border-purple-300 bg-white";
 
               return (
                 <button
@@ -792,6 +832,7 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
                   data-elkonin-slot={idx}
                   data-changed-slot={isChangedSlot ? "true" : "false"}
                   data-slide-lit={isSlideLit ? "true" : "false"}
+                  data-segment-scaffold={presentation?.scaffold}
                   aria-label={`Sound box ${idx + 1}${placed ? `: ${placed.text}` : " empty"}`}
                   onClick={() => handleSlotTap(idx)}
                   className={`tactile-btn game-tile relative flex h-24 min-w-[84px] items-center justify-center rounded-3xl border-4 px-5 text-4xl font-bold shadow-lg transition-all duration-150 sm:h-28 sm:min-w-[100px] sm:text-5xl ${
@@ -799,30 +840,18 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
                       ? "scale-110 border-amber-400 bg-gradient-to-b from-amber-50 via-pink-50 to-white ring-6 ring-amber-300/80 shadow-xl"
                       : isDropTarget
                         ? "scale-105 border-pink-500 bg-pink-50 ring-4 ring-pink-300"
-                        : isChangedSlot && !placed
-                          ? "animate-slot-pulse border-amber-400 bg-amber-50"
-                          : isSelected && !placed
-                            ? "border-sky-400 bg-sky-50 ring-4 ring-sky-200"
-                            : placed
-                              ? isDigraph
-                                ? "border-teal-400 bg-teal-50 text-teal-800"
-                                : isMagicE
-                                  ? "border-rose-300 bg-rose-50 text-rose-500"
-                                  : isLongVowelSlot && solved
-                                    ? "border-rose-400 bg-rose-50 text-rose-600"
-                                    : "border-purple-300 bg-white text-[#2a2138]"
-                              : "border-dashed border-slate-300 bg-white/75 text-slate-300"
+                        : slotBoxPalette
                   }`}
                 >
-                  {placed ? (
-                    <span
-                      className={
-                        solved && isMagicE && effectiveScaffold >= 2
-                          ? "text-slate-400"
-                          : ""
-                      }
-                    >
-                      {displayGlyph}
+                  {placed && presentation ? (
+                    <span className="relative inline-block leading-none">
+                      <span
+                        data-segment-kind={placedSeg?.kind}
+                        className={`inline-block ${presentation.textClass}`}
+                      >
+                        {presentation.displayText}
+                      </span>
+                      <DigraphCueMark style={presentation.digraphCue} />
                     </span>
                   ) : isChangedSlot ? (
                     <Sparkles className="h-8 w-8 text-amber-400" />
@@ -870,9 +899,30 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
         }`}
       >
         {item.tile_bank.map((tile) => {
-          const isDigraph = tile.text.length > 1;
+          const isDigraph =
+            tile.text.length > 1 || DIGRAPHS.includes(tile.text.toLowerCase());
           const isMagicE =
             tile.grapheme_id === "magic_e" || tile.audio_url === null;
+          const tileKind: WordSegment["kind"] = isMagicE
+            ? "silent_e"
+            : isDigraph
+              ? "digraph"
+              : SINGLE_VOWELS.has(tile.text.toLowerCase())
+                ? "short_vowel"
+                : "consonant";
+          const { flags: tileFlags } = resolveSegmentFlags(
+            {
+              grapheme_id: tile.grapheme_id,
+              kind: tileKind,
+              scaffold_level: tile.scaffold_level,
+            },
+            effectiveScaffold,
+            TILE_BUILDER_CONFIG,
+            hintActive
+          );
+          const showDigraphHelper = isDigraph && tileFlags.colorCode;
+          const showMagicEHelper = isMagicE && tileFlags.mutedSilentE;
+
           return (
             <button
               key={`${tile.grapheme_id}-${tile.text}`}
@@ -890,14 +940,17 @@ export const SwitchItActivity: React.FC<SwitchItActivityProps> = ({
               }}
               style={{ touchAction: "none" }}
               className={`tactile-btn game-tile kid-target flex h-20 min-w-[82px] cursor-grab items-center justify-center rounded-2xl border-b-[6px] px-5 text-4xl font-bold shadow-md active:cursor-grabbing disabled:opacity-50 sm:h-[86px] sm:min-w-[92px] ${
-                isDigraph
-                  ? "border-teal-600 bg-gradient-to-b from-teal-100 to-teal-200 text-teal-900"
-                  : isMagicE
-                    ? "border-rose-400 bg-gradient-to-b from-rose-100 to-pink-200 text-rose-800"
+                showDigraphHelper
+                  ? "border-teal-600 bg-gradient-to-b from-teal-100 to-teal-200 text-[#0f766e]"
+                  : showMagicEHelper
+                    ? "border-slate-400 bg-gradient-to-b from-slate-100 to-slate-200 text-slate-500"
                     : "border-amber-500 bg-gradient-to-b from-amber-100 to-yellow-200 text-[#2a2138]"
               }`}
             >
-              {tile.text}
+              <span className="relative inline-block leading-none">
+                <span>{tile.text}</span>
+                {isDigraph && <DigraphCueMark style={tileFlags.digraphCue} />}
+              </span>
             </button>
           );
         })}
