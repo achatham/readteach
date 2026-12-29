@@ -321,6 +321,8 @@ def _build_adaptive_lesson_items(
     last_door_targets: set[str] | None = None,
     last_silly_ids: set[str] | None = None,
     recent_missed_doors: set[str] | None = None,
+    recent_door_targets: set[str] | None = None,
+    recent_silly_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     primary_skill = skill_rows[skill_id]
     scaffold_level = int(primary_skill["scaffold_level"])
@@ -329,7 +331,9 @@ def _build_adaptive_lesson_items(
     mastery_score = float(primary_skill["mastery_score"])
 
     last_doors = {w.lower() for w in (last_door_targets or set())}
+    recent_doors = {w.lower() for w in (recent_door_targets or set())} | last_doors
     last_silly = set(last_silly_ids or set())
+    recent_silly = set(recent_silly_ids or set()) | last_silly
     missed_doors = {w.lower() for w in (recent_missed_doors or set())}
 
     items: list[dict[str, Any]] = []
@@ -343,6 +347,11 @@ def _build_adaptive_lesson_items(
         skill_scaffolds=skill_scaffolds,
     )
     items.extend(switch_items)
+    switch_targets = {
+        str(it.get("target_word") or "").lower()
+        for it in switch_items
+        if it.get("target_word")
+    }
 
     # Budget total solo lesson strictly to 8-9 items (3 Switch-It + 3-4 Word Doors + 2 Silly Match)
     if extra_rep_weight >= 1.3 or mastery_score < 0.35:
@@ -356,7 +365,8 @@ def _build_adaptive_lesson_items(
     silly_budget = 2 if (target_total - len(switch_items)) >= 4 else 1
     door_budget = target_total - len(switch_items) - silly_budget
 
-    # 2. Word Doors adapted by skill mastery, extra_rep_weight, LLM recommended_words, and replay history
+    # 2. Word Doors adapted by skill mastery, extra_rep_weight, LLM recommended_words,
+    #    Switch-It deduplication, and cross-node recency history
     unit = node["unit"]
     node_doors = list(WORD_DOORS_BY_NODE[node_id])
     node_skill_doors = [d for d in node_doors if d.skill_id == skill_id]
@@ -371,43 +381,107 @@ def _build_adaptive_lesson_items(
     )
     primary_door_count = door_budget - (1 if include_bd else 0)
 
-    if attempt_index <= 0:
-        skill_doors = list(node_skill_doors)
-        if recommended_words:
-            skill_doors.sort(
-                key=lambda d: (
-                    0
-                    if (
-                        d.target.lower() in recommended_words
-                        or any(w.lower() in recommended_words for w, _ in d.distractors)
-                    )
-                    else 1
-                )
+    def _rec_rank(spec: Any) -> int:
+        if not recommended_words:
+            return 1
+        return (
+            0
+            if (
+                spec.target.lower() in recommended_words
+                or any(w.lower() in recommended_words for w, _ in spec.distractors)
             )
-        selected_doors = list(skill_doors[:primary_door_count])
+            else 1
+        )
 
-        if len(selected_doors) < primary_door_count:
-            seen_targets = {d.target.lower() for d in selected_doors}
-            for sib_id, sib_specs in WORD_DOORS_BY_NODE.items():
-                if NODE_BY_ID[sib_id]["unit"] != unit or sib_id == node_id:
-                    continue
-                for spec in sib_specs:
-                    if spec.skill_id == skill_id and spec.target.lower() not in seen_targets:
-                        selected_doors.append(spec)
-                        seen_targets.add(spec.target.lower())
-                        if len(selected_doors) >= primary_door_count:
-                            break
+    def _collect_unit_and_review_doors() -> tuple[list[Any], list[Any], list[Any]]:
+        seen_targets: set[str] = set()
+        dedup_node: list[Any] = []
+        for spec in node_skill_doors:
+            key = spec.target.lower()
+            if key not in seen_targets:
+                seen_targets.add(key)
+                dedup_node.append(spec)
+
+        dedup_sib: list[Any] = []
+        for sib_id, sib_specs in WORD_DOORS_BY_NODE.items():
+            if NODE_BY_ID[sib_id]["unit"] != unit or sib_id == node_id:
+                continue
+            for spec in sib_specs:
+                key = spec.target.lower()
+                if spec.skill_id == skill_id and key not in seen_targets:
+                    seen_targets.add(key)
+                    dedup_sib.append(spec)
+
+        dedup_review: list[Any] = []
+        for sib_id, sib_specs in WORD_DOORS_BY_NODE.items():
+            if NODE_BY_ID[sib_id]["unit"] >= unit:
+                continue
+            for spec in sib_specs:
+                key = spec.target.lower()
+                if spec.skill_id != "cvc_bd" and key not in seen_targets:
+                    seen_targets.add(key)
+                    dedup_review.append(spec)
+        return dedup_node, dedup_sib, dedup_review
+
+    dedup_node_skill, dedup_sib_skill, dedup_review_doors = _collect_unit_and_review_doors()
+
+    if attempt_index <= 0:
+        # Prefer fresh node doors (not in Switch-It & not recently seen), then fresh sibling
+        # doors, then fresh prior-unit review doors (at most 1), and only then allow repeats.
+        selected_doors: list[Any] = []
+        chosen_targets: set[str] = set()
+
+        def _fill_from(pool: list[Any], *, max_add: int | None = None) -> None:
+            added = 0
+            ordered = sorted(pool, key=lambda d: _rec_rank(d))
+            for spec in ordered:
                 if len(selected_doors) >= primary_door_count:
                     break
+                if max_add is not None and added >= max_add:
+                    break
+                key = spec.target.lower()
+                if key not in chosen_targets:
+                    selected_doors.append(spec)
+                    chosen_targets.add(key)
+                    added += 1
+
+        fresh_node = [
+            d for d in dedup_node_skill
+            if d.target.lower() not in switch_targets and d.target.lower() not in recent_doors
+        ]
+        fresh_sib = [
+            d for d in dedup_sib_skill
+            if d.target.lower() not in switch_targets and d.target.lower() not in recent_doors
+        ]
+        fresh_review = [
+            d for d in dedup_review_doors
+            if d.target.lower() not in switch_targets and d.target.lower() not in recent_doors
+        ]
+        random.shuffle(fresh_review)
+
+        _fill_from(fresh_node)
+        _fill_from(fresh_sib)
+        if len(selected_doors) < primary_door_count and fresh_review:
+            _fill_from(fresh_review, max_add=1)
+        # Fallback: non-Switch-It doors in current unit even if seen earlier
+        _fill_from([d for d in dedup_node_skill if d.target.lower() not in switch_targets])
+        _fill_from([d for d in dedup_sib_skill if d.target.lower() not in switch_targets])
+        # Final fallback: any door in current unit
+        _fill_from(dedup_node_skill)
+        _fill_from(dedup_sib_skill)
 
         door_items = [
             build_word_door_item(spec, scaffold_level=scaffold_level, skill_scaffolds=skill_scaffolds)
             for spec in selected_doors
         ]
         if include_bd:
+            bd_candidates = [
+                d for d in node_bd_doors if d.target.lower() not in recent_doors and d.target.lower() not in switch_targets
+            ]
+            bd_spec = bd_candidates[0] if bd_candidates else node_bd_doors[0]
             door_items.append(
                 build_word_door_item(
-                    node_bd_doors[0],
+                    bd_spec,
                     scaffold_level=int(bd_state["scaffold_level"]),
                     skill_scaffolds=skill_scaffolds,
                 )
@@ -442,26 +516,29 @@ def _build_adaptive_lesson_items(
             selected_doors.append(picked)
             chosen_targets.add(picked.target.lower())
 
-        tier1 = [d for d in dedup_node_skill if d.target.lower() not in last_doors and d.target.lower() not in chosen_targets]
-        tier2 = [d for d in dedup_sib_skill if d.target.lower() not in last_doors and d.target.lower() not in chosen_targets]
+        tier1 = [
+            d for d in dedup_node_skill
+            if d.target.lower() not in recent_doors and d.target.lower() not in switch_targets and d.target.lower() not in chosen_targets
+        ]
+        tier2 = [
+            d for d in dedup_sib_skill
+            if d.target.lower() not in recent_doors and d.target.lower() not in switch_targets and d.target.lower() not in chosen_targets
+        ]
         random.shuffle(tier1)
         random.shuffle(tier2)
 
-        tier3 = [d for d in all_skill_pool if d.target.lower() not in chosen_targets]
+        tier3 = [
+            d for d in all_skill_pool
+            if d.target.lower() not in switch_targets and d.target.lower() not in chosen_targets
+        ]
         random.shuffle(tier3)
         if recommended_words:
-            tier3.sort(
-                key=lambda d: (
-                    0
-                    if (
-                        d.target.lower() in recommended_words
-                        or any(w.lower() in recommended_words for w, _ in d.distractors)
-                    )
-                    else 1
-                )
-            )
+            tier3.sort(key=lambda d: _rec_rank(d))
 
-        for pool in (tier1, tier2, tier3):
+        tier4 = [d for d in all_skill_pool if d.target.lower() not in chosen_targets]
+        random.shuffle(tier4)
+
+        for pool in (tier1, tier2, tier3, tier4):
             for spec in pool:
                 if len(selected_doors) >= primary_door_count:
                     break
@@ -503,7 +580,7 @@ def _build_adaptive_lesson_items(
                             seen_bd_targets.add(key)
                             unit_bd_doors.append(spec)
 
-            fresh_bd = [d for d in unit_bd_doors if d.target.lower() not in last_doors]
+            fresh_bd = [d for d in unit_bd_doors if d.target.lower() not in recent_doors and d.target.lower() not in switch_targets]
             if fresh_bd:
                 random.shuffle(fresh_bd)
                 bd_spec = fresh_bd[0]
@@ -521,16 +598,43 @@ def _build_adaptive_lesson_items(
 
     items.extend(door_items)
 
-    # 3. Silly Sentence match (rotate across full unit pool on replays)
+    # 3. Silly Sentence match: avoid recently seen sentences across lessons, spiraling
+    #    in fresh review sentences from earlier units when the current unit's 4 are exhausted.
+    default_node_silly = list(NODE_SILLY_IDS[node_id])
+    unit_silly_ids = [s["sentence_id"] for s in SILLY_SENTENCES if s["unit"] == unit]
+    review_silly_ids = [s["sentence_id"] for s in SILLY_SENTENCES if s["unit"] < unit]
+
     if attempt_index <= 0:
-        silly_ids = list(NODE_SILLY_IDS[node_id])[:silly_budget]
+        fresh_default = [sid for sid in default_node_silly if sid not in recent_silly]
+        fresh_unit_rest = [
+            sid for sid in unit_silly_ids
+            if sid not in recent_silly and sid not in fresh_default
+        ]
+        fresh_review = [sid for sid in review_silly_ids if sid not in recent_silly]
+        random.shuffle(fresh_review)
+
+        silly_ids: list[str] = []
+        for sid in fresh_default + fresh_unit_rest + fresh_review:
+            if len(silly_ids) >= silly_budget:
+                break
+            if sid not in silly_ids:
+                silly_ids.append(sid)
+        # Fallback if even prior units were all seen recently
+        if len(silly_ids) < silly_budget:
+            fallback_pool = default_node_silly + [s for s in unit_silly_ids if s not in default_node_silly]
+            for sid in fallback_pool:
+                if len(silly_ids) >= silly_budget:
+                    break
+                if sid not in silly_ids:
+                    silly_ids.append(sid)
     else:
-        unit_silly_ids = [s["sentence_id"] for s in SILLY_SENTENCES if s["unit"] == unit]
-        fresh_silly = [sid for sid in unit_silly_ids if sid not in last_silly]
-        seen_silly = [sid for sid in unit_silly_ids if sid in last_silly]
+        fresh_silly = [sid for sid in unit_silly_ids if sid not in recent_silly]
+        fresh_review = [sid for sid in review_silly_ids if sid not in recent_silly]
+        seen_silly = [sid for sid in unit_silly_ids if sid in recent_silly]
         random.shuffle(fresh_silly)
+        random.shuffle(fresh_review)
         random.shuffle(seen_silly)
-        silly_ids = (fresh_silly + seen_silly)[:silly_budget]
+        silly_ids = (fresh_silly + fresh_review + seen_silly)[:silly_budget]
 
     for sid in silly_ids:
         items.append(
@@ -648,12 +752,30 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
                 has_bookmark = True
             else:
                 prior_sessions = store.list_prior_lesson_sessions(child_id, node_id, limit=20)
+                recent_sessions = store.list_recent_lesson_sessions(child_id, limit=4)
 
                 attempt_index = len(prior_sessions)
                 last_switch_words: tuple[str, ...] = ()
                 last_door_targets: set[str] = set()
                 last_silly_ids: set[str] = set()
                 recent_missed_doors: set[str] = set()
+                recent_door_targets: set[str] = set()
+                recent_silly_ids: set[str] = set()
+
+                for r_sess in recent_sessions:
+                    try:
+                        r_items = json.loads(r_sess["items_json"] or "[]")
+                    except (ValueError, TypeError):
+                        r_items = []
+                    if isinstance(r_items, list):
+                        for it in r_items:
+                            if not isinstance(it, dict):
+                                continue
+                            at = it.get("activity_type")
+                            if at == "word_doors" and it.get("target_word"):
+                                recent_door_targets.add(str(it["target_word"]).lower())
+                            elif at == "silly_match" and it.get("sentence_id"):
+                                recent_silly_ids.add(str(it["sentence_id"]))
 
                 if prior_sessions:
                     latest_prior = prior_sessions[0]
@@ -699,6 +821,8 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
                     last_door_targets=last_door_targets,
                     last_silly_ids=last_silly_ids,
                     recent_missed_doors=recent_missed_doors,
+                    recent_door_targets=recent_door_targets,
+                    recent_silly_ids=recent_silly_ids,
                 )
             items_total = len(items)
 
@@ -1238,6 +1362,31 @@ def complete_lesson(
         if next_node_id:
             store.unlock_node_if_locked(child_id, next_node_id)
 
+        # Mastery-adaptive phoneme progression: when a child reads a drill lesson with
+        # strong accuracy and the skill shows high mastery/accuracy, unlock the unit's
+        # Showtime book and the next phoneme's first lesson early without skipping practice.
+        fast_tracked_node_ids: list[str] = []
+        if node["node_type"] == "solo" and len(sess_trials) >= 6:
+            sess_correct = sum(1 for r in sess_trials if int(r["correct"]) == 1)
+            sess_acc = sess_correct / len(sess_trials)
+            skill_state = store.get_skill_state(child_id, node["skill_id"])
+            skill_ready = False
+            if skill_state:
+                s_mastery = float(skill_state["mastery_score"])
+                s_total = int(skill_state["total_trials"])
+                s_correct = int(skill_state["correct_trials"])
+                skill_ready = s_mastery >= 0.70 or (
+                    s_total >= 14 and (s_correct / s_total) >= 0.85
+                )
+            if sess_acc >= 0.875 and skill_ready:
+                unit_num = int(node["unit"])
+                for cand_id in (f"u{unit_num}_show", f"u{unit_num + 1}_l1"):
+                    if cand_id in NODE_BY_ID and cand_id != next_node_id:
+                        cand_prog = store.get_node_progress(child_id, cand_id)
+                        if cand_prog and cand_prog["status"] == "locked":
+                            store.unlock_node_if_locked(child_id, cand_id)
+                            fast_tracked_node_ids.append(cand_id)
+
         if node["node_type"] == "showtime":
             book_id = node["book_id"]
             store.unlock_book(child_id, book_id, now)
@@ -1317,6 +1466,8 @@ def complete_lesson(
             mastery_message = "Chapter 1 Complete! Land 2 is unlocked!"
         elif next_node_id is None:
             mastery_message = "Chapter 2 Complete! You mastered every magical realm!"
+        elif fast_tracked_node_ids:
+            mastery_message = "Super mastery! You unlocked the next sound early!"
         else:
             mastery_message = "Mastered! Next step unlocked!"
         res_mastered: dict[str, Any] = {
@@ -1326,6 +1477,7 @@ def complete_lesson(
             "solo_stars_earned": solo_stars_earned,
             "total_solo_stars": new_total_solo_stars,
             "next_node_id": next_node_id,
+            "fast_tracked_node_ids": fast_tracked_node_ids,
             "advanced": True,
             "mastered": True,
             "effort_reward": False,

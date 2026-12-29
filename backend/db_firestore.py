@@ -996,6 +996,22 @@ class FirestoreStore(DataStore):
         filtered.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
         return filtered[: int(limit)]
 
+    def list_recent_lesson_sessions(self, child_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        sessions = [
+            r
+            for r in _stream_dicts(self._sub(child_id, "lesson_sessions"))
+            if str(r.get("items_json") or "[]") != "[]"
+        ]
+        if not sessions:
+            return []
+        filtered = [
+            s
+            for s in sessions
+            if s.get("status") in ("completed", "effort_reward", "victory_early")
+        ]
+        filtered.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
+        return filtered[: int(limit)]
+
     def update_lesson_session(self, child_id: str, session_id: str, fields: dict[str, Any]) -> None:
         if not fields:
             return

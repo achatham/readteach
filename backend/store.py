@@ -158,6 +158,9 @@ class DataStore:
     def list_prior_lesson_sessions(self, child_id: str, node_id: str, limit: int = 20) -> list[dict[str, Any]]:
         raise NotImplementedError
 
+    def list_recent_lesson_sessions(self, child_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
     def update_lesson_session(self, child_id: str, session_id: str, fields: dict[str, Any]) -> None:
         raise NotImplementedError
 
@@ -843,6 +846,20 @@ class SqliteStore(DataStore):
             LIMIT ?
             """,
             (child_id, node_id, int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_recent_lesson_sessions(self, child_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT ls.session_id, ls.node_id, ls.skill_id, ls.items_json, ls.started_at, ls.status
+            FROM lesson_sessions ls
+            WHERE ls.child_id = ? AND ls.items_json != '[]'
+              AND ls.status IN ('completed', 'effort_reward', 'victory_early')
+            ORDER BY ls.started_at DESC, ls.rowid DESC
+            LIMIT ?
+            """,
+            (child_id, int(limit)),
         ).fetchall()
         return [dict(r) for r in rows]
 
