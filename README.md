@@ -4,9 +4,9 @@
 
 This is a vibe coded app I created with antigravity to help teach my youngest child to read. It's similar to other phonics apps, but the main difference is that I feed the audio recording and screenshots of the lesson into an LLM and have it use that to figure out what we should work on next. It's essentially a very smart and quick tutor that can rewrite the program in response to how well she's handling certain concepts.
 
-I'm sharing this as inspiration and don't think others will be able to run it directly, but I'm sure if your point your favorite coding agent at this repository it'll be able to make a personal version for you.
+I'm sharing this as inspiration and don't think others will be able to run it directly, but I'm sure if you point your favorite coding agent at this repository it'll be able to make a personal version for you.
 
-It's inspired by a lot of the best practices in teaching children to read, such as the book "Teach Your Child to Read in 100 Easy Lessons". I've also gotten very interested in "Science of Learning" and incorporated a lot of things I picked up from reading substacks of reading and learning researchers. Standing on the soulders of giants and all that. 
+It's inspired by a lot of the best practices in teaching children to read, such as the book "Teach Your Child to Read in 100 Easy Lessons". I've also gotten very interested in "Science of Learning" and incorporated a lot of things I picked up from reading substacks of reading and learning researchers. Standing on the shoulders of giants and all that. 
 
 I taught my older kids to read based off of similar concepts but without LLMs. I was originally inspired by a now-deleted reddit post where a father talked about using Anki (a spaced repetition flashcard system) to teach his kids to read at a young age. I did the same, though Anki isn't very fun for kids so I made a version with AI generated images for my middle child.
 
