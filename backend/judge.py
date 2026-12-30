@@ -1,4 +1,4 @@
-"""Multimodal LLM Pedagogical Judge powered by gemini-4-neon (thinking_level='high')."""
+"""Multimodal LLM Pedagogical Judge powered by gemini-helium (thinking_level='high')."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from backend.store import as_store, store_session
 
 logger = logging.getLogger(__name__)
 
-JUDGE_MODEL = "gemini-4-neon"
+JUDGE_MODEL = "gemini-helium"
 DEFAULT_GEMINI_ENV_PATH = Path.home() / ".secrets" / "gemini.env"
 ORDERED_SKILL_IDS: tuple[str, ...] = tuple(s[0] for s in INITIAL_SKILLS)
 VALID_SKILL_IDS = frozenset(ORDERED_SKILL_IDS)
@@ -686,7 +686,7 @@ def _call_gemini_judge(
     snapshots: list[dict[str, Any]] | None = None,
     prior_analysis_history: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Invoke gemini-4-neon (thinking_level='high') with telemetry, audio clips, and lossy WebP screen snapshots."""
+    """Invoke gemini-helium (thinking_level='high') with telemetry, audio clips, and lossy WebP screen snapshots."""
     if JUDGE_MODEL.startswith("gemini-3.1"):
         raise RuntimeError(f"Forbidden model ID: {JUDGE_MODEL}")
 

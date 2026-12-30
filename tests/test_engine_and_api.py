@@ -580,7 +580,7 @@ def test_judge_safety_guards_fallback_and_concurrency(api_env, monkeypatch: pyte
     fb_res = client.post("/api/profiles/reader/lab/judge")
     assert fb_res.status_code == 200
     fb_data = fb_res.json()
-    assert fb_data["model_id"] == "gemini-4-neon"
+    assert fb_data["model_id"] == "gemini-helium"
     assert list(fb_data["skill_adjustments"].keys()) == ["sh"]
     assert "s_u1_1" not in fb_data["summary_text"]
     assert "s_u1_1" not in fb_data["recommended_words"]
@@ -635,7 +635,7 @@ def test_judge_safety_guards_fallback_and_concurrency(api_env, monkeypatch: pyte
     res = client.post("/api/profiles/reader/lab/judge")
     assert res.status_code == 200
     data = res.json()
-    assert captured_calls[0]["model"] == "gemini-4-neon"
+    assert captured_calls[0]["model"] == "gemini-helium"
     assert "4.5-year-old" in captured_calls[0]["contents"][0]
     assert "s_u1_1" not in captured_calls[0]["contents"][0]
     assert "A big fish is in a shop!" in captured_calls[0]["contents"][0]
@@ -681,7 +681,7 @@ def test_judge_safety_guards_fallback_and_concurrency(api_env, monkeypatch: pyte
 
 
 def test_judge_live_gemini_smoke_if_key_present(api_env) -> None:
-    """Optional live smoke test hitting gemini-4-neon when GEMINI_API_KEY is configured."""
+    """Optional live smoke test hitting gemini-helium when GEMINI_API_KEY is configured."""
     if not judge.load_gemini_api_key():
         pytest.skip("No GEMINI_API_KEY configured")
 
@@ -721,7 +721,7 @@ def test_judge_live_gemini_smoke_if_key_present(api_env) -> None:
     res = client.post("/api/profiles/sandbox/lab/judge")
     assert res.status_code == 200
     body = res.json()
-    assert body["model_id"] == "gemini-4-neon"
+    assert body["model_id"] == "gemini-helium"
     assert isinstance(body["summary_text"], str) and len(body["summary_text"]) > 10
     assert isinstance(body["skill_adjustments"], dict)
     assert isinstance(body["recommended_words"], list)
