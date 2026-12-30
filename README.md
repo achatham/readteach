@@ -4,7 +4,7 @@
 
 This is a vibe coded app I created with antigravity to help teach my youngest child to read. It's similar to other phonics apps, but the main difference is that I feed the audio recording and screenshots of the lesson into an LLM and have it use that to figure out what we should work on next. It's essentially a very smart and quick tutor that can rewrite the program in response to how well she's handling certain concepts.
 
-I'm sharing this as inspiration and don't think others will be able to run it directly, but I'm sure if you point your favorite coding agent at this repository it'll be able to make a personal version for you.
+I'm sharing this as inspiration and don't think others will be able to run it directly, but I'm sure if you point your favorite coding agent at this repository it'll be able to make a personal version for you. Here's the [rough prompt history](PROMPT_HISTORY.md) of how I built it.
 
 It's inspired by a lot of the best practices in teaching children to read, such as the book "Teach Your Child to Read in 100 Easy Lessons". I've also gotten very interested in "Science of Learning" and incorporated a lot of things I picked up from reading substacks of reading and learning researchers. Standing on the shoulders of giants and all that. 
 
@@ -19,8 +19,6 @@ It's working great for us so far and I hope others take this as inspiration.
 ReadQuest turns that "human tutor + spaced repetition" idea into a tablet-first, landscape Progressive Web App (PWA) for early readers. Traditional SRS treats each missed word as an isolated failure; here, **multimodal Gemini evaluation** listens to the child's raw read-aloud audio and inspects **WebP screen snapshots** of what was actually on screen—spotting shared patterns (like struggling with `hide` and `ride` together, or swapping `/ch/` for `/sh/`) and feeding structured adjustments back into the next lesson.
 
 It pairs a structured phonics curriculum with **fading visual scaffolds (`S3` → `S0`)**, decodable mini-books, deterministic **`$0`-LLM solo games** shaped by those same error signals, and a full **Parent Lab** for review and overrides. Built on React 19 and FastAPI with dual SQLite/Firestore persistence and local/GCS media streaming, it runs on a laptop for local development or deploys serverless to Cloud Run and Firebase Hosting.
-
-*(Curious how it evolved? See [`PROMPT_HISTORY.md`](PROMPT_HISTORY.md) for redacted verbatim build prompts alongside the 22-day commit timeline.)*
 
 ## Screenshots
 
