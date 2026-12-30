@@ -1,5 +1,13 @@
 # ReadQuest (readteach)
 
+## Human Intro
+
+This is a vibe coded app I created with antigravity to help teach my honest child review. It's similar to other phonics apps, but the main difference is that I feed the audio recording and screenshots of the lesson into an LLM and have it use that to figure out what we should work on next. It's essentially a very smart and quick tutor that can rewrite the program in response to how well she's handling certain concepts.
+
+I'm sharing this as inspiration and don't think others will be able to run it directly, but I'm sure if your point your favorite coding agent at this repository it'll be able to make a personal version for you.
+
+## AI Explanation 
+
 ReadQuest is a tablet-first, landscape Progressive Web App (PWA) for early readers combining a structured phonics curriculum with fading visual scaffolds, decodable mini-books, deterministic `$0`-LLM solo games, multimodal Gemini speech/reading evaluation, and a full Parent Lab. Built on React 19 and FastAPI with dual SQLite/Firestore persistence and local/GCS media streaming, it runs cleanly on a single laptop for development or deploys serverless to Cloud Run and Firebase Hosting.
 
 ## Screenshots
