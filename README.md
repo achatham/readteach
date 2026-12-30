@@ -14,9 +14,13 @@ But traditional spaced repetition systems have limits, and a quality human tutor
 
 It's working great for us so far and I hope others take this as inspiration.
 
-## AI Explanation 
+## AI Explanation
 
-ReadQuest is a tablet-first, landscape Progressive Web App (PWA) for early readers combining a structured phonics curriculum with fading visual scaffolds, decodable mini-books, deterministic `$0`-LLM solo games, multimodal Gemini speech/reading evaluation, and a full Parent Lab. Built on React 19 and FastAPI with dual SQLite/Firestore persistence and local/GCS media streaming, it runs cleanly on a single laptop for development or deploys serverless to Cloud Run and Firebase Hosting.
+ReadQuest turns that "human tutor + spaced repetition" idea into a tablet-first, landscape Progressive Web App (PWA) for early readers. Traditional SRS treats each missed word as an isolated failure; here, **multimodal Gemini evaluation** listens to the child's raw read-aloud audio and inspects **WebP screen snapshots** of what was actually on screen—spotting shared patterns (like struggling with `hide` and `ride` together, or swapping `/ch/` for `/sh/`) and feeding structured adjustments back into the next lesson.
+
+It pairs a structured phonics curriculum with **fading visual scaffolds (`S3` → `S0`)**, decodable mini-books, deterministic **`$0`-LLM solo games** shaped by those same error signals, and a full **Parent Lab** for review and overrides. Built on React 19 and FastAPI with dual SQLite/Firestore persistence and local/GCS media streaming, it runs on a laptop for local development or deploys serverless to Cloud Run and Firebase Hosting.
+
+*(Curious how it evolved? See [`PROMPT_HISTORY.md`](PROMPT_HISTORY.md) for redacted verbatim build prompts alongside the 22-day commit timeline.)*
 
 ## Screenshots
 
