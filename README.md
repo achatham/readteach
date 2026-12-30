@@ -45,6 +45,98 @@ Guardian dashboard with profile switching/creation, microphone check, adaptive p
 - **Adaptive Placement Test**: Multimodal Gemini evaluates recorded read-aloud sentences (with accent-aware phonology guidance) to calibrate skill mastery and starting map unlocks.
 - **Parent Lab**: Profile switcher/creator, skill mastery and scaffold controls, manual node unlocking, confusion stats, multimodal AI pedagogical judgments, audio clip review/labeling, JSONL dataset export, mic check, and SRS deck inspector.
 
+## Example LLM Analysis (Pedagogical Judge)
+
+After a reading session, [`backend/judge.py`](backend/judge.py) calls `gemini-helium` (`thinking_level='high'`) with the session's **known-script audio clips**, **lossy WebP screen snapshots** of what the learner actually saw on the tablet, recent trial/confusion telemetry, and compacted dated history from prior judgments. It returns a strictly typed `JudgeOutputSchema` JSON payload whose scaffold changes are clamped to `±1` step per review:
+
+*Synthetic example output (demo learner data):*
+
+```json
+{
+  "summary_text": "Strong blending on CVC and short-vowel /sh/ words, with one self-corrected b/d flip on 'bad'. Silent-e ('a_e') words are decoded accurately with full guides (S3) and ready to fade to S2 light underlines, while /ch/ vs /sh/ minimal pairs need a few extra reps before advancing.",
+  "skill_adjustments": {
+    "cvc_bd": {
+      "extra_rep_weight": 0.8,
+      "recommended_scaffold": 0,
+      "note": "Fluent on plain print; keep occasional b/d spiral review."
+    },
+    "sh": {
+      "extra_rep_weight": 1.0,
+      "recommended_scaffold": 1,
+      "note": "Decoded 'ship', 'dish', and 'rush' independently; steady at hint-on-demand."
+    },
+    "a_e": {
+      "extra_rep_weight": 1.2,
+      "recommended_scaffold": 2,
+      "note": "Reliably spots magic-e on 'cake' and 'tape'; fade from S3 guides to S2 underline."
+    },
+    "ch": {
+      "extra_rep_weight": 1.6,
+      "recommended_scaffold": 3,
+      "note": "Initial /ch/ read as /sh/ on 'chip' once; keep S3 tie-bar and add contrast pairs."
+    },
+    "th": null
+  },
+  "recommended_words": ["chip", "chat", "chop", "ship", "bake", "cape"],
+  "phonetic_signals": [
+    {
+      "signal_key": "digraph:ch",
+      "category": "digraph_contrast",
+      "severity": 0.6,
+      "error_pattern": "Substitutes /sh/ for initial /ch/ under fast reading.",
+      "evidence_words": ["chip", "chat"],
+      "contrast_pairs": [["chip", "ship"], ["chop", "shop"]]
+    },
+    {
+      "signal_key": "letter_discrim:b_d_g",
+      "category": "letter_reversal",
+      "severity": 0.25,
+      "error_pattern": "Brief initial reversal on 'bad', immediately self-corrected.",
+      "evidence_words": ["bad"],
+      "contrast_pairs": [["bad", "dad"], ["bid", "did"]]
+    }
+  ],
+  "word_observations": [
+    {
+      "word": "ship",
+      "skill_id": "sh",
+      "outcome": "independent",
+      "child_said": "ship",
+      "note": "Smooth blend, no hesitation."
+    },
+    {
+      "word": "chip",
+      "skill_id": "ch",
+      "outcome": "substituted",
+      "child_said": "ship",
+      "note": "Replaced initial /ch/ affricate with /sh/ fricative."
+    },
+    {
+      "word": "bad",
+      "skill_id": "cvc_bd",
+      "outcome": "self_corrected",
+      "child_said": "dad -> bad",
+      "note": "Caught initial consonant on second pass."
+    },
+    {
+      "word": "cake",
+      "skill_id": "a_e",
+      "outcome": "independent",
+      "child_said": "cake",
+      "note": "Used magic-e macron guide smoothly."
+    }
+  ],
+  "ready_to_advance": false,
+  "mastery_rationale": "Hold Unit 3 advancement until /ch/ vs /sh/ minimal pairs reach consistent independent decoding without substitution."
+}
+```
+
+How this drives the next session:
+- **Scaffold fading**: `a_e` steps down from `S3` → `S2` (clamped to `±1` per judgment so cues never disappear abruptly).
+- **Spaced repetition & weighting**: `extra_rep_weight` and `recommended_words` feed into the Gemini SRS planner (`backend/srs.py`) for the next Smart Review deck.
+- **Zero-LLM Solo Play**: `phonetic_signals` (such as `digraph:ch` and `letter_discrim:b_d_g`) curate deterministic practice items in *Sound Builders* and *Vowel Pop!* without making any LLM calls during kid play.
+- **Parent Lab visibility**: Parents see the summary, per-word audio observations, active signals, and scaffold rationale before confirming or overriding any change.
+
 ## Architecture & Tech Stack
 
 | Layer | Technology | Details |
