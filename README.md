@@ -12,7 +12,7 @@ I taught my older kids to read based off of similar concepts but without LLMs. I
 
 But traditional spaced repetition systems have limits, and a quality human tutor can do better. SR systems treat each fact as independent and can't see patterns across facts. For example, if a child gets "hide" and "ride" wrong in the same way, a human tutor would know to focus on long-i and silent e, but a traditional SR system would just treat those as two independent failures. In the system in this repository, an LLM can reason about those connections directly.
 
-It's working great for us so far and I hope others take this as inspiration.
+It's working great for us so far and I hope others take this as inspiration. I use the app directly with my daughter, rather than an unattended teaching tool.
 
 ## AI Explanation
 
