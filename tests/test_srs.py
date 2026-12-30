@@ -60,22 +60,22 @@ def _make_minimal_wav_bytes() -> bytes:
     return buf.getvalue()
 
 
-def test_srs_seeding_iris_repread_dedup_and_idempotency(srs_env) -> None:
+def test_srs_seeding_reader_repread_dedup_and_idempotency(srs_env) -> None:
     db_path: Path = srs_env["db_path"]
 
     with db_session(db_path) as conn:
-        iris_cards = conn.execute(
+        reader_cards = conn.execute(
             "SELECT * FROM srs_cards WHERE child_id = 'reader'"
         ).fetchall()
-        iris_words = [r["word"].lower() for r in iris_cards]
+        reader_words = [r["word"].lower() for r in reader_cards]
         # 48 unique active repread cards + merged ReadQuest Chapter 1 words not already in repread
-        assert len(iris_words) == len(set(iris_words))
-        assert len(iris_cards) >= 48
+        assert len(reader_words) == len(set(reader_words))
+        assert len(reader_cards) >= 48
         # Active new card `two` imported
-        assert "two" in iris_words
+        assert "two" in reader_words
         # Chapter 1 core phonics words merged
         for ch1_w in ("ship", "fish", "cake", "chip", "bed"):
-            assert ch1_w in iris_words
+            assert ch1_w in reader_words
 
         # Duplicate `d` card deduplicated keeping the one with 8 reviews (not 7)
         d_rows = conn.execute(
@@ -322,14 +322,14 @@ def test_srs_api_endpoints_and_audio_clip_upload(srs_env) -> None:
     client: TestClient = srs_env["client"]
 
     # GET /srs/deck for reader & sandbox
-    r_iris = client.get("/api/profiles/reader/srs/deck")
-    assert r_iris.status_code == 200
-    iris_deck = r_iris.json()
-    assert 8 <= len(iris_deck["cards"]) <= 10
-    assert iris_deck["total_active_cards"] >= 48
-    assert iris_deck["plan_id"] >= 1
-    assert iris_deck["session_id"].startswith("srs_")
-    first_card = iris_deck["cards"][0]
+    r_reader = client.get("/api/profiles/reader/srs/deck")
+    assert r_reader.status_code == 200
+    reader_deck = r_reader.json()
+    assert 8 <= len(reader_deck["cards"]) <= 10
+    assert reader_deck["total_active_cards"] >= 48
+    assert reader_deck["plan_id"] >= 1
+    assert reader_deck["session_id"].startswith("srs_")
+    first_card = reader_deck["cards"][0]
     for key in (
         "card_id", "word", "card_type", "skill_id", "role", "target_scaffold",
         "cluster_id", "rationale", "days_ago", "due_str", "streak",

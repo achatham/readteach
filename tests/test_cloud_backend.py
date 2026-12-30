@@ -343,10 +343,11 @@ def test_auth_none_mode_and_firebase_gating(cloud_env, monkeypatch: pytest.Monke
 
     # Enable Firebase Auth mode
     monkeypatch.setenv("READTEACH_AUTH_MODE", "firebase")
+    monkeypatch.setenv("READTEACH_ALLOWED_EMAILS", "parent@example.com,reader.demo@example.com")
     monkeypatch.setenv("READTEACH_COOKIE_SECURE", "0")  # TestClient runs over http://testserver
 
-    fb_auth.register_id_token("tok_andrew", "parent@example.com", email_verified=True, uid="uid_andrew")
-    fb_auth.register_id_token("tok_iris", "Reader.reader@example.com", email_verified=True, uid="uid_iris")
+    fb_auth.register_id_token("tok_parent", "parent@example.com", email_verified=True, uid="uid_parent")
+    fb_auth.register_id_token("tok_reader", "Reader.Demo@example.com", email_verified=True, uid="uid_reader")
     fb_auth.register_id_token("tok_unverified", "parent@example.com", email_verified=False, uid="uid_unver")
     fb_auth.register_id_token("tok_stranger", "stranger@example.com", email_verified=True, uid="uid_bad")
 
@@ -379,17 +380,17 @@ def test_auth_none_mode_and_firebase_gating(cloud_env, monkeypatch: pytest.Monke
     assert r_unver.json()["detail"] == "not_authorized"
 
     # Allowlisted Bearer token -> 200
-    r_ok = client.get("/api/auth/me", headers={"Authorization": "Bearer tok_iris"})
+    r_ok = client.get("/api/auth/me", headers={"Authorization": "Bearer tok_reader"})
     assert r_ok.status_code == 200
-    assert r_ok.json() == {"ok": True, "email": "reader.reader@example.com", "auth_mode": "firebase"}
-    assert client.get("/api/profiles", headers={"Authorization": "Bearer tok_andrew"}).status_code == 200
+    assert r_ok.json() == {"ok": True, "email": "reader.demo@example.com", "auth_mode": "firebase"}
+    assert client.get("/api/profiles", headers={"Authorization": "Bearer tok_parent"}).status_code == 200
 
     # Custom READTEACH_ALLOWED_EMAILS override
     monkeypatch.setenv("READTEACH_ALLOWED_EMAILS", "custom@family.org")
     fb_auth.register_id_token("tok_custom", "custom@family.org", email_verified=True, uid="uid_c")
-    assert client.get("/api/profiles", headers={"Authorization": "Bearer tok_andrew"}).status_code == 403
+    assert client.get("/api/profiles", headers={"Authorization": "Bearer tok_parent"}).status_code == 403
     assert client.get("/api/profiles", headers={"Authorization": "Bearer tok_custom"}).status_code == 200
-    monkeypatch.delenv("READTEACH_ALLOWED_EMAILS", raising=False)
+    monkeypatch.setenv("READTEACH_ALLOWED_EMAILS", "parent@example.com,reader.demo@example.com")
 
     # POST /api/auth/session rejects missing/invalid (401) and unlisted (403)
     assert client.post("/api/auth/session").status_code == 401
@@ -397,7 +398,7 @@ def test_auth_none_mode_and_firebase_gating(cloud_env, monkeypatch: pytest.Monke
 
     # POST /api/auth/session with allowlisted Bearer mints 14-day HttpOnly SameSite=Lax __session cookie
     monkeypatch.setenv("READTEACH_COOKIE_SECURE", "1")
-    sess_resp = client.post("/api/auth/session", headers={"Authorization": "Bearer tok_andrew"})
+    sess_resp = client.post("/api/auth/session", headers={"Authorization": "Bearer tok_parent"})
     assert sess_resp.status_code == 200
     assert sess_resp.json() == {"ok": True, "email": "parent@example.com"}
     set_cookie_hdr = sess_resp.headers.get("set-cookie", "")
@@ -914,11 +915,8 @@ def test_full_firestore_api_roundtrip(cloud_env, monkeypatch: pytest.MonkeyPatch
 # ---------------------------------------------------------------------------
 
 def test_migration_script_live_sqlite_and_media(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    live_db = Path("/home/user/src/readteach/data/readteach.db")
-    if not live_db.is_file():
-        # Fallback: create a populated SQLite DB in tmp_path if live DB absent (e.g., CI)
-        live_db = tmp_path / "fallback.db"
-        init_db(live_db)
+    live_db = tmp_path / "sample.db"
+    init_db(live_db)
 
     conn = migrator.open_sqlite_readonly(live_db)
     try:
@@ -950,19 +948,19 @@ def test_migration_script_live_sqlite_and_media(tmp_path: Path, monkeypatch: pyt
         with TestClient(server.app) as client:
             profs = client.get("/api/profiles").json()["profiles"]
             assert [p["id"] for p in profs] == ["reader", "sandbox"]
-            iris_sqlite = next(r for r in data["profiles"] if r["id"] == "reader")
-            assert profs[0]["stars"] == int(iris_sqlite["stars"])
-            assert profs[0]["solo_stars"] == int(iris_sqlite["solo_stars"])
+            reader_sqlite = next(r for r in data["profiles"] if r["id"] == "reader")
+            assert profs[0]["stars"] == int(reader_sqlite["stars"])
+            assert profs[0]["solo_stars"] == int(reader_sqlite["solo_stars"])
 
             ov = client.get("/api/profiles/reader/lab/overview").json()
-            iris_trials = [r for r in data["trials"] if r["child_id"] == "reader"]
-            iris_clips = [r for r in data["audio_clips"] if r["child_id"] == "reader"]
-            assert ov["recent_trials_count"] == len(iris_trials)
-            assert len(ov["clips"]) == min(100, len(iris_clips))
+            reader_trials = [r for r in data["trials"] if r["child_id"] == "reader"]
+            reader_clips = [r for r in data["audio_clips"] if r["child_id"] == "reader"]
+            assert ov["recent_trials_count"] == len(reader_trials)
+            assert len(ov["clips"]) == min(100, len(reader_clips))
 
             srs_lab = client.get("/api/profiles/reader/srs/lab").json()
-            iris_cards = [r for r in data["srs_cards"] if r["child_id"] == "reader"]
-            assert srs_lab["stats"]["total_cards"] == len(iris_cards)
+            reader_cards = [r for r in data["srs_cards"] if r["child_id"] == "reader"]
+            assert srs_lab["stats"]["total_cards"] == len(reader_cards)
     finally:
         set_firestore_client_override(None)
 

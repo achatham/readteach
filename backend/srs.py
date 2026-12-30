@@ -371,7 +371,7 @@ def build_llm_prompt_payload(
             "history": reviews_by_card.get(cid, []),
         })
 
-    # Compute rolling learner metrics (Prior-derived phase regime + median RT + leech circuit-breaker)
+    # Compute rolling learner metrics (phase regime + median RT + leech circuit-breaker)
     recent_window = review_rows[:60]
     valid_rts = sorted(
         int(rr["rt_ms"])
@@ -983,7 +983,7 @@ def record_srs_review(child_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         scaffold_level = int(payload.get("scaffold_level") if payload.get("scaffold_level") is not None else card_row["scaffold_level"])
         scaffold_level = max(0, min(3, scaffold_level))
 
-        # Prior-derived "Silent Hesitation" guard: if a got_it took >2.5x rolling median RT (and >6s),
+        # "Silent Hesitation" guard: if a got_it took >2.5x rolling median RT (and >6s),
         # keep streak/pass credit for encouragement but cap interval growth like 'helped'.
         rt_ms_val = int(payload["rt_ms"]) if payload.get("rt_ms") is not None else None
         recent_rts = sorted(store.list_recent_srs_review_rts(child_id, limit=40))
@@ -1348,7 +1348,7 @@ def _build_srs_reward_prompt(
     words: list[str],
     exclude_labels: set[str] | None = None,
 ) -> tuple[str, str]:
-    """Build a warm, zero-text storybook image prompt blending Reader's interests and round words."""
+    """Build a warm, zero-text storybook image prompt blending the reader's interests and round words."""
     pool = [t for t in _REWARD_THEMES if not exclude_labels or t[0] not in exclude_labels]
     if not pool:
         pool = list(_REWARD_THEMES)

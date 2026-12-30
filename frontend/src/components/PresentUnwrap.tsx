@@ -605,7 +605,7 @@ const StorybookGiftBox: React.FC<StorybookGiftBoxProps> = ({
               className="animate-shimmer-sweep pointer-events-none absolute inset-y-0 left-0 w-16 bg-gradient-to-r from-transparent via-white/45 to-transparent"
             />
 
-            {/* Charming Storybook Gift Tag ("For Reader") pinned to the ribbon; falls away on Tap 1 */}
+            {/* Charming Storybook Gift Tag ("For <child>") pinned to the ribbon; falls away on Tap 1 */}
             <div
               aria-hidden="true"
               className={`pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1 rounded-xl border-2 border-amber-300 bg-[#fffaf0] px-2.5 py-1 text-xs font-bold text-[#6d2859] shadow-md transition-all duration-500 ${

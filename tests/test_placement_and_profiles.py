@@ -41,14 +41,14 @@ def test_accent_guidance_australian():
 
 
 def test_create_and_update_child_profile(isolated_client):
-    # Existing Reader profile has backfilled metadata
+    # Default Reader profile uses neutral metadata (no hardcoded PII)
     res = isolated_client.get("/api/profiles")
     assert res.status_code == 200
     profiles = res.json()["profiles"]
     reader = next(p for p in profiles if p["id"] == "reader")
-    assert reader["age_years"] == 4.5
-    assert reader["accent"] == "american"
-    assert reader["placement_status"] == "completed"
+    assert reader["age_years"] is None
+    assert reader["accent"] == ""
+    assert reader["placement_status"] == "not_started"
 
     # Create a new 5-year-old boy with an Australian accent
     create_res = isolated_client.post(

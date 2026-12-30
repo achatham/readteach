@@ -37,12 +37,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "glowing golden stars and rainbow confetti toward the camera in a warm sunlit fairy-lit craft theater. "
             "Rich felt fiber texture, bright expressive smiling faces, warm golden lighting. "
             "Audio: upbeat celebratory marimba and glockenspiel fanfare, happy giggles, and cheerful "
-            "playful puppet voices clearly cheering: 'Way to go, Reader! Amazing reading!'"
+            "playful puppet voices clearly cheering: 'Way to go! Amazing reading!'"
         ),
     },
     {
         "video_id": "reward_zoo_picnic",
-        "title": "Super Reader, Reader!",
+        "title": "Super Reader!",
         "subtitle": "Baby Zoo Meadow Picnic",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -51,12 +51,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "giraffe bouncing happily, clapping their paws, and celebrating around a sparkling golden star cupcake "
             "while iridescent rainbow soap bubbles and pastel star confetti float upward into a bright sunlit sky. "
             "Audio: joyful upbeat ukulele and sparkling chimes with bright cheerful cartoon voices clearly cheering: "
-            "'Hooray, Reader! Super reading!'"
+            "'Hooray! Super reading!'"
         ),
     },
     {
         "video_id": "reward_fairy_garden",
-        "title": "You Did It, Reader!",
+        "title": "You Did It!",
         "subtitle": "Fairy Garden Celebration",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -64,12 +64,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "glowing pastel winged unicorn in a magical sunlit fairy garden with twinkling lanterns, "
             "glowing pastel mushrooms, and swirling golden stars rising into the air. "
             "Audio: warm magical harp fanfare, sparkling chimes, soft happy giggles, and cheerful friendly voices "
-            "clearly saying: 'Great reading, Reader! You did it!'"
+            "clearly saying: 'Great reading! You did it!'"
         ),
     },
     {
         "video_id": "reward_unicorn_rainbow",
-        "title": "Magical Reading, Reader!",
+        "title": "Magical Reading!",
         "subtitle": "Rainbow Unicorn Cloud Slide",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -78,12 +78,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "rainbow slide onto a soft cotton-candy cloud while tiny sparkling butterflies and golden star "
             "sparkles burst around her in warm sunlit golden-hour light. "
             "Audio: bright cheerful celesta and harp cascade, happy giggles, sparkling chimes, and joyful "
-            "cartoon voices clearly cheering: 'Magical reading, Reader! Woohoo!'"
+            "cartoon voices clearly cheering: 'Magical reading! Woohoo!'"
         ),
     },
     {
         "video_id": "reward_puppy_parade",
-        "title": "Hooray for Reader!",
+        "title": "Hooray for You!",
         "subtitle": "Puppy & Kitten Balloon Parade",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -92,12 +92,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "balloons, and a cheerful mint-green felt frog dancing and hopping happily in a circle as shiny "
             "gold star confetti rains gently down in bright sunny storybook lighting. "
             "Audio: playful upbeat kazoo and marimba parade tune, happy barks and giggles, and cheerful "
-            "puppet voices clearly cheering: 'Hooray for Reader! You are a reading star!'"
+            "puppet voices clearly cheering: 'Hooray for You! You are a reading star!'"
         ),
     },
     {
         "video_id": "reward_princess_tea_party",
-        "title": "Royal Reading, Reader!",
+        "title": "Royal Reading!",
         "subtitle": "Princess & Unicorn Garden Tea Party",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -113,12 +113,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "sparkles drift on the breeze. Wholesome, bright, kid-safe magical live-action aesthetic. "
             "Audio: joyful upbeat harp and acoustic strings celebration melody, gentle porcelain teacup "
             "clinks, warm happy laughter, and friendly princess voices clearly cheering: "
-            "'Cheers to you, Reader! Royal reading!'"
+            "'Cheers to you! Royal reading!'"
         ),
     },
     {
         "video_id": "reward_princess_caring_unicorn",
-        "title": "So Kind & Clever, Reader!",
+        "title": "So Kind & Clever!",
         "subtitle": "Princess Caring for Her Unicorn",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -133,12 +133,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "butterflies drift through the sunlight. Wholesome, bright, kid-safe magical live-action cinema. "
             "Audio: warm enchanting harp, sweet acoustic guitar, sparkling celesta chimes, soft happy giggles, "
             "and a warm friendly princess voice clearly cheering: "
-            "'So proud of you, Reader! Wonderful reading!'"
+            "'So proud of you! Wonderful reading!'"
         ),
     },
     {
         "video_id": "reward_princess_riding_unicorn",
-        "title": "Gallop & Shine, Reader!",
+        "title": "Gallop & Shine!",
         "subtitle": "Princess Riding a Magical Unicorn",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -153,12 +153,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "kid-safe magical live-action cinema. "
             "Audio: uplifting soaring orchestral strings, triumphant sparkling harp cascade, gentle rhythmic "
             "hoofbeats on soft grass, joyful laughter, and a bright princess voice clearly cheering: "
-            "'Way to go, Reader! You are a reading star!'"
+            "'Way to go! You are a reading star!'"
         ),
     },
     {
         "video_id": "reward_mermaid_riding_narwhal",
-        "title": "Ocean Star, Reader!",
+        "title": "Ocean Star!",
         "subtitle": "Mermaid Riding a Sparkling Narwhal",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -171,12 +171,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "clownfish, and shimmering rainbow bubbles as the mermaid waves cheerfully toward the camera. "
             "Audio: joyful upbeat tropical marimba, sparkling harp and steel-drum melody, bubbly "
             "giggles, and cheerful friendly cartoon voices clearly cheering: "
-            "'Hooray for Reader! Splash-tastic reading!'"
+            "'Hooray for You! Splash-tastic reading!'"
         ),
     },
     {
         "video_id": "reward_princess_unicorn_tea_castle",
-        "title": "Cheers, Princess Reader!",
+        "title": "Cheers, Reading Star!",
         "subtitle": "Royal Castle Unicorn Tea Party",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -188,12 +188,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "glowing porcelain teacups together as the unicorns hop joyfully and puff clouds of glittery "
             "golden star confetti and floating pastel soap bubbles into the sunny sky. "
             "Audio: bright playful celesta, whimsical harp cascade, gentle teacup clinks, joyful giggles, "
-            "and cheerful friendly voices clearly cheering: 'Cheers, Reader! Magical tea party reading!'"
+            "and cheerful friendly voices clearly cheering: 'Cheers, friend! Magical tea party reading!'"
         ),
     },
     {
         "video_id": "reward_mermaid_party",
-        "title": "Mermaid Magic, Reader!",
+        "title": "Mermaid Magic!",
         "subtitle": "Sparkling Coral Mermaid Party",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -206,12 +206,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "streams of shimmering silver bubbles and soft golden underwater sparkles. Wholesome, bright, "
             "kid-safe magical live-action underwater cinema. "
             "Audio: joyful upbeat tropical harp and sparkling water chimes, happy bubbly laughter, and warm "
-            "friendly mermaid voices clearly cheering: 'Hooray for Reader! Magical mermaid reading!'"
+            "friendly mermaid voices clearly cheering: 'Hooray for You! Magical mermaid reading!'"
         ),
     },
     {
         "video_id": "reward_castle_unicorns",
-        "title": "Castle Star, Reader!",
+        "title": "Castle Star!",
         "subtitle": "Princess & Unicorns at the Castle",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -226,12 +226,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "live-action fantasy cinema. "
             "Audio: uplifting magical orchestral strings, bright harp cascade, sparkling chimes, happy "
             "laughter, and a warm cheerful princess voice clearly cheering: "
-            "'Way to go, Reader! You are a castle reading star!'"
+            "'Way to go! You are a castle reading star!'"
         ),
     },
     {
         "video_id": "reward_mermaid_bubbles",
-        "title": "Splash-tastic, Reader!",
+        "title": "Splash-tastic Reading!",
         "subtitle": "Mermaid Lagoon Bubble Dance",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -241,12 +241,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "shimmering iridescent rainbow bubbles and glowing starfish sparkles rise toward the sunlit "
             "water surface. "
             "Audio: playful bubbly steel-drum and marimba melody, cheerful splashy giggles, and bright "
-            "friendly voices clearly cheering: 'Awesome reading, Reader! Splash-tastic job!'"
+            "friendly voices clearly cheering: 'Awesome reading! Splash-tastic job!'"
         ),
     },
     {
         "video_id": "reward_unicorn_tea_garden",
-        "title": "Sparkly Tea Time, Reader!",
+        "title": "Sparkly Tea Time!",
         "subtitle": "Princess & Baby Unicorn Picnic",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -259,12 +259,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "gently, and sends swirling golden dandelion fluff and iridescent rainbow soap bubbles drifting "
             "through the warm sunlight. Wholesome, bright, kid-safe magical live-action aesthetic. "
             "Audio: sweet bouncy acoustic guitar, celesta chimes, joyful giggles, and bright warm voices "
-            "clearly cheering: 'Awesome reading, Reader! Time for a magical tea party!'"
+            "clearly cheering: 'Awesome reading! Time for a magical tea party!'"
         ),
     },
     {
         "video_id": "reward_bunny_bakery",
-        "title": "Sweet Job, Reader!",
+        "title": "Sweet Job!",
         "subtitle": "Bunny Cupcake Confetti Party",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -273,12 +273,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "rainbow sprinkles and shimmering star confetti over a giant frosted rainbow berry cake as "
             "twinkling fairy lights glow behind them. "
             "Audio: bouncy whimsical xylophone and acoustic guitar jingle, joyful laughter, and cheerful "
-            "puppet voices clearly cheering: 'Sweet reading, Reader! You are amazing!'"
+            "puppet voices clearly cheering: 'Sweet reading! You are amazing!'"
         ),
     },
     {
         "video_id": "reward_castle_ballroom_party",
-        "title": "Bravo, Princess Reader!",
+        "title": "Bravo, Reading Star!",
         "subtitle": "Crystal Castle Unicorn Party",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -288,12 +288,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "pastel unicorns with shimmering rainbow manes and tiny golden crowns as glowing star balloons, "
             "floating fairy lanterns, and cascades of golden confetti rise across the castle courtyard. "
             "Audio: triumphant playful orchestral chimes, twinkling glockenspiel, joyful harp cascade, "
-            "happy cheers, and bright friendly voices clearly cheering: 'Bravo, Reader! Magical reading!'"
+            "happy cheers, and bright friendly voices clearly cheering: 'Bravo! Magical reading!'"
         ),
     },
     {
         "video_id": "reward_dragon_fireworks",
-        "title": "You Shine, Reader!",
+        "title": "You Shine!",
         "subtitle": "Friendly Dragon Star Fireworks",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -302,12 +302,12 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "puffing gentle puffs of harmless golden star-shaped sparkles and pastel rainbow flower-fireworks "
             "up into a starry lavender-blue sky, smiling warmly toward the camera. "
             "Audio: triumphant playful orchestral chimes and twinkling glockenspiel fanfare, happy giggles, "
-            "and warm cheerful voices clearly cheering: 'You shine so bright, Reader! Great reading!'"
+            "and warm cheerful voices clearly cheering: 'You shine so bright! Great reading!'"
         ),
     },
     {
         "video_id": "reward_mermaid_shell_concert",
-        "title": "Undersea Party, Reader!",
+        "title": "Undersea Party!",
         "subtitle": "Mermaid Pearl Shell Dance",
         "prompt": (
             "Single continuous unbroken shot, no scene cuts, no text or letters on screen. "
@@ -317,7 +317,7 @@ REWARD_VIDEO_SPECS: list[dict[str, Any]] = [
             "dolphins, a tiny seahorse blowing musical rainbow bubbles, and giggling starfish toss shimmering "
             "golden sea-star confetti upward toward the sunny turquoise surface. "
             "Audio: upbeat joyful steel-drum, marimba, and harp dance party fanfare, bubbly giggles, and "
-            "cheerful friendly cartoon voices clearly cheering: 'Woohoo, Reader! Super star reading!'"
+            "cheerful friendly cartoon voices clearly cheering: 'Woohoo! Super star reading!'"
         ),
     },
 ]

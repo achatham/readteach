@@ -140,7 +140,7 @@ export const SmartReviewRunner: React.FC<SmartReviewRunnerProps> = ({
         const data = preloadedDeck ?? (await getSrsDeck(childId));
         setDeck(data);
         cardShownAtRef.current = performance.now();
-        // Kick off background AI reward image painting while Reader reads the round
+        // Kick off background AI reward image painting while the reader plays the round
         if (data.cards.length > 0) {
           void startSrsReward(
             childId,

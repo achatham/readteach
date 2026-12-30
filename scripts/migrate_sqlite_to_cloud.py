@@ -41,7 +41,7 @@ from backend.store import (
     ui_event_doc_id,
 )
 
-DEFAULT_SOURCE_DATA_DIR = Path("/home/user/src/readteach/data")
+DEFAULT_SOURCE_DATA_DIR = Path(os.environ.get("READTEACH_DATA_DIR", "data"))
 DEFAULT_SOURCE_DB_PATH = DEFAULT_SOURCE_DATA_DIR / "readteach.db"
 DEFAULT_PROJECT = "readquest-294"
 DEFAULT_BUCKET = "readquest-294-media"

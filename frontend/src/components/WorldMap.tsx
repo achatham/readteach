@@ -939,9 +939,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({
         </div>
       </main>
 
-      {/* Bottom Reader's Play Shelf */}
+      {/* Bottom Play Shelf */}
       <section
-        aria-label="Reader's Play Shelf"
+        aria-label="Play Shelf"
         className="relative z-20 flex items-center justify-center px-4 pb-3 sm:pb-4"
       >
         <nav

@@ -23,7 +23,7 @@ from backend.store import as_store, store_session
 logger = logging.getLogger(__name__)
 
 JUDGE_MODEL = "gemini-4-neon"
-DEFAULT_GEMINI_ENV_PATH = Path("/home/user/.secrets/gemini.env")
+DEFAULT_GEMINI_ENV_PATH = Path.home() / ".secrets" / "gemini.env"
 ORDERED_SKILL_IDS: tuple[str, ...] = tuple(s[0] for s in INITIAL_SKILLS)
 VALID_SKILL_IDS = frozenset(ORDERED_SKILL_IDS)
 CURRICULUM_WORDS_SET = frozenset(get_all_curriculum_words())
@@ -103,7 +103,7 @@ def _clamp_scaffold_step(val: Any, current_scaffold: int) -> int:
 
 
 def load_gemini_api_key() -> str | None:
-    """Load GEMINI_API_KEY from environment or /home/user/.secrets/gemini.env."""
+    """Load GEMINI_API_KEY from environment or ~/.secrets/gemini.env."""
     env_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if env_key:
         return env_key

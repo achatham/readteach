@@ -1,7 +1,7 @@
 {
   "name": "ReadQuest",
   "short_name": "ReadQuest",
-  "description": "Reader's Storybook Phonics Adventure",
+  "description": "Storybook Phonics Adventure",
   "start_url": "/",
   "scope": "/",
   "display": "fullscreen",

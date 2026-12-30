@@ -3,7 +3,7 @@
 
 Firebase seeds authorizedDomains with localhost and the two *.firebaseapp.com /
 *.web.app names only, so Google sign-in from a custom domain (e.g.
-read.example.com) fails with auth/unauthorized-domain until added here.
+app.example.com) fails with auth/unauthorized-domain until added here.
 
 The config does not exist until Firebase Auth has been turned on once in the
 console:
@@ -13,9 +13,8 @@ Credentials come from the firebase CLI's stored login
 (~/.config/configstore/firebase-tools.json) or GOOGLE_OAUTH_ACCESS_TOKEN.
 
 Usage:
-    ./tools/authdomain.py                          # show current authorized domains
-    ./tools/authdomain.py --apply                  # add read.example.com
-    ./tools/authdomain.py --account reader@example.com --domain example.com --apply
+    ./tools/authdomain.py --domain app.example.com                  # check domain
+    ./tools/authdomain.py --account you@example.com --domain app.example.com --apply
 """
 from __future__ import annotations
 
@@ -28,9 +27,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DEFAULT_PROJECT = "readquest-294"
-DEFAULT_ACCOUNT = "reader@example.com"
-DEFAULT_DOMAIN = "read.example.com"
+DEFAULT_PROJECT = os.environ.get("FIREBASE_PROJECT_ID", "readquest-294")
+DEFAULT_ACCOUNT = os.environ.get("GOOGLE_ACCOUNT", "").strip()
+DEFAULT_DOMAIN = os.environ.get("READTEACH_AUTH_DOMAIN", "").strip()
 CONFIGSTORE = os.path.expanduser("~/.config/configstore/firebase-tools.json")
 # Public OAuth client ID of firebase-tools CLI; supply matching secret via
 # FIREBASE_CLI_CLIENT_SECRET only when refreshing an expired token directly.
@@ -121,10 +120,14 @@ def main() -> None:
     parser.add_argument("--project", default=DEFAULT_PROJECT, help=f"Firebase project ID (default: {DEFAULT_PROJECT})")
     parser.add_argument(
         "--account",
-        default=DEFAULT_ACCOUNT,
-        help=f"Firebase CLI account email to authenticate as (default: {DEFAULT_ACCOUNT})",
+        default=DEFAULT_ACCOUNT or None,
+        help="Firebase CLI account email to authenticate as (or set GOOGLE_ACCOUNT)",
     )
-    parser.add_argument("--domain", default=DEFAULT_DOMAIN, help=f"Domain to authorize (default: {DEFAULT_DOMAIN})")
+    parser.add_argument(
+        "--domain",
+        default=DEFAULT_DOMAIN or None,
+        help="Domain to authorize (or set READTEACH_AUTH_DOMAIN)",
+    )
     parser.add_argument("--apply", action="store_true", help="Patch authorizedDomains if missing")
     args = parser.parse_args()
 
@@ -133,6 +136,11 @@ def main() -> None:
     cfg = call(base, tok, args.project)
     domains = list(cfg.get("authorizedDomains", []))
     print("current:", ", ".join(domains) or "(none)")
+
+    if not args.domain:
+        if args.apply:
+            sys.exit("--domain (or READTEACH_AUTH_DOMAIN) is required with --apply.")
+        return
 
     if args.domain in domains:
         print(f"{args.domain} is already authorized.")

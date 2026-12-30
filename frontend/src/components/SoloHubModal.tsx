@@ -102,7 +102,7 @@ export const SoloHubModal: React.FC<SoloHubModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Reader Solo Corner"
+      aria-label="Solo Corner"
       className="safe-area-shell fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-sm sm:p-5"
     >
       <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-y-auto scroll-contain rounded-[2.25rem] border-4 border-amber-200 bg-gradient-to-br from-[#fffaf2] via-[#fef2f8] to-[#ecfeff] p-5 shadow-2xl sm:p-7">

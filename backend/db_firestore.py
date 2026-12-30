@@ -42,7 +42,7 @@ from backend.db import (
     CH1_CORE_PHONICS_WORDS,
     INITIAL_SKILLS,
     ORDERED_NODE_IDS,
-    REPREAD_IRIS_SEED_PATH,
+    get_seed_file_path,
     SANDBOX_SEED_CARDS,
     SEED_PROFILES,
     _map_repread_rating,
@@ -300,18 +300,19 @@ class FirestoreStore(DataStore):
 
             if self.count_srs_cards(pid) == 0:
                 if pid == "reader":
-                    if not self._seed_srs_for_iris(now_dt):
+                    if not self._seed_srs_for_reader(now_dt, child_id=pid):
                         self._seed_srs_sample_deck(pid, now_dt)
                 else:
                     self._seed_srs_sample_deck(pid, now_dt)
 
-        self._seed_initial_signals_for_iris(now_iso)
+        self._seed_initial_signals_for_reader(now_iso)
 
-    def _seed_srs_for_iris(self, now_dt: datetime) -> bool:
-        if not REPREAD_IRIS_SEED_PATH.is_file():
+    def _seed_srs_for_reader(self, now_dt: datetime, child_id: str = "reader") -> bool:
+        seed_path = get_seed_file_path()
+        if seed_path is None or not seed_path.is_file():
             return False
         try:
-            payload = json.loads(REPREAD_IRIS_SEED_PATH.read_text(encoding="utf-8"))
+            payload = json.loads(seed_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
 
@@ -396,7 +397,7 @@ class FirestoreStore(DataStore):
 
             category = str(card.get("category") or "custom").strip()
             self.insert_srs_card(
-                "reader",
+                child_id,
                 {
                     "card_id": card_id,
                     "word": word,
@@ -421,7 +422,7 @@ class FirestoreStore(DataStore):
             )
             for rev_iso, m_rating, rt_ms in mapped_reviews:
                 self.insert_srs_review(
-                    "reader",
+                    child_id,
                     {
                         "plan_id": None,
                         "session_id": "repread_import",
@@ -449,7 +450,7 @@ class FirestoreStore(DataStore):
             card_type, skill_id, graphemes = classify_srs_word(word)
             scaffold_level = 1 if skill_id == "cvc_bd" else 3
             self.insert_srs_card(
-                "reader",
+                child_id,
                 {
                     "card_id": f"card_{key}",
                     "word": word,
@@ -558,8 +559,8 @@ class FirestoreStore(DataStore):
                     },
                 )
 
-    def _seed_initial_signals_for_iris(self, now: str) -> None:
-        if self.count_learner_signals("reader") > 0:
+    def _seed_initial_signals_for_reader(self, now: str, child_id: str = "reader") -> None:
+        if self.count_learner_signals(child_id) > 0:
             return
         baseline_signals: list[tuple[str, str, float, list[str], list[list[str]], str]] = [
             (
@@ -621,7 +622,7 @@ class FirestoreStore(DataStore):
         ]
         for sig_key, cat, sev, ev_words, contrast_pairs, notes in baseline_signals:
             self.insert_learner_signal(
-                "reader",
+                child_id,
                 {
                     "signal_key": sig_key,
                     "category": cat,
@@ -644,7 +645,7 @@ class FirestoreStore(DataStore):
 
         sight_cards = [
             c
-            for c in self.list_srs_cards("reader", active_only=True, card_type="sight")
+            for c in self.list_srs_cards(child_id, active_only=True, card_type="sight")
             if int(c.get("lapse_count") or 0) >= 2
         ]
         sight_cards.sort(key=lambda c: (-int(c.get("lapse_count") or 0), str(c.get("word") or "")))
@@ -653,7 +654,7 @@ class FirestoreStore(DataStore):
             lapses = int(card["lapse_count"])
             sev = round(min(0.95, 0.50 + lapses * 0.025), 3)
             self.insert_learner_signal(
-                "reader",
+                child_id,
                 {
                     "signal_key": f"sight_leech:{w}",
                     "category": "sight_leech",
@@ -681,20 +682,26 @@ class FirestoreStore(DataStore):
         r.setdefault("solo_stars", 0)
         r.setdefault("stars", 0)
         r.setdefault("equipped_props", "[]")
-        r.setdefault("age_years", 4.5 if r.get("id") == "reader" else None)
-        r.setdefault("accent", "american" if r.get("id") == "reader" else "")
-        r.setdefault("pronouns", "she/her" if r.get("id") == "reader" else "")
+        r.setdefault("age_years", None)
+        r.setdefault("accent", "")
+        r.setdefault("pronouns", "")
         r.setdefault("interests", "")
-        r.setdefault("placement_status", "completed" if r.get("id") == "reader" else "not_started")
+        r.setdefault("placement_status", "not_started")
         r.setdefault("placement_level", "")
         r.setdefault("placement_summary", "")
         return r
 
     def list_profiles(self) -> list[dict[str, Any]]:
+        from backend.auth import get_default_child_id
+
         rows = _stream_dicts(self.client.collection("profiles"))
         for r in rows:
             self._hydrate_profile_defaults(r)
-        rows.sort(key=lambda r: (0 if r.get("id") == "reader" else 1, str(r.get("id") or "")))
+        default_id = get_default_child_id()
+        if default_id:
+            rows.sort(key=lambda r: (0 if r.get("id") == default_id else 1, str(r.get("id") or "")))
+        else:
+            rows.sort(key=lambda r: str(r.get("id") or ""))
         return rows
 
     def get_profile(self, child_id: str) -> dict[str, Any] | None:

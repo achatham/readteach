@@ -24,7 +24,7 @@ from tests.test_playwright_tablet import (
 VERIFY_SCREENSHOT_DIR = Path(
     os.environ.get(
         "READTEACH_VERIFY_SCREENSHOT_DIR",
-        "/home/user/.gemini/antigravity-cli/brain/bc3b25aa-2ab1-42c4-9977-783501f0eec5/scratch",
+        "/tmp/readteach-verify-screenshots",
     )
 )
 

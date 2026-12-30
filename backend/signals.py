@@ -21,7 +21,7 @@ from backend.db import (
     INITIAL_SKILLS,
     SRS_SIGHT_WORDS,
     classify_srs_word,
-    seed_initial_signals_for_iris,
+    seed_initial_signals_for_reader,
     utc_now_iso,
 )
 from backend.store import DataStore, as_store
@@ -36,7 +36,7 @@ __all__ = [
     "normalize_signal_key",
     "record_solo_trial_signal",
     "record_together_trial_signal",
-    "seed_initial_signals_for_iris",
+    "seed_initial_signals_for_reader",
     "signal_to_skill_id",
     "skill_id_to_primary_signal",
     "sync_from_judgment",

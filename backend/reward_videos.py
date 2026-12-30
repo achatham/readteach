@@ -587,17 +587,25 @@ def refill_reward_videos_background(
         logger.warning("Background reward video refill error for %s: %s", child_id, exc)
 
 
-def trigger_startup_refill_if_needed(child_id: str = "reader") -> None:
+def trigger_startup_refill_if_needed(child_id: str | None = None) -> None:
     """Kick off a non-blocking daemon refill on startup if `child_id` is below watermark."""
     if os.environ.get("READTEACH_DISABLE_STARTUP_REFILL") == "1":
         return
     if not auto_generation_enabled():
         return
     try:
+        from backend.auth import get_default_child_id
+
         with store_session() as store:
-            prof = store.get_profile(child_id)
-            if not prof:
+            resolved_id = (child_id or get_default_child_id() or "").strip()
+            prof = store.get_profile(resolved_id) if resolved_id else None
+            if not prof and not child_id:
+                profiles = store.list_profiles()
+                prof = profiles[0] if profiles else None
+                resolved_id = str(prof["id"]) if prof else ""
+            if not prof or not resolved_id:
                 return
+            child_id = resolved_id
             unviewed = count_unviewed_ready_videos(store, child_id)
             pending = count_pending_reward_videos(store)
             if unviewed + pending > REWARD_VIDEO_LOW_WATERMARK:

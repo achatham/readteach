@@ -5,7 +5,7 @@ This document is the single source of truth shared across `backend-engine`, `med
 ---
 
 ## 1. Gemini Model Policy (Late-2026 Verified IDs ONLY)
-Load `GEMINI_API_KEY` from environment or `/home/user/.secrets/gemini.env`.
+Load `GEMINI_API_KEY` from environment or `~/.secrets/gemini.env`.
 - **Art**: `gemini-nano-banana-3`
 - **TTS**: `gemini-3.8-flash-lite-tts`
 - **Multimodal LLM Pedagogical Judge**: `gemini-3.8-flash`
@@ -94,10 +94,10 @@ Normalized MP3s (`24kHz mono`, 64kbps):
 ## 3. Chapter 1 Nodes & Skills
 
 ### Skills (`skill_id`)
-- `cvc_bd`: CVC + `b`/`d` polish (Reader initial seed: `mastery_score=0.82, scaffold_level=0`)
-- `sh`: Digraph `sh` (Reader initial seed: `mastery_score=0.15, scaffold_level=3`)
-- `a_e`: Magic-`e` `a_e` fade (Reader initial seed: `mastery_score=0.65, scaffold_level=3`)
-- `ch`: Digraph `ch` + `sh`/`ch` contrast (Reader initial seed: `mastery_score=0.10, scaffold_level=3`)
+- `cvc_bd`: CVC + `b`/`d` polish (Default initial seed: `mastery_score=0.82, scaffold_level=0`)
+- `sh`: Digraph `sh` (Default initial seed: `mastery_score=0.15, scaffold_level=3`)
+- `a_e`: Magic-`e` `a_e` fade (Default initial seed: `mastery_score=0.65, scaffold_level=3`)
+- `ch`: Digraph `ch` + `sh`/`ch` contrast (Default initial seed: `mastery_score=0.10, scaffold_level=3`)
 
 *(Sandbox profile `sandbox` is seeded with identical initial scores so parents can test freely.)*
 

@@ -81,7 +81,7 @@ def get_frontend_dist_dir() -> Path:
 async def lifespan(_app: FastAPI):
     _ensure_db_ready()
     if os.environ.get("READTEACH_DISABLE_STARTUP_REFILL") != "1":
-        reward_videos.trigger_startup_refill_if_needed("reader")
+        reward_videos.trigger_startup_refill_if_needed()
     yield
 
 

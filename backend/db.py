@@ -85,7 +85,13 @@ SEED_PROFILES: list[tuple[str, str, str]] = [
     ("sandbox", "Test Sandbox", "gus"),
 ]
 
-REPREAD_IRIS_SEED_PATH = PROJECT_ROOT / "data" / "repread_iris_seed.json"
+
+def get_seed_file_path() -> Path | None:
+    """Return optional JSON seed file path from READTEACH_SEED_FILE, or None if disabled."""
+    raw = os.environ.get("READTEACH_SEED_FILE", "").strip()
+    if not raw:
+        return None
+    return Path(raw)
 
 SRS_SIGHT_WORDS: frozenset[str] = SIGHT_WORDS | frozenset({
     "a", "the", "to", "of", "was", "is", "has", "i",
@@ -153,13 +159,14 @@ def _map_repread_rating(rating: Any, result: str = "") -> str:
         return "got_it"
 
 
-def _seed_srs_for_iris(conn: sqlite3.Connection, now_dt: datetime) -> bool:
-    """Import Reader's repread snapshot + Chapter 1 core phonics words. Returns True if seed file used."""
-    if not REPREAD_IRIS_SEED_PATH.is_file():
+def _seed_srs_for_reader(conn: sqlite3.Connection, now_dt: datetime, child_id: str = "reader") -> bool:
+    """Import optional SRS snapshot + Chapter 1 core phonics words. Returns True if seed file used."""
+    seed_path = get_seed_file_path()
+    if seed_path is None or not seed_path.is_file():
         return False
 
     try:
-        payload = json.loads(REPREAD_IRIS_SEED_PATH.read_text(encoding="utf-8"))
+        payload = json.loads(seed_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
 
@@ -260,7 +267,7 @@ def _seed_srs_for_iris(conn: sqlite3.Connection, now_dt: datetime) -> bool:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             """,
             (
-                "reader",
+                child_id,
                 card_id,
                 word,
                 card_type,
@@ -289,7 +296,7 @@ def _seed_srs_for_iris(conn: sqlite3.Connection, now_dt: datetime) -> bool:
                     child_actually_said, phonetic_note, audio_clip_id, created_at
                 ) VALUES (?, NULL, 'repread_import', ?, ?, ?, 'repread_import', ?, ?, 0, 0, '', '', NULL, ?)
                 """,
-                ("reader", card_id, word, m_rating, scaffold_level, rt_ms, rev_iso),
+                (child_id, card_id, word, m_rating, scaffold_level, rt_ms, rev_iso),
             )
         seeded_words.add(key)
 
@@ -309,7 +316,7 @@ def _seed_srs_for_iris(conn: sqlite3.Connection, now_dt: datetime) -> bool:
             ) VALUES (?, ?, ?, ?, ?, ?, 'readquest_ch1', ?, 1.0, 2.0, 5.0, 0, 0, 0, '', NULL, ?, 1, ?)
             """,
             (
-                "reader",
+                child_id,
                 f"card_{key}",
                 word,
                 card_type,
@@ -960,11 +967,12 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
-def seed_initial_signals_for_iris(conn: sqlite3.Connection) -> int:
-    """Seed Reader's baseline empirical phonetic & sight-leech signals ONLY if she has 0 signals."""
+def seed_initial_signals_for_reader(conn: sqlite3.Connection, child_id: str = "reader") -> int:
+    """Seed baseline empirical phonetic & sight-leech signals ONLY if the reader has 0 signals."""
     existing_cnt = int(
         conn.execute(
-            "SELECT COUNT(*) AS cnt FROM learner_signals WHERE child_id = 'reader'"
+            "SELECT COUNT(*) AS cnt FROM learner_signals WHERE child_id = ?",
+            (child_id,),
         ).fetchone()["cnt"]
     )
     if existing_cnt > 0:
@@ -1039,9 +1047,10 @@ def seed_initial_signals_for_iris(conn: sqlite3.Connection) -> int:
                 solo_attempts, solo_correct, solo_non_hasty_attempts, solo_non_hasty_correct,
                 readiness_state, last_evidence_source, contrast_pairs_json, evidence_words_json,
                 notes, updated_at
-            ) VALUES ('reader', ?, ?, ?, ?, 1, 0, 0, 0, 0, 'needs_practice', 'empirical_seed', ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, 1, 0, 0, 0, 0, 'needs_practice', 'empirical_seed', ?, ?, ?, ?)
             """,
             (
+                child_id,
                 sig_key,
                 cat,
                 round(sev * 2.0, 3),
@@ -1054,14 +1063,15 @@ def seed_initial_signals_for_iris(conn: sqlite3.Connection) -> int:
         )
         inserted += 1
 
-    # Add top Pre-K sight leeches from Reader's SRS cards (lapse_count >= 2)
+    # Add top Pre-K sight leeches from SRS cards (lapse_count >= 2)
     leech_rows = conn.execute(
         """
         SELECT word, lapse_count FROM srs_cards
-        WHERE child_id = 'reader' AND active = 1 AND card_type = 'sight' AND lapse_count >= 2
+        WHERE child_id = ? AND active = 1 AND card_type = 'sight' AND lapse_count >= 2
         ORDER BY lapse_count DESC, word ASC
         LIMIT 12
-        """
+        """,
+        (child_id,),
     ).fetchall()
     for row in leech_rows:
         w = str(row["word"]).strip().lower()
@@ -1074,9 +1084,10 @@ def seed_initial_signals_for_iris(conn: sqlite3.Connection) -> int:
                 solo_attempts, solo_correct, solo_non_hasty_attempts, solo_non_hasty_correct,
                 readiness_state, last_evidence_source, contrast_pairs_json, evidence_words_json,
                 notes, updated_at
-            ) VALUES ('reader', ?, 'sight_leech', ?, ?, 1, 0, 0, 0, 0, 'needs_practice', 'repread_seed', '[]', ?, ?, ?)
+            ) VALUES (?, ?, 'sight_leech', ?, ?, 1, 0, 0, 0, 0, 'needs_practice', 'repread_seed', '[]', ?, ?, ?)
             """,
             (
+                child_id,
                 f"sight_leech:{w}",
                 round(sev * 2.0, 3),
                 sev,
@@ -1108,17 +1119,6 @@ def init_db(db_path: Path | None = None) -> Path:
                 """,
                 (profile_id, name, avatar_id, json.dumps([]), now),
             )
-            if profile_id == "reader":
-                conn.execute(
-                    """
-                    UPDATE profiles
-                    SET age_years = COALESCE(age_years, 4.5),
-                        accent = CASE WHEN accent = '' THEN 'american' ELSE accent END,
-                        pronouns = CASE WHEN pronouns = '' THEN 'she/her' ELSE pronouns END,
-                        placement_status = CASE WHEN placement_status = 'not_started' THEN 'completed' ELSE placement_status END
-                    WHERE id = 'reader'
-                    """
-                )
 
             for skill_id, mastery_score, scaffold_level in INITIAL_SKILLS:
                 conn.execute(
@@ -1230,12 +1230,12 @@ def init_db(db_path: Path | None = None) -> Path:
             )
             if srs_cnt == 0:
                 if pid == "reader":
-                    if not _seed_srs_for_iris(conn, now_dt):
+                    if not _seed_srs_for_reader(conn, now_dt, child_id=pid):
                         _seed_srs_sample_deck(conn, pid, now_dt)
                 else:
                     _seed_srs_sample_deck(conn, pid, now_dt)
 
-        seed_initial_signals_for_iris(conn)
+        seed_initial_signals_for_reader(conn)
 
     return resolved
 

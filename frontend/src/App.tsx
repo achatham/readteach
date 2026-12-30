@@ -57,9 +57,9 @@ export const App: React.FC = () => {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [activeChildId, setActiveChildId] = useState<string>(() => {
     try {
-      return window.localStorage?.getItem(PROFILE_STORAGE_KEY) || "reader";
+      return window.localStorage?.getItem(PROFILE_STORAGE_KEY) || "";
     } catch {
-      return "reader";
+      return "";
     }
   });
   const [mapData, setMapData] = useState<MapResponse | null>(null);
@@ -124,11 +124,25 @@ export const App: React.FC = () => {
   const refreshAll = useCallback(
     async (targetChildId = activeChildId) => {
       try {
-        const [profList, map] = await Promise.all([
-          getProfiles(),
-          getMap(targetChildId),
-        ]);
+        const profList = await getProfiles();
         setProfiles(profList);
+        if (profList.length === 0) {
+          setMapData(null);
+          return;
+        }
+        const resolvedId =
+          targetChildId && profList.some((p) => p.id === targetChildId)
+            ? targetChildId
+            : profList[0].id;
+        if (resolvedId !== activeChildId) {
+          setActiveChildId(resolvedId);
+          try {
+            window.localStorage?.setItem(PROFILE_STORAGE_KEY, resolvedId);
+          } catch {
+            // ignore storage errors
+          }
+        }
+        const map = await getMap(resolvedId);
         setMapData(map);
       } finally {
         setLoading(false);

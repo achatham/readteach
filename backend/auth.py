@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -14,16 +16,16 @@ logger = logging.getLogger(__name__)
 
 SESSION_COOKIE_NAME = "__session"
 SESSION_COOKIE_MAX_AGE_SECONDS = 14 * 24 * 60 * 60  # 14 days
-DEFAULT_ALLOWED_EMAILS: tuple[str, ...] = (
-    "parent@example.com",
-    "reader@example.com",
-    "user1@example.com",
-    "demo.reader@example.com",
-    "reader.reader@example.com",
-)
+AUTH_CONFIG_CACHE_TTL_SECONDS = 60.0
 
 # Optional test hook to inject a fake firebase_admin.auth-compatible object.
 _FIREBASE_AUTH_OVERRIDE: Any = None
+_AUTH_CONFIG_LOCK = threading.Lock()
+_AUTH_CONFIG_CACHE: dict[str, Any] = {
+    "fetched_at": 0.0,
+    "allowed_emails": frozenset(),
+    "default_child_id": "",
+}
 
 
 class AuthError(Exception):
@@ -55,13 +57,81 @@ def is_firebase_auth_enabled() -> bool:
     return get_auth_mode() == "firebase"
 
 
+def _load_firestore_auth_config() -> tuple[frozenset[str], str]:
+    """Read server-only Firestore doc config/auth with a 60s in-process TTL cache."""
+    if os.environ.get("READTEACH_BACKEND", "sqlite").strip().lower() != "firestore":
+        return frozenset(), ""
+
+    now = time.monotonic()
+    with _AUTH_CONFIG_LOCK:
+        cached_at = float(_AUTH_CONFIG_CACHE["fetched_at"])
+        if cached_at > 0.0 and (now - cached_at) < AUTH_CONFIG_CACHE_TTL_SECONDS:
+            return _AUTH_CONFIG_CACHE["allowed_emails"], str(_AUTH_CONFIG_CACHE["default_child_id"])
+
+        prev_emails: frozenset[str] = _AUTH_CONFIG_CACHE["allowed_emails"]
+        prev_default_child = str(_AUTH_CONFIG_CACHE["default_child_id"])
+
+    try:
+        from backend.db_firestore import get_firestore_store
+
+        client = get_firestore_store().client
+        snap = client.collection("config").document("auth").get()
+        data = snap.to_dict() if getattr(snap, "exists", False) else {}
+        if not isinstance(data, dict):
+            data = {}
+        raw_emails = data.get("allowed_emails") or []
+        if isinstance(raw_emails, list):
+            emails = frozenset(
+                str(e).strip().lower() for e in raw_emails if str(e).strip()
+            )
+        else:
+            emails = frozenset()
+        default_child = str(data.get("default_child_id") or "").strip()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to load Firestore config/auth doc; keeping cached values: %s", exc)
+        return prev_emails, prev_default_child
+
+    with _AUTH_CONFIG_LOCK:
+        _AUTH_CONFIG_CACHE["fetched_at"] = now
+        _AUTH_CONFIG_CACHE["allowed_emails"] = emails
+        _AUTH_CONFIG_CACHE["default_child_id"] = default_child
+    return emails, default_child
+
+
+def reset_auth_config_cache() -> None:
+    """Clear the cached Firestore config/auth values (useful for tests)."""
+    with _AUTH_CONFIG_LOCK:
+        _AUTH_CONFIG_CACHE["fetched_at"] = 0.0
+        _AUTH_CONFIG_CACHE["allowed_emails"] = frozenset()
+        _AUTH_CONFIG_CACHE["default_child_id"] = ""
+
+
 def get_allowed_emails() -> frozenset[str]:
-    """Return lowercased email allowlist from READTEACH_ALLOWED_EMAILS or family default."""
+    """Return lowercased email allowlist from READTEACH_ALLOWED_EMAILS union Firestore config/auth.
+
+    Fails closed (returns empty frozenset and logs a warning) if no emails are configured.
+    """
     raw = os.environ.get("READTEACH_ALLOWED_EMAILS", "").strip()
-    if not raw:
-        return frozenset(DEFAULT_ALLOWED_EMAILS)
-    parsed = {e.strip().lower() for e in raw.split(",") if e.strip()}
-    return frozenset(parsed) if parsed else frozenset(DEFAULT_ALLOWED_EMAILS)
+    env_emails = frozenset(
+        e.strip().lower() for e in raw.split(",") if e.strip()
+    )
+    fs_emails, _ = _load_firestore_auth_config()
+    combined = env_emails | fs_emails
+    if not combined and is_firebase_auth_enabled():
+        logger.warning(
+            "READTEACH_AUTH_MODE=firebase but no allowed emails are configured "
+            "(set READTEACH_ALLOWED_EMAILS or Firestore config/auth.allowed_emails). Failing closed."
+        )
+    return combined
+
+
+def get_default_child_id() -> str:
+    """Return optional default child profile ID from env or Firestore config/auth, else ''."""
+    env_val = os.environ.get("READTEACH_DEFAULT_CHILD_ID", "").strip()
+    if env_val:
+        return env_val
+    _, fs_default = _load_firestore_auth_config()
+    return fs_default
 
 
 def is_cookie_secure() -> bool:

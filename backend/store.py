@@ -514,14 +514,20 @@ class SqliteStore(DataStore):
 
     # --- Profiles ---
     def list_profiles(self) -> list[dict[str, Any]]:
+        from backend.auth import get_default_child_id
+
         rows = self.conn.execute(
             """
             SELECT *
             FROM profiles
-            ORDER BY CASE id WHEN 'reader' THEN 0 ELSE 1 END, id
+            ORDER BY id ASC
             """
         ).fetchall()
-        return [dict(r) for r in rows]
+        result = [dict(r) for r in rows]
+        default_id = get_default_child_id()
+        if default_id:
+            result.sort(key=lambda r: (0 if r.get("id") == default_id else 1, str(r.get("id") or "")))
+        return result
 
     def get_profile(self, child_id: str) -> dict[str, Any] | None:
         return _row_to_dict(

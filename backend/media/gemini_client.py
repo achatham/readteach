@@ -11,7 +11,7 @@ from typing import Callable, TypeVar
 from google import genai
 from google.genai import types
 
-DEFAULT_ENV_PATH = Path("/home/user/.secrets/gemini.env")
+DEFAULT_ENV_PATH = Path.home() / ".secrets" / "gemini.env"
 
 MODEL_ART = "gemini-nano-banana-3"
 MODEL_TTS = "gemini-3.8-flash-lite-tts"
@@ -33,7 +33,7 @@ _T = TypeVar("_T")
 
 
 def load_gemini_api_key(env_path: Path = DEFAULT_ENV_PATH) -> str:
-    """Load GEMINI_API_KEY from environment or `/home/user/.secrets/gemini.env`."""
+    """Load GEMINI_API_KEY from environment or `~/.secrets/gemini.env`."""
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     if key:
         return key
