@@ -71,16 +71,27 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
   const submittingRef = useRef<boolean>(false);
   const assistedRef = useRef<boolean>(false);
   const advanceTimerRef = useRef<number | null>(null);
+  const postAudioTimerRef = useRef<number | null>(null);
+  const advanceSeqRef = useRef<number>(0);
   const pendingTrialsRef = useRef<Promise<TrialResponse | null>[]>([]);
   const latestResultRef = useRef<TrialResponse | null>(null);
   const hadRetryRef = useRef<boolean>(false);
   const hasAdvancedRef = useRef<boolean>(false);
 
-  useEffect(() => {
+  const clearAdvanceTimers = useCallback(() => {
+    advanceSeqRef.current += 1;
     if (advanceTimerRef.current !== null) {
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = null;
     }
+    if (postAudioTimerRef.current !== null) {
+      window.clearTimeout(postAudioTimerRef.current);
+      postAudioTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    clearAdvanceTimers();
     setMatchedSceneId(null);
     setWobbleSceneId(null);
     setWrongScenes(new Set());
@@ -111,19 +122,14 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     }
 
     return () => {
-      if (advanceTimerRef.current !== null) {
-        window.clearTimeout(advanceTimerRef.current);
-      }
+      clearAdvanceTimers();
     };
-  }, [item, playPromptAudio]);
+  }, [item, playPromptAudio, clearAdvanceTimers]);
 
   const finishAndAdvance = useCallback(async () => {
     if (hasAdvancedRef.current) return;
     hasAdvancedRef.current = true;
-    if (advanceTimerRef.current !== null) {
-      window.clearTimeout(advanceTimerRef.current);
-      advanceTimerRef.current = null;
-    }
+    clearAdvanceTimers();
     const settled = await Promise.allSettled(pendingTrialsRef.current);
     let finalRes: TrialResponse | null = latestResultRef.current;
     for (const outcome of settled) {
@@ -143,7 +149,57 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
       hasAdvancedRef.current = false;
       submittingRef.current = false;
     }
-  }, [onComplete]);
+  }, [onComplete, clearAdvanceTimers]);
+
+  const scheduleAdvanceAfterAudio = useCallback(
+    (audioPromise: Promise<void>, minDelayMs: number) => {
+      clearAdvanceTimers();
+      const seq = advanceSeqRef.current;
+      const postAudioPadMs = 600;
+      const safetyTimeoutMs = 12000;
+
+      const waitMin = new Promise<void>((resolve) => {
+        if (minDelayMs <= 0) {
+          resolve();
+          return;
+        }
+        advanceTimerRef.current = window.setTimeout(() => {
+          advanceTimerRef.current = null;
+          resolve();
+        }, minDelayMs);
+      });
+
+      const waitAudioWithPad = audioPromise
+        .catch(() => undefined)
+        .then(
+          () =>
+            new Promise<void>((resolve) => {
+              if (advanceSeqRef.current !== seq || hasAdvancedRef.current) {
+                resolve();
+                return;
+              }
+              postAudioTimerRef.current = window.setTimeout(() => {
+                postAudioTimerRef.current = null;
+                resolve();
+              }, postAudioPadMs);
+            })
+        );
+
+      const safetyTimer = window.setTimeout(() => {
+        if (advanceSeqRef.current === seq && !hasAdvancedRef.current) {
+          void finishAndAdvance();
+        }
+      }, safetyTimeoutMs);
+
+      void Promise.all([waitMin, waitAudioWithPad]).then(() => {
+        window.clearTimeout(safetyTimer);
+        if (advanceSeqRef.current === seq && !hasAdvancedRef.current) {
+          void finishAndAdvance();
+        }
+      });
+    },
+    [clearAdvanceTimers, finishAndAdvance]
+  );
 
   const revealPictures = useCallback(
     (trigger: "slider" | "parent_button") => {
@@ -175,10 +231,13 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
     const assisted = assistedRef.current || attemptNum > 1;
 
     if (choice.is_target) {
+      clearAdvanceTimers();
       setSpeechBubble(null);
       setMatchedSceneId(choice.scene_id);
       soundFx.playSuccessChime();
-      void player.playUrl(item.sentence_audio_url);
+      const sentenceAudioPromise = item.sentence_audio_url
+        ? player.playUrl(item.sentence_audio_url)
+        : Promise.resolve();
       recorder.markEvent(`Silly Match solved: ${item.sentence_text}`);
       telemetry.track(childId, {
         session_id: sessionId,
@@ -220,9 +279,7 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
       })();
 
       pendingTrialsRef.current.push(trialPromise);
-      advanceTimerRef.current = window.setTimeout(() => {
-        void finishAndAdvance();
-      }, 2100);
+      scheduleAdvanceAfterAudio(sentenceAudioPromise, 2100);
     } else {
       soundFx.playOopsTone();
       setWobbleSceneId(choice.scene_id);
@@ -575,7 +632,11 @@ export const SillyMatchActivity: React.FC<SillyMatchActivityProps> = ({
           {matchedSceneId && item.sentence_audio_url && (
             <button
               type="button"
-              onClick={() => void player.playUrl(item.sentence_audio_url)}
+              onClick={() => {
+                clearAdvanceTimers();
+                const replayPromise = player.playUrl(item.sentence_audio_url);
+                scheduleAdvanceAfterAudio(replayPromise, 0);
+              }}
               aria-label="Hear full sentence"
               className="tactile-btn kid-target flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500 text-white shadow-lg"
             >
