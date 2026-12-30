@@ -448,3 +448,122 @@ def test_srs_complete_chains_judge_before_plan_generation(
     )
     assert done_resp.status_code == 200
     assert call_order == ["judge:reader", "srs_plan:reader:True"]
+
+
+def test_build_prior_analysis_history_compacts_older_and_skips_fallbacks() -> None:
+    rows: list[dict[str, Any]] = []
+    # 12 non-fallback judgments across 4 weeks + 1 offline fallback
+    dates = [
+        "2026-11-02T10:00:00+00:00",  # W45
+        "2026-11-04T10:00:00+00:00",  # W45
+        "2026-11-10T10:00:00+00:00",  # W46
+        "2026-11-12T10:00:00+00:00",  # W46
+        "2026-11-17T10:00:00+00:00",  # W47
+        "2026-11-19T10:00:00+00:00",  # W47
+        "2026-11-24T10:00:00+00:00",  # W48
+        "2026-11-25T10:00:00+00:00",  # W48
+        "2026-11-26T10:00:00+00:00",  # W48
+        "2026-11-27T10:00:00+00:00",  # W48
+        "2026-11-28T10:00:00+00:00",  # W48
+        "2026-11-29T10:00:00+00:00",  # W48
+    ]
+    for idx, ts in enumerate(dates, start=1):
+        rows.append(
+            {
+                "id": idx,
+                "created_at": ts,
+                "summary_text": f"Summary {idx}: Steady decoding practice with focus on word {idx}.",
+                "mastery_rationale": f"Rationale {idx}",
+                "ready_to_advance": 1 if idx in (2, 11) else 0,
+                "phonetic_signals_json": json.dumps(
+                    [{"signal_key": "short_vs_long:i_e" if idx % 2 == 0 else "letter_discrim:b_d_g"}]
+                ),
+                "recommended_words_json": json.dumps(["pine", "kite"] if idx % 2 == 0 else ["bad", "dig"]),
+                "raw_response": '{"ok": true}',
+            }
+        )
+    # Offline fallback row should be ignored
+    rows.append(
+        {
+            "id": 99,
+            "created_at": "2026-11-29T12:00:00+00:00",
+            "summary_text": "Offline heuristic fallback summary.",
+            "raw_response": '{"fallback_reason": "missing_api_key"}',
+        }
+    )
+
+    hist = judge.build_prior_analysis_history(rows, recent_limit=5, max_compacted_buckets=2)
+    assert hist["total_prior_analyses"] == 12
+    assert len(hist["recent_summaries"]) == 5
+    assert [r["id"] for r in hist["recent_summaries"]] == [8, 9, 10, 11, 12]
+    assert hist["recent_summaries"][-1]["date"] == "2026-11-29"
+    assert hist["recent_summaries"][-2]["ready_to_advance"] is True
+
+    # 3 older weeks (W45, W46, W47) + W48 partial folded into max_compacted_buckets=2:
+    # first bucket is "earlier", last bucket is latest older week (2026-W48)
+    compacted = hist["compacted_older_summaries"]
+    assert len(compacted) == 2
+    assert compacted[0]["period"] == "earlier"
+    assert compacted[0]["analysis_count"] == 6
+    assert compacted[0]["ready_to_advance_count"] == 1
+    assert compacted[0]["date_range"] == "2026-11-02 to 2026-11-19"
+    assert compacted[1]["period"] == "2026-W48"
+    assert compacted[1]["analysis_count"] == 1
+    assert "2026-11-24:" in compacted[1]["digest"]
+    assert "Offline heuristic fallback" not in json.dumps(hist)
+
+
+def test_run_judgment_feeds_prior_analysis_history_into_prompt(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with db.db_session() as conn:
+        store = SqliteStore(conn)
+        store.insert_llm_judgment(
+            "reader",
+            {
+                "created_at": "2026-12-20T10:00:00+00:00",
+                "model_id": judge.JUDGE_MODEL,
+                "summary_text": "Reader decoded sh words strongly and started i_e.",
+                "skill_adjustments_json": "{}",
+                "recommended_words_json": json.dumps(["pine", "bike"]),
+                "raw_response": '{"ok": true}',
+                "phonetic_signals_json": json.dumps([{"signal_key": "short_vs_long:i_e"}]),
+                "word_observations_json": "[]",
+                "ready_to_advance": 0,
+                "mastery_rationale": "Needs more i_e reps.",
+            },
+        )
+
+    captured_prompt: list[str] = []
+
+    class _FakeModels:
+        def generate_content(self, *, model: str, contents: list[Any], config: Any) -> Any:
+            captured_prompt.append(str(contents[0]))
+            payload = {
+                "summary_text": "Trend-aware summary noting steady progress.",
+                "skill_adjustments": {},
+                "recommended_words": ["pine", "kite"],
+                "phonetic_signals": [],
+                "word_observations": [],
+                "ready_to_advance": False,
+                "mastery_rationale": "Continuing i_e practice.",
+            }
+            return type("_Resp", (), {"text": json.dumps(payload)})()
+
+    class _FakeClient:
+        def __init__(self, api_key: str) -> None:
+            self.models = _FakeModels()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(judge.genai, "Client", _FakeClient)
+
+    result = judge.run_judgment("reader")
+    assert result["summary_text"] == "Trend-aware summary noting steady progress."
+    assert len(captured_prompt) == 1
+    prompt_text = captured_prompt[0]
+    assert "prior_analysis_history" in prompt_text
+    assert "Reader decoded sh words strongly and started i_e." in prompt_text
+    assert "2026-12-20" in prompt_text
+    assert "tired, distracted" in prompt_text
+    assert "do NOT overfit" in prompt_text
+

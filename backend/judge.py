@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from datetime import datetime
 import json
 import logging
 import os
@@ -26,6 +28,10 @@ ORDERED_SKILL_IDS: tuple[str, ...] = tuple(s[0] for s in INITIAL_SKILLS)
 VALID_SKILL_IDS = frozenset(ORDERED_SKILL_IDS)
 CURRICULUM_WORDS_SET = frozenset(get_all_curriculum_words())
 _CANONICAL_SIGNALS_DESC = ", ".join(sorted(signals.CANONICAL_SIGNAL_KEYS))
+RECENT_FULL_SUMMARIES = 5
+MAX_COMPACTED_BUCKETS = 8
+COMPACT_ENTRY_MAX_CHARS = 140
+COMPACT_BUCKET_DIGEST_MAX_CHARS = 600
 
 
 class SkillAdjustmentSchema(BaseModel):
@@ -510,6 +516,163 @@ def _format_offset_mmss(offset_ms: int) -> str:
     return f"{sec // 60}:{sec % 60:02d}"
 
 
+def _is_fallback_judgment_row(row: dict[str, Any]) -> bool:
+    return '"fallback_' in str(row.get("raw_response") or "")
+
+
+def _iso_date_str(ts: str) -> str:
+    raw = str(ts or "").strip()
+    if len(raw) >= 10 and raw[4] == "-" and raw[7] == "-":
+        return raw[:10]
+    return raw or "unknown"
+
+
+def _iso_week_key(date_str: str) -> str:
+    try:
+        dt = datetime.strptime(date_str[:10], "%Y-%m-%d")
+        iso = dt.isocalendar()
+        return f"{iso.year}-W{iso.week:02d}"
+    except ValueError:
+        return date_str[:7] if len(date_str) >= 7 else "unknown"
+
+
+def _truncate_excerpt(text: str, max_chars: int = COMPACT_ENTRY_MAX_CHARS) -> str:
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    cut = cleaned[: max_chars - 1].rsplit(" ", 1)[0].rstrip(",;:")
+    return (cut or cleaned[: max_chars - 1]) + "…"
+
+
+def _safe_json_list(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return raw
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(str(raw))
+        return parsed if isinstance(parsed, list) else []
+    except (TypeError, ValueError):
+        return []
+
+
+def _extract_signal_keys(row: dict[str, Any]) -> list[str]:
+    keys: list[str] = []
+    for item in _safe_json_list(row.get("phonetic_signals_json")):
+        if isinstance(item, dict):
+            sk = str(item.get("signal_key") or "").strip()
+            if sk and sk not in keys:
+                keys.append(sk)
+    return keys
+
+
+def _extract_recommended_words(row: dict[str, Any]) -> list[str]:
+    words: list[str] = []
+    for w in _safe_json_list(row.get("recommended_words_json")):
+        clean = str(w or "").strip().lower()
+        if clean and clean not in words:
+            words.append(clean)
+    return words
+
+
+def _compact_bucket(period: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    dates = sorted(_iso_date_str(str(r.get("created_at") or "")) for r in rows)
+    start_date, end_date = dates[0], dates[-1]
+    date_range = start_date if start_date == end_date else f"{start_date} to {end_date}"
+    sig_counts: Counter[str] = Counter()
+    word_counts: Counter[str] = Counter()
+    ready_count = 0
+    excerpts: list[str] = []
+    for r in rows:
+        if r.get("ready_to_advance") in (1, True):
+            ready_count += 1
+        for sk in _extract_signal_keys(r):
+            sig_counts[sk] += 1
+        for w in _extract_recommended_words(r):
+            word_counts[w] += 1
+        dt = _iso_date_str(str(r.get("created_at") or ""))
+        excerpts.append(f"{dt}: {_truncate_excerpt(str(r.get('summary_text') or ''))}")
+
+    digest = ""
+    for ex in excerpts:
+        candidate = ex if not digest else f"{digest} | {ex}"
+        if len(candidate) > COMPACT_BUCKET_DIGEST_MAX_CHARS:
+            if not digest:
+                digest = _truncate_excerpt(ex, COMPACT_BUCKET_DIGEST_MAX_CHARS)
+            break
+        digest = candidate
+
+    return {
+        "period": period,
+        "date_range": date_range,
+        "analysis_count": len(rows),
+        "ready_to_advance_count": ready_count,
+        "top_signals": dict(sig_counts.most_common(6)),
+        "top_recommended_words": [w for w, _ in word_counts.most_common(6)],
+        "digest": digest,
+    }
+
+
+def build_prior_analysis_history(
+    judgment_rows: list[dict[str, Any]],
+    *,
+    recent_limit: int = RECENT_FULL_SUMMARIES,
+    max_compacted_buckets: int = MAX_COMPACTED_BUCKETS,
+) -> dict[str, Any]:
+    """Build dated recent summaries + compacted weekly digests from prior non-fallback judgments."""
+    non_fallback = [r for r in judgment_rows if not _is_fallback_judgment_row(r)]
+    non_fallback.sort(key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)))
+
+    total = len(non_fallback)
+    if total == 0:
+        return {
+            "total_prior_analyses": 0,
+            "recent_summaries": [],
+            "compacted_older_summaries": [],
+        }
+
+    recent_rows = non_fallback[-recent_limit:] if recent_limit > 0 else []
+    older_rows = non_fallback[:-recent_limit] if recent_limit > 0 else non_fallback
+
+    recent_summaries = [
+        {
+            "id": int(r.get("id") or 0),
+            "date": _iso_date_str(str(r.get("created_at") or "")),
+            "created_at": str(r.get("created_at") or ""),
+            "ready_to_advance": None if r.get("ready_to_advance") is None else bool(r.get("ready_to_advance")),
+            "summary_text": str(r.get("summary_text") or "").strip(),
+            "mastery_rationale": _truncate_excerpt(str(r.get("mastery_rationale") or ""), 240),
+            "signal_keys": _extract_signal_keys(r),
+            "recommended_words": _extract_recommended_words(r)[:6],
+        }
+        for r in recent_rows
+    ]
+
+    buckets_by_week: dict[str, list[dict[str, Any]]] = {}
+    for r in older_rows:
+        wk = _iso_week_key(_iso_date_str(str(r.get("created_at") or "")))
+        buckets_by_week.setdefault(wk, []).append(r)
+
+    week_keys = sorted(buckets_by_week.keys())
+    compacted: list[dict[str, Any]] = []
+    if len(week_keys) > max_compacted_buckets:
+        overflow_weeks = week_keys[: len(week_keys) - max_compacted_buckets + 1]
+        overflow_rows = [r for wk in overflow_weeks for r in buckets_by_week[wk]]
+        compacted.append(_compact_bucket("earlier", overflow_rows))
+        keep_weeks = week_keys[len(week_keys) - max_compacted_buckets + 1 :]
+    else:
+        keep_weeks = week_keys
+
+    for wk in keep_weeks:
+        compacted.append(_compact_bucket(wk, buckets_by_week[wk]))
+
+    return {
+        "total_prior_analyses": total,
+        "recent_summaries": recent_summaries,
+        "compacted_older_summaries": compacted,
+    }
+
+
 def _call_gemini_judge(
     api_key: str,
     child_name: str,
@@ -521,6 +684,7 @@ def _call_gemini_judge(
     last_judgment_at: str | None = None,
     child_profile: dict[str, Any] | None = None,
     snapshots: list[dict[str, Any]] | None = None,
+    prior_analysis_history: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Invoke gemini-4-neon (thinking_level='high') with telemetry, audio clips, and lossy WebP screen snapshots."""
     if JUDGE_MODEL.startswith("gemini-3.1"):
@@ -555,6 +719,11 @@ def _call_gemini_judge(
         "child_accent": accent,
         "child_pronouns": pronouns,
         "last_judgment_at": last_judgment_at,
+        "prior_analysis_history": prior_analysis_history or {
+            "total_prior_analyses": 0,
+            "recent_summaries": [],
+            "compacted_older_summaries": [],
+        },
         "skills": skills,
         "recent_trials": trials,
         "recent_showtime_pages": showtime_pages,
@@ -604,10 +773,15 @@ def _call_gemini_judge(
         "or SRS flashcards) at matching `[mm:ss]` timestamps. Always check the screenshots before marking an utterance as an error—"
         "for instance, if the child reads a Word Door distractor word left-to-right aloud accurately, credit that as accurate reading "
         "of the on-screen distractor rather than a misreading of the target word, and note any visual/scaffold confusion you spot on screen. "
+        "TRENDS & ANTI-OVERFITTING: Review `prior_analysis_history` (`recent_summaries` and `compacted_older_summaries`, all dated) "
+        "to see longitudinal trends—distinguish persistent multi-session patterns from one-off slips. "
+        "If audio suggests the child is tired, distracted, or in a busy/noisy environment (e.g., background chatter, end-of-book fatigue, "
+        "or sudden dips on previously steady skills), mention that gently in `summary_text` and do NOT overfit: avoid large "
+        "`extra_rep_weight` spikes or scaffold regressions based on a single noisy or fatigued session alone. "
         "IMPORTANT EVALUATION BOUNDARY: `audio_clips_metadata` and `screen_snapshots_metadata` contain ONLY newly captured unjudged media since the previous judgment. "
         "If `audio_clips_metadata` is empty, do NOT recall, quote, or invent prior audio observations. "
         "Emit `word_observations` and `phonetic_signals` ONLY from newly attached unjudged audio clips and trials/pages "
-        "marked `is_new_since_last_judgment: true` (use older trials/pages with `is_new_since_last_judgment: false` ONLY for high-level trend context and `ready_to_advance`). "
+        "marked `is_new_since_last_judgment: true` (use older trials/pages with `is_new_since_last_judgment: false` and `prior_analysis_history` ONLY for high-level trend context and `ready_to_advance`). "
         f"Listen carefully across the new audio for what the child read aloud well, where {subj_pronoun} hesitated, self-corrected, "
         "or substituted sounds (short vowels i/e/a/o/u, b/d/g onset confusion, final consonant coda dropping, digraphs/floss/blends, Magic-e vowels, sight words).\n"
         "Return strict JSON matching the schema with:\n"
@@ -808,6 +982,8 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         skills_by_id = {s["skill_id"]: s for s in skills_list}
 
         last_judgment_at = store.get_last_non_fallback_judgment_at(child_id)
+        history_rows = store.list_llm_judgments(child_id, limit=200)
+        prior_analysis_history = build_prior_analysis_history(history_rows)
 
         trial_rows = store.list_trials(child_id, order_desc=True, limit=30)
         trials_list = [
@@ -865,7 +1041,7 @@ def run_judgment(child_id: str) -> dict[str, Any]:
     new_trials_cnt = sum(1 for t in trials_list if t["is_new_since_last_judgment"])
     new_pages_cnt = sum(1 for p in pages_list if p["is_new_since_last_judgment"])
     service_logger.info(
-        "[judge] Starting judgment for child=%s (unjudged_clips=%d, unjudged_snapshots=%d, new_trials=%d/%d, new_pages=%d/%d, has_api_key=%s)",
+        "[judge] Starting judgment for child=%s (unjudged_clips=%d, unjudged_snapshots=%d, new_trials=%d/%d, new_pages=%d/%d, prior_recent=%d, prior_buckets=%d, has_api_key=%s)",
         child_id,
         len(clips_list),
         len(snapshots_list),
@@ -873,6 +1049,8 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         len(trials_list),
         new_pages_cnt,
         len(pages_list),
+        len(prior_analysis_history["recent_summaries"]),
+        len(prior_analysis_history["compacted_older_summaries"]),
         bool(api_key),
     )
     raw_response = ""
@@ -890,6 +1068,7 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 last_judgment_at=last_judgment_at,
                 child_profile=prof,
                 snapshots=snapshots_list,
+                prior_analysis_history=prior_analysis_history,
             )
             normalized = _normalize_judge_output(raw_parsed, skills_by_id, has_audio_clips=has_clips)
             used_gemini = True
