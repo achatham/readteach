@@ -138,16 +138,23 @@ def _claim_next_reward_video(
     session_id: str,
     now: str,
 ) -> tuple[dict[str, Any] | None, bool]:
-    """Unlock the next unviewed ready reward video once per lesson completion.
+    """Select the next celebratory reward video with spacing and encore replays.
 
-    Returns `(reward_video_or_none, needs_refill)`.
+    - Always idempotent per `session_id` (if a video was already unlocked for `session_id`,
+      return that same video).
+    - Respects `reward_videos.REWARD_VIDEO_SPACING_LESSONS` so children do not get a movie
+      on every single lesson.
+    - When eligible to show a video:
+      1. Prefers an unviewed ready video (recording it in `reward_video_unlocks`).
+      2. If no unviewed ready videos exist, replays an older already-unlocked ready video
+         (`is_replay=True`), rotating oldest-first through the unlocked library.
+    - Returns `(reward_video_or_none, needs_refill)`.
     """
     store = as_store(conn)
     clean_sess = (session_id or "").strip()
-    unlocked_ids = {
-        str(r["video_id"])
-        for r in store.list_reward_video_unlocks(child_id)
-    }
+    unlock_rows = store.list_reward_video_unlocks(child_id)
+    unlocked_by_id = {str(r["video_id"]): r for r in unlock_rows}
+    unlocked_ids = set(unlocked_by_id)
     catalog = reward_videos.get_catalog_reward_videos(store, unlocked_ids=unlocked_ids)
     unviewed_ready = [
         v
@@ -171,34 +178,74 @@ def _claim_next_reward_video(
                     "unlocked_at": str(already["unlocked_at"]),
                     "node_id": str(already["node_id"]),
                     "remaining_count": remaining,
+                    "is_replay": False,
                 },
                 needs_refill,
             )
 
-    next_vid = unviewed_ready[0] if unviewed_ready else None
-    if not next_vid:
+    spacing = max(1, int(reward_videos.REWARD_VIDEO_SPACING_LESSONS))
+    recent_completed = store.list_recent_lesson_sessions(child_id, limit=200)
+    completed_count = len(recent_completed)
+    needs_refill = (len(unviewed_ready) + pending_cnt) <= reward_videos.REWARD_VIDEO_LOW_WATERMARK
+
+    # Space out reward movies so they feel special (e.g. every 2nd completed lesson).
+    # First lesson (completed_count <= 1) is always eligible.
+    if completed_count > 1 and (completed_count % spacing) != 1:
+        return None, needs_refill
+
+    if unviewed_ready:
+        next_vid = unviewed_ready[0]
+        store.insert_reward_video_unlock(
+            child_id,
+            {
+                "video_id": next_vid["video_id"],
+                "node_id": node_id,
+                "session_id": clean_sess,
+                "unlocked_at": now,
+            },
+        )
+        remaining = max(0, len(unviewed_ready) - 1)
+        needs_refill = (remaining + pending_cnt) <= reward_videos.REWARD_VIDEO_LOW_WATERMARK
+        return (
+            {
+                **next_vid,
+                "unlocked": True,
+                "unlocked_at": now,
+                "node_id": node_id,
+                "remaining_count": remaining,
+                "is_replay": False,
+            },
+            needs_refill,
+        )
+
+    # Fallback: replay an older already-unlocked ready video, rotating oldest-first.
+    replay_pool: list[dict[str, str]] = []
+    seen_replay: set[str] = set()
+    for row in unlock_rows:
+        vid_id = str(row["video_id"])
+        if vid_id in seen_replay:
+            continue
+        meta = reward_videos.get_reward_video_meta(store, vid_id)
+        if meta and reward_videos.reward_video_files_exist(vid_id):
+            replay_pool.append(meta)
+            seen_replay.add(vid_id)
+
+    if not replay_pool:
         return None, True
 
-    store.insert_reward_video_unlock(
-        child_id,
-        {
-            "video_id": next_vid["video_id"],
-            "node_id": node_id,
-            "session_id": clean_sess,
-            "unlocked_at": now,
-        },
-    )
-    remaining = max(0, len(unviewed_ready) - 1)
-    needs_refill = (remaining + pending_cnt) <= reward_videos.REWARD_VIDEO_LOW_WATERMARK
+    slot_index = max(0, (completed_count - 1) // spacing)
+    replay_vid = replay_pool[slot_index % len(replay_pool)]
+    orig_row = unlocked_by_id.get(replay_vid["video_id"])
     return (
         {
-            **next_vid,
+            **replay_vid,
             "unlocked": True,
-            "unlocked_at": now,
-            "node_id": node_id,
-            "remaining_count": remaining,
+            "unlocked_at": str(orig_row["unlocked_at"]) if orig_row else now,
+            "node_id": str(orig_row["node_id"]) if orig_row else node_id,
+            "remaining_count": 0,
+            "is_replay": True,
         },
-        needs_refill,
+        True,
     )
 
 

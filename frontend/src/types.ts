@@ -97,6 +97,7 @@ export interface RewardVideoItem {
   unlocked_at: string | null;
   node_id?: string | null;
   remaining_count?: number;
+  is_replay?: boolean;
 }
 
 export interface SkillState {

@@ -437,7 +437,7 @@ def generate_one_reward_video(
         "size_bytes": mp4_path.stat().st_size,
         "usage": usage,
         "mp4": str(mp4_path),
-        "jpg": str(jpg_path),
+        "poster": str(poster_path),
     }
 
 

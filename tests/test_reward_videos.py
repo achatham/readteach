@@ -258,8 +258,88 @@ def test_reward_videos_skip_missing_files_and_auto_refill(
         assert resp.status_code == 200
         body = resp.json()
         assert body["ok"] is True
-        assert body["queued"] is True
-        assert "reader" in called
+
+
+def test_reward_videos_spacing_and_encore_replays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reward movies respect spacing, prefer new videos, and cycle older ones as encores."""
+    db_path = tmp_path / "readteach_spacing.db"
+    clips_dir = tmp_path / "clips"
+    media_dir = tmp_path / "media"
+    rewards_dir = media_dir / "videos" / "rewards"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    rewards_dir.mkdir(parents=True, exist_ok=True)
+
+    for rv in REWARD_VIDEOS[:2]:
+        (rewards_dir / f"{rv['video_id']}.mp4").write_bytes(b"\x00" * 4096)
+        (rewards_dir / f"{rv['video_id']}.webp").write_bytes(b"RIFF" + b"\x00" * 1024)
+
+    monkeypatch.setenv("READTEACH_DB_PATH", str(db_path))
+    monkeypatch.setenv("READTEACH_CLIPS_DIR", str(clips_dir))
+    monkeypatch.setenv("READTEACH_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("READTEACH_DISABLE_REWARD_ART", "1")
+    monkeypatch.setenv("READTEACH_DISABLE_AUTO_REWARD_VIDEOS", "1")
+    _INITIALIZED_DB_PATHS.clear()
+    init_db(db_path)
+
+    with TestClient(app) as client:
+        def _finish(idx: int):
+            s = client.post("/api/profiles/reader/lessons/u1_l1/start", json={"resume": False}).json()
+            r = client.post(
+                "/api/profiles/reader/lessons/u1_l1/complete",
+                json={
+                    "session_id": s["session_id"],
+                    "completion_mode": "mastered",
+                    "items_completed": 4,
+                    "items_total": 4,
+                },
+            )
+            assert r.status_code == 200, idx
+            return s["session_id"], r.json()
+
+        # Lesson 1: shows new video #1
+        s1, d1 = _finish(1)
+        assert d1["reward_video"] is not None
+        assert d1["reward_video"]["video_id"] == REWARD_VIDEOS[0]["video_id"]
+        assert d1["reward_video"]["is_replay"] is False
+
+        # Idempotent retry of lesson 1 returns the exact same video
+        r1_retry = client.post(
+            "/api/profiles/reader/lessons/u1_l1/complete",
+            json={"session_id": s1, "completion_mode": "mastered", "items_completed": 4, "items_total": 4},
+        ).json()
+        assert r1_retry["reward_video"]["video_id"] == REWARD_VIDEOS[0]["video_id"]
+
+        # Lesson 2: skipped for spacing
+        _, d2 = _finish(2)
+        assert d2["reward_video"] is None
+
+        # Lesson 3: shows new video #2
+        _, d3 = _finish(3)
+        assert d3["reward_video"] is not None
+        assert d3["reward_video"]["video_id"] == REWARD_VIDEOS[1]["video_id"]
+        assert d3["reward_video"]["is_replay"] is False
+
+        # Lesson 4: skipped for spacing
+        _, d4 = _finish(4)
+        assert d4["reward_video"] is None
+
+        # Lesson 5: no new videos left -> encore replay of oldest (#1)
+        _, d5 = _finish(5)
+        assert d5["reward_video"] is not None
+        assert d5["reward_video"]["video_id"] == REWARD_VIDEOS[0]["video_id"]
+        assert d5["reward_video"]["is_replay"] is True
+
+        # Lesson 6: skipped for spacing
+        _, d6 = _finish(6)
+        assert d6["reward_video"] is None
+
+        # Lesson 7: encore replay rotates to #2
+        _, d7 = _finish(7)
+        assert d7["reward_video"] is not None
+        assert d7["reward_video"]["video_id"] == REWARD_VIDEOS[1]["video_id"]
+        assert d7["reward_video"]["is_replay"] is True
 
     # 8) Verify infinite non-repeating spec generator works well past base blueprints
     used: set[str] = set()

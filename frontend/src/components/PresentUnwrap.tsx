@@ -820,7 +820,9 @@ export const PresentUnwrap: React.FC<PresentUnwrapProps> = ({
         <div className="px-1">
           <h3 className="text-lg font-bold text-[#2a2138]">{rewardVideo.title}</h3>
           <p className="text-xs font-semibold text-purple-700">
-            Saved to your Theater Gallery!
+            {rewardVideo.is_replay
+              ? "A favorite from your Theater Gallery!"
+              : "Saved to your Theater Gallery!"}
           </p>
         </div>
       </div>
