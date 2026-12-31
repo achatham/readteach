@@ -27,15 +27,19 @@ import {
 } from "lucide-react";
 import {
   createProfile,
+  getDynamicStatus,
   getExportJsonlUrl,
   getLabOverview,
   getSrsLab,
   refreshSrsPlan,
   runLabJudge,
+  triggerDynamicRefill,
+  updateDynamicInterests,
   updateLabClip,
   updateLabSkill,
   upsertSrsCard,
 } from "../api";
+import type { DynamicStatusResponse } from "../api";
 import { MicTestCard } from "../components/MicTestCard";
 import type {
   AudioClipRecord,
@@ -305,6 +309,14 @@ export const ParentLab: React.FC<ParentLabProps> = ({
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
+  // Dynamic Content & Rewards state
+  const [dynamicStatus, setDynamicStatus] = useState<DynamicStatusResponse | null>(null);
+  const [dynamicInterestsDraft, setDynamicInterestsDraft] = useState("");
+  const [savingInterests, setSavingInterests] = useState(false);
+  const [refillingDynamic, setRefillingDynamic] = useState(false);
+  const [dynamicMessage, setDynamicMessage] = useState<string | null>(null);
+  const [dynamicError, setDynamicError] = useState<string | null>(null);
+
   // Add Child Modal state
   const [addChildOpen, setAddChildOpen] = useState(false);
   const [newChildName, setNewChildName] = useState("");
@@ -355,12 +367,15 @@ export const ParentLab: React.FC<ParentLabProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [data, srsData] = await Promise.all([
+      const [data, srsData, dynData] = await Promise.all([
         getLabOverview(childId),
         getSrsLab(childId).catch(() => null),
+        getDynamicStatus(childId).catch(() => null),
       ]);
       setOverview(data);
       setSrsLab(srsData);
+      setDynamicStatus(dynData);
+      setDynamicInterestsDraft(dynData?.interests ?? data.profile.interests ?? "");
       const nextDrafts: Record<string, ClipDraft> = {};
       for (const clip of data.clips ?? []) {
         nextDrafts[clip.id] = {
@@ -381,6 +396,52 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  const handleSaveDynamicInterests = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingInterests) return;
+    setSavingInterests(true);
+    setDynamicMessage(null);
+    setDynamicError(null);
+    try {
+      const updated = await updateDynamicInterests(childId, dynamicInterestsDraft.trim());
+      setDynamicStatus(updated);
+      setDynamicInterestsDraft(updated.interests ?? "");
+      setDynamicMessage("Interests & themes saved.");
+      onDataMutated();
+    } catch (err) {
+      setDynamicError(
+        err instanceof Error ? err.message : "Could not save interests right now."
+      );
+    } finally {
+      setSavingInterests(false);
+    }
+  };
+
+  const handleTriggerDynamicRefill = async () => {
+    if (refillingDynamic) return;
+    setRefillingDynamic(true);
+    setDynamicMessage(null);
+    setDynamicError(null);
+    try {
+      const res = await triggerDynamicRefill(childId);
+      const updated = await getDynamicStatus(childId).catch(() => null);
+      if (updated) {
+        setDynamicStatus(updated);
+      }
+      if (res.queued) {
+        setDynamicMessage("Fresh content generation queued.");
+      } else {
+        setDynamicMessage(res.reason || "No fresh generation needed right now.");
+      }
+    } catch (err) {
+      setDynamicError(
+        err instanceof Error ? err.message : "Could not trigger content generation."
+      );
+    } finally {
+      setRefillingDynamic(false);
+    }
+  };
 
   const handleSetScaffold = async (skill: SkillState, level: number) => {
     setBusySkill(skill.skill_id);
@@ -1264,6 +1325,169 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                             : "Start Placement Test"}
                       </span>
                     </button>
+                  )}
+                </section>
+
+                {/* Dynamic Content & Rewards Card */}
+                <section
+                  data-testid="dynamic-content-card"
+                  className="rounded-2xl border border-teal-200 bg-white p-5 shadow-sm"
+                >
+                  <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-100 text-teal-800">
+                        <Sparkles className="h-5 w-5" />
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-lg font-bold text-stone-900">
+                            Dynamic Content &amp; Rewards
+                          </h2>
+                          {dynamicStatus && (
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                dynamicStatus.auto_generation_enabled
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-stone-200 text-stone-700"
+                              }`}
+                            >
+                              {dynamicStatus.auto_generation_enabled
+                                ? "Auto-gen On"
+                                : "Auto-gen Off"}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-stone-500">
+                          Fresh unseen sentences, games, mini-books, stickers &amp; backgrounds tailored to interests
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="dynamic-refill-btn"
+                      disabled={
+                        refillingDynamic ||
+                        !dynamicStatus ||
+                        !dynamicStatus.auto_generation_enabled
+                      }
+                      onClick={() => void handleTriggerDynamicRefill()}
+                      title={
+                        dynamicStatus && !dynamicStatus.auto_generation_enabled
+                          ? "Automatic dynamic generation is currently disabled in server config"
+                          : "Queue a fresh batch of dynamic content"
+                      }
+                      className="tactile-btn inline-flex h-10 items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${refillingDynamic ? "animate-spin" : ""}`}
+                      />
+                      <span>
+                        {refillingDynamic ? "Queuing..." : "Generate Fresh Content"}
+                      </span>
+                    </button>
+                  </div>
+
+                  {dynamicError && (
+                    <div className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700">
+                      {dynamicError}
+                    </div>
+                  )}
+
+                  {dynamicMessage && (
+                    <div className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800">
+                      {dynamicMessage}
+                    </div>
+                  )}
+
+                  {dynamicStatus ? (
+                    <div className="flex flex-col gap-3">
+                      {!dynamicStatus.auto_generation_enabled && (
+                        <p className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs text-stone-600">
+                          Automatic background generation is turned off on this server. You can still update interests &amp; themes below for future runs.
+                        </p>
+                      )}
+
+                      {/* Buffer Counts */}
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+                        {[
+                          { label: "Silly Sentences", value: dynamicStatus.counts.silly_unseen },
+                          { label: "Word Doors", value: dynamicStatus.counts.door_unseen },
+                          { label: "Switch-It Chains", value: dynamicStatus.counts.chain_unseen },
+                          { label: "Mini-Books", value: dynamicStatus.counts.book_unseen },
+                          { label: "Dynamic Stickers", value: dynamicStatus.counts.sticker_uncollected },
+                          { label: "Backgrounds", value: dynamicStatus.counts.background_count },
+                        ].map((item) => (
+                          <div
+                            key={item.label}
+                            className="rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5"
+                          >
+                            <p className="text-xl font-extrabold leading-tight text-stone-900">
+                              {item.value}
+                            </p>
+                            <p className="mt-0.5 text-[11px] font-semibold text-stone-500">
+                              {item.label}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Dynamic Cast Memory */}
+                      {dynamicStatus.cast_memory && dynamicStatus.cast_memory.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-stone-600">
+                            Cast memory:
+                          </span>
+                          {dynamicStatus.cast_memory.map((name) => (
+                            <span
+                              key={name}
+                              className="rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-900"
+                            >
+                              {name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Editable Interests & Themes */}
+                      <form
+                        onSubmit={(e) => void handleSaveDynamicInterests(e)}
+                        className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 bg-stone-50/80 p-3"
+                      >
+                        <label
+                          htmlFor="dynamic-interests-input"
+                          className="text-xs font-bold uppercase tracking-wider text-stone-500"
+                        >
+                          Interests &amp; Themes
+                        </label>
+                        <input
+                          id="dynamic-interests-input"
+                          data-testid="dynamic-interests-input"
+                          type="text"
+                          value={dynamicInterestsDraft}
+                          onChange={(e) => {
+                            setDynamicInterestsDraft(e.target.value);
+                            setDynamicMessage(null);
+                            setDynamicError(null);
+                          }}
+                          placeholder="e.g. dinosaurs, space rockets, baking, ocean animals"
+                          className="min-w-[200px] flex-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-sm font-medium text-stone-900"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="dynamic-interests-save-btn"
+                          disabled={savingInterests}
+                          className="tactile-btn inline-flex h-9 items-center gap-1.5 rounded-xl bg-stone-900 px-4 text-xs font-bold text-white hover:bg-stone-800 disabled:opacity-50"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          <span>{savingInterests ? "Saving..." : "Save"}</span>
+                        </button>
+                      </form>
+                    </div>
+                  ) : (
+                    <p className="rounded-xl bg-stone-50 p-4 text-sm text-stone-500">
+                      Dynamic content status is unavailable right now.
+                    </p>
                   )}
                 </section>
               </div>

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Castle } from "lucide-react";
-import { placeSticker } from "../api";
+import { getDynamicStatus, placeSticker } from "../api";
 import { soundFx } from "../audio/soundFx";
 import type { PlacedSticker } from "../types";
 
@@ -11,14 +11,14 @@ const CHARACTER_STICKER_IDS = new Set([
   "sticker_mim",
 ]);
 
-const CASTLE_BACKGROUNDS = [
+const CASTLE_BACKGROUNDS: ReadonlyArray<{ id: string; label: string; url: string }> = [
   { id: "sticker_castle", label: "Castle", url: "/api/media/art/realms/sticker_castle.webp" },
   { id: "bg_starry_ballroom", label: "Ballroom", url: "/api/media/art/realms/bg_starry_ballroom.webp" },
   { id: "bg_mermaid_lagoon", label: "Lagoon", url: "/api/media/art/realms/bg_mermaid_lagoon.webp" },
   { id: "bg_fairy_garden", label: "Garden", url: "/api/media/art/realms/bg_fairy_garden.webp" },
   { id: "bg_cloud_kingdom", label: "Clouds", url: "/api/media/art/realms/bg_cloud_kingdom.webp" },
   { id: "bg_cozy_treehouse", label: "Treehouse", url: "/api/media/art/realms/bg_cozy_treehouse.webp" },
-] as const;
+];
 
 interface StickerCastleProps {
   childId: string;
@@ -37,18 +37,34 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+  const [dynamicBgs, setDynamicBgs] = useState<Array<{ id: string; label: string; url: string }>>([]);
   const [bgId, setBgId] = useState<string>(() => {
     try {
       const saved = window.localStorage.getItem(`readquest_castle_bg_${childId}`);
-      if (saved && CASTLE_BACKGROUNDS.some((b) => b.id === saved)) return saved;
+      if (saved) return saved;
     } catch {
       // ignore storage errors
     }
     return CASTLE_BACKGROUNDS[0].id;
   });
 
+  useEffect(() => {
+    let active = true;
+    void getDynamicStatus(childId)
+      .then((res) => {
+        if (active && Array.isArray(res.backgrounds)) {
+          setDynamicBgs(res.backgrounds);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [childId]);
+
+  const allBackgrounds = [...CASTLE_BACKGROUNDS, ...dynamicBgs];
   const activeBg =
-    CASTLE_BACKGROUNDS.find((b) => b.id === bgId) ?? CASTLE_BACKGROUNDS[0];
+    allBackgrounds.find((b) => b.id === bgId) ?? CASTLE_BACKGROUNDS[0];
 
   const handleSelectBg = (nextId: string) => {
     soundFx.playTileTap();
@@ -185,7 +201,7 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto rounded-2xl border-2 border-white bg-white/85 px-2 py-1 shadow-md">
-          {CASTLE_BACKGROUNDS.map((bg) => {
+          {allBackgrounds.map((bg) => {
             const active = bg.id === activeBg.id;
             return (
               <button

@@ -568,12 +568,15 @@ def complete_profile_lesson(
     gen_reward_id = result.pop("_reward_needs_generation_id", None)
     needs_refill = bool(result.pop("_reward_needs_refill", False))
     needs_video_refill = bool(result.pop("_reward_video_needs_refill", False))
+    needs_dyn_refill = bool(result.pop("_dynamic_content_needs_refill", False))
     if gen_reward_id:
         background_tasks.add_task(srs.generate_srs_reward_image_background, gen_reward_id, child_id)
     if needs_refill:
         background_tasks.add_task(srs.refill_srs_reward_buffer_background, child_id)
     if needs_video_refill and reward_videos.auto_generation_enabled():
         background_tasks.add_task(reward_videos.refill_reward_videos_background, child_id)
+    if needs_dyn_refill and dynamic_content.auto_generation_enabled():
+        background_tasks.add_task(dynamic_content.refill_dynamic_content_background, child_id)
     if result.get("judge_queued"):
         background_tasks.add_task(judge.run_judgment, child_id)
     return result
@@ -1544,6 +1547,31 @@ def serve_media(subpath: str, request: Request) -> Response:
         f"media/{subpath}",
         cache_control="private, no-cache",
     )
+
+
+class DynamicInterestsRequest(BaseModel):
+    interests: str = ""
+
+
+@app.get("/api/profiles/{child_id}/dynamic/status")
+def get_dynamic_content_status(child_id: str) -> dict[str, Any]:
+    return dynamic_content.get_dynamic_status(child_id)
+
+
+@app.put("/api/profiles/{child_id}/dynamic/interests")
+def put_dynamic_content_interests(child_id: str, body: DynamicInterestsRequest) -> dict[str, Any]:
+    return dynamic_content.update_interests(child_id, body.interests)
+
+
+@app.post("/api/profiles/{child_id}/dynamic/refill")
+def post_dynamic_content_refill(
+    child_id: str,
+    background_tasks: BackgroundTasks,
+) -> dict[str, Any]:
+    if not dynamic_content.auto_generation_enabled():
+        return {"ok": False, "queued": False, "reason": "Dynamic generation disabled or API key unset"}
+    background_tasks.add_task(dynamic_content.refill_dynamic_content, child_id, force=True)
+    return {"ok": True, "queued": True}
 
 
 # ---------------------------------------------------------------------------

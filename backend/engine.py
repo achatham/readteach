@@ -8,7 +8,7 @@ import statistics
 import uuid
 from typing import Any
 
-from backend import reward_videos, signals, srs
+from backend import dynamic_content, reward_videos, signals, srs
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANIONS,
@@ -375,6 +375,7 @@ def _build_adaptive_lesson_items(
     skill_rows: dict[str, Any],
     recommended_words: set[str],
     *,
+    child_id: str = "",
     attempt_index: int = 0,
     last_switch_words: tuple[str, ...] = (),
     last_door_targets: set[str] | None = None,
@@ -655,6 +656,19 @@ def _build_adaptive_lesson_items(
 
         random.shuffle(door_items)
 
+    if child_id:
+        dyn_doors = dynamic_content.pop_dynamic_word_doors(
+            child_id,
+            count=1,
+            scaffold_level=scaffold_level,
+            skill_scaffolds=skill_scaffolds,
+        )
+        if dyn_doors:
+            if door_items:
+                door_items[-1] = dyn_doors[0]
+            else:
+                door_items.extend(dyn_doors)
+
     items.extend(door_items)
 
     # 3. Silly Sentence match: avoid recently seen sentences across lessons, spiraling
@@ -695,7 +709,20 @@ def _build_adaptive_lesson_items(
         random.shuffle(seen_silly)
         silly_ids = (fresh_silly + fresh_review + seen_silly)[:silly_budget]
 
-    for sid in silly_ids:
+    dyn_silly = (
+        dynamic_content.pop_dynamic_silly_items(
+            child_id,
+            count=min(1, silly_budget),
+            scaffold_level=scaffold_level,
+            skill_scaffolds=skill_scaffolds,
+        )
+        if child_id
+        else []
+    )
+    items.extend(dyn_silly)
+    remaining_silly = max(0, silly_budget - len(dyn_silly))
+
+    for sid in silly_ids[:remaining_silly]:
         items.append(
             build_silly_match_item(
                 sid,
@@ -875,6 +902,7 @@ def start_lesson(child_id: str, node_id: str, *, resume: bool = True) -> dict[st
                     skill_id,
                     skill_rows,
                     recommended_words,
+                    child_id=child_id,
                     attempt_index=attempt_index,
                     last_switch_words=last_switch_words,
                     last_door_targets=last_door_targets,
@@ -1490,7 +1518,12 @@ def complete_lesson(
             )
         else:
             existing_count = store.count_non_starter_rewards(child_id)
-            r_type, r_item = SOLO_REWARD_SCHEDULE[existing_count % len(SOLO_REWARD_SCHEDULE)]
+            dyn_sticker = dynamic_content.claim_next_dynamic_sticker(child_id)
+            if dyn_sticker is not None:
+                r_type = "sticker"
+                r_item = dyn_sticker
+            else:
+                r_type, r_item = SOLO_REWARD_SCHEDULE[existing_count % len(SOLO_REWARD_SCHEDULE)]
             dance_style = DANCE_STYLES[existing_count % len(DANCE_STYLES)]
             reward = {
                 "reward_type": r_type,
@@ -1518,6 +1551,7 @@ def complete_lesson(
         reward_video, needs_video_refill = _claim_next_reward_video(
             store, child_id, node_id, session_id or "", now
         )
+        needs_dyn_refill = dynamic_content.needs_refill(child_id)
 
         if was_completed:
             mastery_message = "Awesome replay! Keep shining!"
@@ -1548,4 +1582,6 @@ def complete_lesson(
         }
         if needs_video_refill:
             res_mastered["_reward_video_needs_refill"] = True
+        if needs_dyn_refill:
+            res_mastered["_dynamic_content_needs_refill"] = True
         return res_mastered

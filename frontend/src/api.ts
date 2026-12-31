@@ -368,6 +368,54 @@ export async function placeSticker(
   );
 }
 
+export interface DynamicStatusResponse {
+  child_id: string;
+  auto_generation_enabled: boolean;
+  interests: string;
+  cast_memory: string[];
+  counts: {
+    silly_unseen: number;
+    door_unseen: number;
+    chain_unseen: number;
+    book_unseen: number;
+    sticker_uncollected: number;
+    background_count: number;
+  };
+  backgrounds: Array<{ id: string; label: string; url: string }>;
+  updated_at?: string;
+}
+
+export async function getDynamicStatus(childId: string): Promise<DynamicStatusResponse> {
+  return apiFetch<DynamicStatusResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/dynamic/status`,
+    undefined,
+    { reportOffline: false }
+  );
+}
+
+export async function updateDynamicInterests(
+  childId: string,
+  interests: string
+): Promise<DynamicStatusResponse> {
+  return apiFetch<DynamicStatusResponse>(
+    `/api/profiles/${encodeURIComponent(childId)}/dynamic/interests`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ interests }),
+    }
+  );
+}
+
+export async function triggerDynamicRefill(
+  childId: string
+): Promise<{ ok: boolean; queued: boolean; reason?: string }> {
+  return apiFetch<{ ok: boolean; queued: boolean; reason?: string }>(
+    `/api/profiles/${encodeURIComponent(childId)}/dynamic/refill`,
+    { method: "POST" }
+  );
+}
+
 export async function getLabOverview(childId: string): Promise<LabOverviewResponse> {
   return apiFetch<LabOverviewResponse>(
     `/api/profiles/${encodeURIComponent(childId)}/lab/overview`
