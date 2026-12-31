@@ -407,6 +407,29 @@ export interface LearnerSignalSummary {
   updated_at?: string;
 }
 
+export interface LogicalSessionSummary {
+  session_key: string;
+  window_label: string;
+  time_of_day?: string;
+  started_at: string;
+  ended_at: string;
+  duration_minutes: number;
+  lessons_count: number;
+  showtime_pages_count: number;
+  word_cards_count: number;
+  solo_games_count: number;
+  audio_clips_count: number;
+  total_events: number;
+  lesson_correct?: number;
+  lesson_total?: number;
+  word_cards_correct?: number;
+  word_cards_total?: number;
+  word_cards_tricky?: string[];
+  shared_focus_words?: string[];
+  skills_practiced?: string[];
+  activities_timeline?: string[];
+}
+
 export interface LabOverviewResponse {
   profile: Profile;
   skills: SkillState[];
@@ -418,6 +441,8 @@ export interface LabOverviewResponse {
   learner_signals?: LearnerSignalSummary[];
   solo_stars?: number;
   ui_events_count?: number;
+  latest_session?: LogicalSessionSummary | null;
+  recent_sessions?: LogicalSessionSummary[];
 }
 
 export type SrsRating = "got_it" | "helped" | "tricky";

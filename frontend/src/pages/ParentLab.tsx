@@ -45,6 +45,7 @@ import type {
   AudioClipRecord,
   JudgmentRecord,
   LabOverviewResponse,
+  LogicalSessionSummary,
   MapNode,
   Profile,
   SkillState,
@@ -183,6 +184,7 @@ interface ReadableAnalysisSummary {
   statusLabel: string;
   statusTone: "emerald" | "amber" | "indigo";
   headline: string;
+  fullSummaryText: string;
   hasMore: boolean;
   rationale: string | null;
   strengths: Array<{ label: string; detail: string }>;
@@ -194,7 +196,8 @@ function buildAnalysisSummary(
   judgment: JudgmentRecord,
   skills: SkillState[]
 ): ReadableAnalysisSummary {
-  const { headline, hasMore } = extractHeadline(judgment.summary_text);
+  const fullSummaryText = (judgment.summary_text ?? "").trim();
+  const { headline, hasMore } = extractHeadline(fullSummaryText, 240);
   const statusLabel =
     judgment.ready_to_advance === true
       ? "Ready to advance"
@@ -222,7 +225,7 @@ function buildAnalysisSummary(
       (adj.extra_rep_weight ?? 1) > 1.0 || (adj.recommended_scaffold ?? 0) >= 2 || !!adj.note?.trim()
   );
   const focusAreas = (focusCandidates.length > 0 ? focusCandidates : sortedFocus)
-    .slice(0, 2)
+    .slice(0, 3)
     .map(([sid, adj]) => ({
       skillId: sid,
       label: getSkillLabel(sid),
@@ -235,7 +238,7 @@ function buildAnalysisSummary(
   // Strengths: skills with strong mastery (>= 70%) or adjustment explicitly staying light
   const strengths: Array<{ label: string; detail: string }> = [];
   for (const s of [...skills].sort((a, b) => (b.mastery_score ?? 0) - (a.mastery_score ?? 0))) {
-    if (strengths.length >= 2) break;
+    if (strengths.length >= 3) break;
     if (focusIds.has(s.skill_id) && (s.mastery_score ?? 0) < 0.8) continue;
     const pct = Math.round((s.mastery_score ?? 0) * 100);
     if (pct >= 70 && s.total_trials > 0) {
@@ -258,21 +261,22 @@ function buildAnalysisSummary(
     }
   }
 
-  const rawRationale = (judgment.mastery_rationale ?? "").replace(/\s+/g, " ").trim();
+  const rawRationale = (judgment.mastery_rationale ?? "").trim();
   const rationale =
-    rawRationale && rawRationale.toLowerCase() !== headline.toLowerCase()
-      ? extractHeadline(rawRationale, 150).headline
+    rawRationale && rawRationale.toLowerCase() !== fullSummaryText.toLowerCase()
+      ? rawRationale
       : null;
 
   return {
     statusLabel,
     statusTone,
     headline,
+    fullSummaryText,
     hasMore,
     rationale,
     strengths,
     focusAreas,
-    recommendedWords: (judgment.recommended_words ?? []).slice(0, 6),
+    recommendedWords: (judgment.recommended_words ?? []).slice(0, 8),
   };
 }
 
@@ -316,6 +320,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   const [refillingDynamic, setRefillingDynamic] = useState(false);
   const [dynamicMessage, setDynamicMessage] = useState<string | null>(null);
   const [dynamicError, setDynamicError] = useState<string | null>(null);
+  const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(null);
 
   // Add Child Modal state
   const [addChildOpen, setAddChildOpen] = useState(false);
@@ -568,6 +573,25 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   };
 
   const latestJudgment = overview?.judgments?.[0] ?? null;
+  const recentSessions: LogicalSessionSummary[] = useMemo(() => {
+    if (overview?.recent_sessions && overview.recent_sessions.length > 0) {
+      return overview.recent_sessions;
+    }
+    if (overview?.latest_session) {
+      return [overview.latest_session];
+    }
+    return [];
+  }, [overview?.recent_sessions, overview?.latest_session]);
+
+  const activeSession: LogicalSessionSummary | null = useMemo(() => {
+    if (recentSessions.length === 0) return null;
+    if (selectedSessionKey) {
+      const match = recentSessions.find((s) => s.session_key === selectedSessionKey);
+      if (match) return match;
+    }
+    return overview?.latest_session ?? recentSessions[0] ?? null;
+  }, [recentSessions, selectedSessionKey, overview?.latest_session]);
+
   const srsCardsById = new Map<string, SrsCardOverview>(
     (srsLab?.cards ?? []).map((c) => [c.card_id, c])
   );
@@ -1087,12 +1111,12 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                   )}
                 </section>
 
-                {/* Most Recent Lesson Analysis — Short Readable Summary */}
+                {/* How the Last Sitting Went — Unified Logical Sitting & Integrated Analysis */}
                 <section
                   data-testid="latest-analysis-summary-card"
                   className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm"
                 >
-                  <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+                  <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-center gap-2.5">
                       <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700">
                         <Brain className="h-5 w-5" />
@@ -1100,7 +1124,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <h2 className="text-lg font-bold text-stone-900">
-                            Most Recent Lesson Analysis
+                            How the Last Sitting Went
                           </h2>
                           {analysisSummary && (
                             <span
@@ -1116,7 +1140,17 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                             </span>
                           )}
                         </div>
-                        {latestJudgment ? (
+                        {activeSession ? (
+                          <p className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-stone-600">
+                            <Clock className="h-3.5 w-3.5 text-indigo-600" />
+                            <span>{activeSession.window_label}</span>
+                            {activeSession.duration_minutes > 0 && (
+                              <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-bold text-stone-700">
+                                {activeSession.duration_minutes} min
+                              </span>
+                            )}
+                          </p>
+                        ) : latestJudgment ? (
                           <p className="flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
                             <Clock className="h-3.5 w-3.5" />
                             <span>
@@ -1128,7 +1162,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                           </p>
                         ) : (
                           <p className="text-xs text-stone-500">
-                            Plain-language summary of recent reading &amp; practice
+                            Unified summary across lessons, Showtime reading &amp; Smart Review word cards
                           </p>
                         )}
                       </div>
@@ -1163,14 +1197,226 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                     </div>
                   </div>
 
+                  {/* Compact Recent Sittings Selector */}
+                  {recentSessions.length > 1 && (
+                    <div
+                      className="mb-4 flex flex-wrap items-center gap-1.5"
+                      role="group"
+                      aria-label="Select recent sitting"
+                    >
+                      <span className="mr-1 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                        Sittings:
+                      </span>
+                      {recentSessions.map((session) => {
+                        const isSelected = activeSession?.session_key === session.session_key;
+                        return (
+                          <button
+                            key={session.session_key}
+                            type="button"
+                            data-testid={`sitting-pill-${session.session_key}`}
+                            onClick={() => setSelectedSessionKey(session.session_key)}
+                            className={`rounded-full border px-3 py-1 text-xs font-bold transition-colors ${
+                              isSelected
+                                ? "border-indigo-700 bg-indigo-700 text-white shadow-sm"
+                                : "border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100"
+                            }`}
+                          >
+                            {session.window_label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Logical Sitting Breakdown */}
+                  {activeSession && (
+                    <div
+                      data-testid="logical-sitting-breakdown"
+                      className="mb-4 flex flex-col gap-3 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-4"
+                    >
+                      {/* Activity Mix Pills */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {[
+                          { label: "Lessons", value: activeSession.lessons_count, tone: "bg-sky-100 text-sky-900" },
+                          { label: "Showtime pages", value: activeSession.showtime_pages_count, tone: "bg-purple-100 text-purple-900" },
+                          { label: "Word cards", value: activeSession.word_cards_count, tone: "bg-emerald-100 text-emerald-900" },
+                          { label: "Solo games", value: activeSession.solo_games_count, tone: "bg-fuchsia-100 text-fuchsia-900" },
+                          { label: "Audio clips", value: activeSession.audio_clips_count, tone: "bg-amber-100 text-amber-900" },
+                        ].map((pill) => (
+                          <span
+                            key={pill.label}
+                            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${pill.tone}`}
+                          >
+                            <span className="font-extrabold">{pill.value}</span>
+                            <span className="opacity-85">{pill.label}</span>
+                          </span>
+                        ))}
+                      </div>
+
+                      {/* Combined Lessons + Word Cards Accuracy */}
+                      {((activeSession.lesson_total ?? 0) > 0 ||
+                        (activeSession.word_cards_total ?? 0) > 0) && (
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="rounded-xl border border-sky-200/80 bg-white p-3">
+                            <div className="mb-1 flex items-center justify-between text-xs font-bold text-stone-700">
+                              <span>Lessons &amp; Games</span>
+                              <span className="text-sky-800">
+                                {(activeSession.lesson_total ?? 0) > 0
+                                  ? `${activeSession.lesson_correct ?? 0}/${activeSession.lesson_total} (${Math.round(
+                                      ((activeSession.lesson_correct ?? 0) /
+                                        Math.max(1, activeSession.lesson_total ?? 1)) *
+                                        100
+                                    )}%)`
+                                  : "No lesson trials"}
+                              </span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-sky-100">
+                              <div
+                                style={{
+                                  width: `${
+                                    (activeSession.lesson_total ?? 0) > 0
+                                      ? Math.round(
+                                          ((activeSession.lesson_correct ?? 0) /
+                                            Math.max(1, activeSession.lesson_total ?? 1)) *
+                                            100
+                                        )
+                                      : 0
+                                  }%`,
+                                }}
+                                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-indigo-500 transition-all"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl border border-emerald-200/80 bg-white p-3">
+                            <div className="mb-1 flex items-center justify-between text-xs font-bold text-stone-700">
+                              <span>Smart Review Word Cards</span>
+                              <span className="text-emerald-800">
+                                {(activeSession.word_cards_total ?? 0) > 0
+                                  ? `${activeSession.word_cards_correct ?? 0}/${activeSession.word_cards_total} (${Math.round(
+                                      ((activeSession.word_cards_correct ?? 0) /
+                                        Math.max(1, activeSession.word_cards_total ?? 1)) *
+                                        100
+                                    )}%)`
+                                  : "No word cards"}
+                              </span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-emerald-100">
+                              <div
+                                style={{
+                                  width: `${
+                                    (activeSession.word_cards_total ?? 0) > 0
+                                      ? Math.round(
+                                          ((activeSession.word_cards_correct ?? 0) /
+                                            Math.max(1, activeSession.word_cards_total ?? 1)) *
+                                            100
+                                        )
+                                      : 0
+                                  }%`,
+                                }}
+                                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all"
+                              />
+                            </div>
+                            {activeSession.word_cards_tricky &&
+                              activeSession.word_cards_tricky.length > 0 && (
+                                <div className="mt-2 flex flex-wrap items-center gap-1">
+                                  <span className="text-[11px] font-bold text-rose-700">
+                                    Tricky:
+                                  </span>
+                                  {activeSession.word_cards_tricky.map((word) => (
+                                    <span
+                                      key={word}
+                                      className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[11px] font-bold text-rose-800 ring-1 ring-rose-200"
+                                    >
+                                      {word}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Shared Focus Words (appeared in BOTH lessons and word cards) */}
+                      {activeSession.shared_focus_words &&
+                        activeSession.shared_focus_words.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs">
+                            <Sparkles className="h-3.5 w-3.5 text-amber-700" />
+                            <span className="font-bold text-amber-950">
+                              Practiced in both lessons &amp; word cards:
+                            </span>
+                            {activeSession.shared_focus_words.map((word) => (
+                              <span
+                                key={word}
+                                className="rounded-full bg-white px-2.5 py-0.5 font-bold text-amber-900 ring-1 ring-amber-300"
+                              >
+                                {word}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                      {/* Skills Practiced + Timeline */}
+                      {((activeSession.skills_practiced && activeSession.skills_practiced.length > 0) ||
+                        (activeSession.activities_timeline &&
+                          activeSession.activities_timeline.length > 0)) && (
+                        <div className="flex flex-col gap-2 text-xs">
+                          {activeSession.activities_timeline &&
+                            activeSession.activities_timeline.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-stone-600">Sitting flow:</span>
+                                {activeSession.activities_timeline.map((step, idx) => (
+                                  <React.Fragment key={`${step}-${idx}`}>
+                                    {idx > 0 && (
+                                      <span className="text-stone-400" aria-hidden="true">
+                                        →
+                                      </span>
+                                    )}
+                                    <span className="rounded-md bg-white px-2 py-0.5 font-semibold text-stone-700 ring-1 ring-stone-200">
+                                      {step}
+                                    </span>
+                                  </React.Fragment>
+                                ))}
+                              </div>
+                            )}
+                          {activeSession.skills_practiced &&
+                            activeSession.skills_practiced.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-stone-600">Skills touched:</span>
+                                {activeSession.skills_practiced.map((sid) => (
+                                  <span
+                                    key={sid}
+                                    className="rounded-md bg-indigo-100/80 px-2 py-0.5 font-bold text-indigo-900"
+                                  >
+                                    {getSkillLabel(sid)}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Full Integrated Analysis Narrative (no truncation) */}
                   {latestJudgment && analysisSummary ? (
                     <div className="flex flex-col gap-3">
                       <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-4">
-                        <p className="text-sm font-medium leading-relaxed text-stone-900">
-                          {analysisSummary.headline}
+                        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                          <span>Integrated Progress Narrative</span>
+                          <span className="font-normal normal-case text-stone-400">
+                            {formatRelativeTime(latestJudgment.created_at)}
+                            {formatShortTimestamp(latestJudgment.created_at)
+                              ? ` · ${formatShortTimestamp(latestJudgment.created_at)}`
+                              : ""}
+                          </span>
+                        </div>
+                        <p className="whitespace-pre-line text-sm leading-relaxed text-stone-900">
+                          {analysisSummary.fullSummaryText || analysisSummary.headline}
                         </p>
                         {analysisSummary.rationale && (
-                          <p className="mt-1.5 text-xs leading-relaxed text-stone-600">
+                          <p className="mt-2.5 border-t border-stone-200/80 pt-2.5 text-xs leading-relaxed text-stone-700">
+                            <span className="font-bold text-stone-800">Readiness note: </span>
                             {analysisSummary.rationale}
                           </p>
                         )}
@@ -1255,7 +1501,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-stone-300 bg-stone-50 p-4">
                       <p className="text-sm text-stone-600">
-                        No lesson analysis yet. Complete a lesson or run the judge to generate a short takeaway, strengths, and next focus areas.
+                        No integrated sitting analysis yet. Complete a lesson or word card check-in, or click &ldquo;Run Judge Now&rdquo; to summarize lessons, Showtime reading, and word cards together.
                       </p>
                       <button
                         type="button"
@@ -2172,7 +2418,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                       LLM Pedagogical Judge
                     </h2>
                     <p className="text-xs text-stone-500">
-                      Multimodal analysis over recent trials &amp; up-to-15-min reading audio clips (gemini-4-hydrogen)
+                      Unified multimodal analysis over lessons, Showtime reading, Smart Review word cards &amp; up-to-15-min reading audio clips (gemini-4-hydrogen)
                     </p>
                   </div>
                 </div>
@@ -2277,34 +2523,39 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                   Earlier Analyses ({overview.judgments.length - 1})
                 </h3>
                 <div className="flex flex-col gap-2.5">
-                  {overview.judgments.slice(1, 6).map((j) => {
-                    const summary = extractHeadline(j.summary_text, 180);
-                    return (
-                      <div
-                        key={j.id}
-                        className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 text-xs"
-                      >
-                        <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-stone-500">
-                          <span className="font-bold text-stone-700">
-                            {j.model_id}
-                            {j.ready_to_advance !== undefined && (
-                              <span
-                                className={`ml-2 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                  j.ready_to_advance
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-amber-100 text-amber-800"
-                                }`}
-                              >
-                                {j.ready_to_advance ? "Ready" : "Consolidating"}
-                              </span>
-                            )}
-                          </span>
-                          <span>{formatShortTimestamp(j.created_at)}</span>
-                        </div>
-                        <p className="text-sm text-stone-800">{summary.headline}</p>
+                  {overview.judgments.slice(1, 6).map((j) => (
+                    <div
+                      key={j.id}
+                      className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 text-xs"
+                    >
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-stone-500">
+                        <span className="font-bold text-stone-700">
+                          {j.model_id}
+                          {j.ready_to_advance !== undefined && (
+                            <span
+                              className={`ml-2 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                j.ready_to_advance
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {j.ready_to_advance ? "Ready" : "Consolidating"}
+                            </span>
+                          )}
+                        </span>
+                        <span>{formatShortTimestamp(j.created_at)}</span>
                       </div>
-                    );
-                  })}
+                      <p className="whitespace-pre-line text-sm leading-relaxed text-stone-800">
+                        {j.summary_text}
+                      </p>
+                      {j.mastery_rationale && (
+                        <p className="mt-1.5 text-xs leading-relaxed text-stone-600">
+                          <span className="font-bold text-stone-700">Readiness note: </span>
+                          {j.mastery_rationale}
+                        </p>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </section>
             )}

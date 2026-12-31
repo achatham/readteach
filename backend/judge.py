@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 import os
@@ -15,7 +15,14 @@ from google.genai import types
 from pydantic import BaseModel, Field, create_model
 
 from backend import signals
-from backend.curriculum import SIGHT_WORDS, SILLY_BY_ID, get_all_curriculum_words, infer_word_skill_id
+from backend.curriculum import (
+    BOOK_BY_ID,
+    NODE_BY_ID,
+    SIGHT_WORDS,
+    SILLY_BY_ID,
+    get_all_curriculum_words,
+    infer_word_skill_id,
+)
 from backend.db import INITIAL_SKILLS, get_clips_dir, utc_now_iso
 from backend.storage import get_media_storage
 from backend.store import as_store, store_session
@@ -230,12 +237,267 @@ def _observed_skills_from_output(
     return observed
 
 
+SITTING_GAP_MINUTES = 45
+
+
+def _parse_iso_dt(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _fmt_time_12h(dt: datetime) -> str:
+    h = dt.hour % 12 or 12
+    ampm = "AM" if dt.hour < 12 else "PM"
+    return f"{h}:{dt.minute:02d} {ampm}"
+
+
+def _build_window_label(start_dt: datetime, end_dt: datetime) -> tuple[str, str]:
+    hour = start_dt.hour
+    if hour < 12:
+        tod = "morning"
+    elif hour < 17:
+        tod = "afternoon"
+    else:
+        tod = "evening"
+    tod_title = tod.capitalize()
+    date_part = start_dt.strftime("%b ") + str(start_dt.day)
+    if start_dt.date() == end_dt.date() and (start_dt.hour, start_dt.minute) == (end_dt.hour, end_dt.minute):
+        return tod, f"{tod_title} · {date_part}, {_fmt_time_12h(start_dt)}"
+    start_ampm = "AM" if start_dt.hour < 12 else "PM"
+    end_ampm = "AM" if end_dt.hour < 12 else "PM"
+    if start_dt.date() == end_dt.date() and start_ampm == end_ampm:
+        s_h = start_dt.hour % 12 or 12
+        e_h = end_dt.hour % 12 or 12
+        return tod, f"{tod_title} · {date_part}, {s_h}:{start_dt.minute:02d}–{e_h}:{end_dt.minute:02d} {end_ampm}"
+    return tod, f"{tod_title} · {date_part}, {_fmt_time_12h(start_dt)}–{_fmt_time_12h(end_dt)}"
+
+
+def _is_solo_trial(tr: dict[str, Any]) -> bool:
+    mode = str(tr.get("mode") or "").lower()
+    act = str(tr.get("activity_type") or "").lower()
+    node = str(tr.get("node_id") or "").lower()
+    return mode == "solo" or act.startswith("solo") or node.startswith("solo")
+
+
+def build_logical_sessions(
+    *,
+    trials: list[dict[str, Any]] | None = None,
+    showtime_pages: list[dict[str, Any]] | None = None,
+    srs_reviews: list[dict[str, Any]] | None = None,
+    lesson_sessions: list[dict[str, Any]] | None = None,
+    audio_clips: list[dict[str, Any]] | None = None,
+    gap_minutes: int = SITTING_GAP_MINUTES,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Group recent activity events into logical sittings separated by > gap_minutes."""
+    events: list[tuple[datetime, str, dict[str, Any]]] = []
+
+    for tr in trials or []:
+        dt = _parse_iso_dt(tr.get("created_at"))
+        if dt is not None:
+            kind = "solo" if _is_solo_trial(tr) else "trial"
+            events.append((dt, kind, tr))
+
+    for pg in showtime_pages or []:
+        dt = _parse_iso_dt(pg.get("created_at"))
+        if dt is not None:
+            events.append((dt, "showtime", pg))
+
+    for sr in srs_reviews or []:
+        dt = _parse_iso_dt(sr.get("created_at"))
+        if dt is not None:
+            events.append((dt, "srs", sr))
+
+    for ls in lesson_sessions or []:
+        dt = _parse_iso_dt(ls.get("started_at") or ls.get("completed_at"))
+        if dt is not None:
+            events.append((dt, "lesson_session", ls))
+
+    for cl in audio_clips or []:
+        dt = _parse_iso_dt(cl.get("created_at"))
+        if dt is not None:
+            events.append((dt, "clip", cl))
+
+    if not events:
+        return []
+
+    events.sort(key=lambda item: item[0])
+    gap = timedelta(minutes=max(1, int(gap_minutes)))
+
+    groups: list[list[tuple[datetime, str, dict[str, Any]]]] = []
+    for ev in events:
+        if not groups or (ev[0] - groups[-1][-1][0]) > gap:
+            groups.append([ev])
+        else:
+            groups[-1].append(ev)
+
+    summaries: list[dict[str, Any]] = []
+    for grp in reversed(groups):
+        start_dt = grp[0][0]
+        end_dt = grp[-1][0]
+        duration_min = max(1, int(round((end_dt - start_dt).total_seconds() / 60.0)))
+        tod, window_label = _build_window_label(start_dt, end_dt)
+
+        lesson_nodes: set[str] = set()
+        lesson_correct = 0
+        lesson_total = 0
+        solo_count = 0
+        showtime_count = 0
+        srs_count = 0
+        srs_correct = 0
+        srs_tricky: list[str] = []
+        clips_count = 0
+        skills_seen: list[str] = []
+        lesson_words: set[str] = set()
+        srs_words: set[str] = set()
+
+        # Track compact chronological segments for activities_timeline
+        timeline_buckets: list[dict[str, Any]] = []
+
+        def _push_bucket(kind: str, key: str, label: str, ok: bool, is_tricky: bool = False) -> None:
+            if timeline_buckets and timeline_buckets[-1]["kind"] == kind and timeline_buckets[-1]["key"] == key:
+                b = timeline_buckets[-1]
+                b["count"] += 1
+                if ok:
+                    b["ok"] += 1
+                if is_tricky:
+                    b["tricky"] += 1
+            else:
+                timeline_buckets.append({"kind": kind, "key": key, "label": label, "count": 1, "ok": 1 if ok else 0, "tricky": 1 if is_tricky else 0})
+
+        for _dt, kind, row in grp:
+            if kind == "trial":
+                nid = str(row.get("node_id") or "").strip()
+                if nid:
+                    lesson_nodes.add(nid)
+                is_ok = bool(row.get("correct"))
+                lesson_total += 1
+                if is_ok:
+                    lesson_correct += 1
+                sid = str(row.get("skill_id") or "").strip()
+                if sid and sid in VALID_SKILL_IDS and sid not in skills_seen:
+                    skills_seen.append(sid)
+                tw = str(row.get("target_word") or "").strip().lower()
+                if tw and not tw.startswith("s_u") and " " not in tw:
+                    lesson_words.add(tw)
+                node_title = NODE_BY_ID.get(nid, {}).get("title") or nid or "Lesson"
+                _push_bucket("lesson", nid or "lesson", node_title, is_ok)
+            elif kind == "solo":
+                solo_count += 1
+                sid = str(row.get("skill_id") or "").strip()
+                if sid and sid in VALID_SKILL_IDS and sid not in skills_seen:
+                    skills_seen.append(sid)
+                _push_bucket("solo", "solo", "Solo games", bool(row.get("correct")))
+            elif kind == "lesson_session":
+                nid = str(row.get("node_id") or "").strip()
+                if nid:
+                    lesson_nodes.add(nid)
+                    sk = NODE_BY_ID.get(nid, {}).get("skill_id")
+                    if sk and sk in VALID_SKILL_IDS and sk not in skills_seen:
+                        skills_seen.append(sk)
+            elif kind == "showtime":
+                showtime_count += 1
+                bid = str(row.get("book_id") or "").strip()
+                raw_missed = row.get("missed_words")
+                if isinstance(raw_missed, str):
+                    try:
+                        missed_list = json.loads(raw_missed or "[]")
+                    except json.JSONDecodeError:
+                        missed_list = []
+                else:
+                    missed_list = list(raw_missed or [])
+                for mw in missed_list:
+                    cw = str(mw).strip().lower()
+                    if cw:
+                        lesson_words.add(cw)
+                book_title = BOOK_BY_ID.get(bid, {}).get("title") or bid or "Storybook"
+                _push_bucket("showtime", bid or "book", book_title, str(row.get("adult_rating") or "") != "tricky")
+            elif kind == "srs":
+                srs_count += 1
+                rating = str(row.get("rating") or "").lower()
+                w = str(row.get("word") or "").strip().lower()
+                if w:
+                    srs_words.add(w)
+                    w_sk = infer_word_skill_id(w)
+                    if w_sk and w_sk in VALID_SKILL_IDS and w_sk not in skills_seen:
+                        skills_seen.append(w_sk)
+                if rating == "got_it":
+                    srs_correct += 1
+                elif rating == "tricky" and w and w not in srs_tricky:
+                    srs_tricky.append(w)
+                elif rating == "helped" and w and w not in srs_tricky:
+                    srs_tricky.append(w)
+                _push_bucket("srs", "srs", "Word Cards", rating == "got_it", is_tricky=(rating == "tricky"))
+            elif kind == "clip":
+                clips_count += 1
+
+        timeline_labels: list[str] = []
+        for b in timeline_buckets[:8]:
+            if b["kind"] == "lesson":
+                timeline_labels.append(f"Lesson: {b['label']} ({b['ok']}/{b['count']})")
+            elif b["kind"] == "showtime":
+                pg_word = "page" if b["count"] == 1 else "pages"
+                timeline_labels.append(f"Showtime: {b['label']} ({b['count']} {pg_word})")
+            elif b["kind"] == "srs":
+                card_word = "card" if b["count"] == 1 else "cards"
+                if b["tricky"]:
+                    timeline_labels.append(f"Word Cards: {b['count']} {card_word} ({b['ok']} got it, {b['tricky']} tricky)")
+                else:
+                    timeline_labels.append(f"Word Cards: {b['count']} {card_word} ({b['ok']} got it)")
+            elif b["kind"] == "solo":
+                timeline_labels.append(f"Solo games: {b['ok']}/{b['count']}")
+
+        shared_focus_words = sorted(lesson_words & srs_words)[:8]
+        session_key = f"sitting_{start_dt.strftime('%Y%m%d_%H%M')}"
+        total_events = lesson_total + showtime_count + srs_count + solo_count + clips_count
+
+        summaries.append({
+            "session_key": session_key,
+            "window_label": window_label,
+            "time_of_day": tod,
+            "started_at": start_dt.isoformat(),
+            "ended_at": end_dt.isoformat(),
+            "duration_minutes": duration_min,
+            "lessons_count": len(lesson_nodes),
+            "showtime_pages_count": showtime_count,
+            "word_cards_count": srs_count,
+            "solo_games_count": solo_count,
+            "audio_clips_count": clips_count,
+            "total_events": total_events,
+            "lesson_correct": lesson_correct,
+            "lesson_total": lesson_total,
+            "word_cards_correct": srs_correct,
+            "word_cards_total": srs_count,
+            "word_cards_tricky": srs_tricky[:8],
+            "shared_focus_words": shared_focus_words,
+            "skills_practiced": skills_seen,
+            "activities_timeline": timeline_labels,
+        })
+        if len(summaries) >= limit:
+            break
+
+    return summaries
+
+
 def _build_heuristic_fallback(
     skills: list[dict[str, Any]],
     trials: list[dict[str, Any]],
     showtime_pages: list[dict[str, Any]],
     clips: list[dict[str, Any]],
     reason: str,
+    *,
+    srs_reviews: list[dict[str, Any]] | None = None,
+    srs_cards: list[dict[str, Any]] | None = None,
+    latest_session: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Deterministic pedagogical fallback when Gemini API key is absent or call fails."""
     adjustments: dict[str, dict[str, Any]] = {}
@@ -318,6 +580,42 @@ def _build_heuristic_fallback(
             for w in _extract_focus_words(str(cl["expected_text"])):
                 rec_words.append(w)
 
+    srs_list = list(srs_reviews or [])
+    srs_got_it = 0
+    srs_tricky_words: list[str] = []
+    for sr in srs_list:
+        rating = str(sr.get("rating") or "").lower()
+        word = str(sr.get("word") or "").strip().lower()
+        if rating == "got_it":
+            srs_got_it += 1
+            continue
+        if rating in ("tricky", "helped") and word:
+            if word not in srs_tricky_words:
+                srs_tricky_words.append(word)
+            if word not in rec_words:
+                rec_words.append(word)
+            said = str(sr.get("child_actually_said") or "").strip().lower()
+            note = str(sr.get("phonetic_note") or "").strip()
+            w_sid = infer_word_skill_id(word) or ""
+            word_observations.append({
+                "word": word,
+                "skill_id": w_sid,
+                "outcome": "adult_helped" if rating == "helped" else ("substituted" if said else "missed"),
+                "child_said": said,
+                "note": note or f"Word Card rated {rating}",
+            })
+            if w_sid in missed_by_skill and rating == "tricky":
+                missed_by_skill[w_sid].append(word)
+            for sig_k, sev, pairs in signals.infer_signals_from_word_error(word, said, note):
+                _add_signal(sig_k, sev, [word], pairs, f"Word Card ({rating}) on {word}")
+
+    for card in (srs_cards or []):
+        lapses = int(card.get("lapse_count") or 0)
+        if lapses >= 2 or str(card.get("last_rating") or "").lower() == "tricky":
+            cw = str(card.get("word") or "").strip().lower()
+            if cw and cw not in rec_words:
+                rec_words.append(cw)
+
     observed_skills = _observed_skills_from_output(phonetic_signals, word_observations)
 
     for sk in skills:
@@ -381,16 +679,67 @@ def _build_heuristic_fallback(
     else:
         mastery_rationale = "Consistent accuracy across recent decoding items."
 
-    summary_parts = [
-        f"Reviewed {len(trials)} recent trial(s), {len(showtime_pages)} Showtime page(s), and {len(clips)} audio clip(s)."
-    ]
-    if hasty_count:
-        summary_parts.append(f"Noted {hasty_count} hasty tap(s) (<1.2s); encourage tapping phoneme dots first.")
-    if any(missed_by_skill.values()):
-        focus = [w for ws in missed_by_skill.values() for w in ws][:4]
-        summary_parts.append(f"Focus words for extra playful reps: {', '.join(dict.fromkeys(focus))}.")
+    sitting_bits: list[str] = []
+    if latest_session:
+        lc = int(latest_session.get("lessons_count") or 0)
+        sp = int(latest_session.get("showtime_pages_count") or 0)
+        wc = int(latest_session.get("word_cards_count") or 0)
+        sg = int(latest_session.get("solo_games_count") or 0)
+        if lc:
+            sitting_bits.append(f"{lc} lesson{'s' if lc != 1 else ''}")
+        if sp:
+            sitting_bits.append(f"{sp} Showtime page{'s' if sp != 1 else ''}")
+        if wc:
+            sitting_bits.append(f"{wc} Word Card{'s' if wc != 1 else ''}")
+        if sg:
+            sitting_bits.append(f"{sg} solo game item{'s' if sg != 1 else ''}")
+        win = str(latest_session.get("window_label") or "Recent sitting")
+        dur = int(latest_session.get("duration_minutes") or 1)
+        mix = ", ".join(sitting_bits) if sitting_bits else f"{len(trials)} trial(s)"
+        summary_parts = [
+            f"In the {win} sitting (~{dur} min), she worked through {mix} together as one reading stretch."
+        ]
     else:
-        summary_parts.append("Decoding progress looks steady and upbeat.")
+        summary_parts = [
+            f"Across this unified review of {len(trials)} recent trial(s), {len(showtime_pages)} Showtime page(s), {len(srs_list)} Word Card(s), and {len(clips)} audio clip(s), progress is coming together nicely."
+        ]
+
+    # Concrete wins / accuracy
+    lesson_ok = sum(1 for tr in trials if tr.get("correct"))
+    acc_bits: list[str] = []
+    if trials:
+        acc_bits.append(f"{lesson_ok}/{len(trials)} lesson items right")
+    if srs_list:
+        acc_bits.append(f"{srs_got_it}/{len(srs_list)} Word Cards marked Got It")
+    if acc_bits:
+        summary_parts.append(f"Her combined accuracy was {' and '.join(acc_bits)}, showing steady engagement across guided decoding and flashcards.")
+
+    # Focus areas & shared words between lessons and Word Cards
+    shared = list((latest_session or {}).get("shared_focus_words") or [])
+    focus = list(dict.fromkeys([w for ws in missed_by_skill.values() for w in ws] + srs_tricky_words))[:5]
+    if shared:
+        summary_parts.append(
+            f"Several words overlapped across both lessons and Word Cards ({', '.join(shared[:4])}), which helps lock the same sound patterns into memory from two angles."
+        )
+    if focus:
+        summary_parts.append(
+            f"The trickiest spots were {', '.join(focus)}, so we queued gentle extra reps there instead of pushing ahead too fast."
+        )
+    else:
+        summary_parts.append(
+            "She handled the active phonics patterns smoothly with no major sticking points across lessons or Word Cards."
+        )
+
+    # Pacing & next-time tip
+    if hasty_count:
+        summary_parts.append(
+            f"I also spotted {hasty_count} hasty tap{'s' if hasty_count != 1 else ''} (<1.2s); next sitting, try tapping each sound dot out loud together before picking the word."
+        )
+    else:
+        tip_words = ", ".join(unique_words[:3])
+        summary_parts.append(
+            f"For the next sitting, start with a quick 2-minute warm-up on {tip_words} and celebrate sounding out left-to-right before reading the next story page."
+        )
     if reason:
         summary_parts.append(f"({reason})")
 
@@ -685,6 +1034,9 @@ def _call_gemini_judge(
     child_profile: dict[str, Any] | None = None,
     snapshots: list[dict[str, Any]] | None = None,
     prior_analysis_history: dict[str, Any] | None = None,
+    srs_reviews: list[dict[str, Any]] | None = None,
+    srs_cards: list[dict[str, Any]] | None = None,
+    latest_session: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Invoke gemini-helium (thinking_level='high') with telemetry, audio clips, and lossy WebP screen snapshots."""
     if JUDGE_MODEL.startswith("gemini-3.1"):
@@ -727,6 +1079,18 @@ def _call_gemini_judge(
         "skills": skills,
         "recent_trials": trials,
         "recent_showtime_pages": showtime_pages,
+        "latest_sitting": latest_session,
+        "recent_srs_reviews": list(srs_reviews or []),
+        "active_srs_leeches": [
+            {
+                "word": c.get("word"),
+                "skill_id": c.get("skill_id"),
+                "lapse_count": int(c.get("lapse_count") or 0),
+                "last_rating": c.get("last_rating") or "",
+            }
+            for c in (srs_cards or [])
+            if int(c.get("lapse_count") or 0) >= 2 or str(c.get("last_rating") or "").lower() == "tricky"
+        ][:12],
         "audio_clips_metadata": [
             {
                 "id": c["id"],
@@ -784,8 +1148,9 @@ def _call_gemini_judge(
         "marked `is_new_since_last_judgment: true` (use older trials/pages with `is_new_since_last_judgment: false` and `prior_analysis_history` ONLY for high-level trend context and `ready_to_advance`). "
         f"Listen carefully across the new audio for what the child read aloud well, where {subj_pronoun} hesitated, self-corrected, "
         "or substituted sounds (short vowels i/e/a/o/u, b/d/g onset confusion, final consonant coda dropping, digraphs/floss/blends, Magic-e vowels, sight words).\n"
+        "UNIFIED SITTING PICTURE: Treat lessons (`recent_trials`), Showtime storybooks (`recent_showtime_pages`), AND Smart Review Word Cards (`recent_srs_reviews`, `active_srs_leeches`) together as ONE unified reading sitting (`latest_sitting`). Do NOT summarize only the last activity—tell the parent how the whole sitting (e.g. morning stretch) went, highlighting any overlap (`shared_focus_words`) between lessons and Word Cards.\n"
         "Return strict JSON matching the schema with:\n"
-        "1) concise parent-friendly summary_text (2-5 sentences),\n"
+        "1) rich, informative parent-friendly summary_text (4-6 sentences): cover (a) what the whole sitting included (lessons + books + word cards + rough duration/window), (b) concrete progress & wins, (c) specific sound contrasts, words, or word cards worked through or missed (noting any overlap across lessons and word cards), (d) pacing/confidence cues (hesitations, hasty taps, self-corrections), and (e) 1-2 practical tips for next time,\n"
         f"2) skill_adjustments for ANY skill in ({skills_csv}) with total_trials > 0 OR observed in new audio/word_observations (including cvc_bd and newer unit skills!), "
         "with extra_rep_weight in [0.5, 2.0], recommended_scaffold within +-1 of current scaffold_level in [0, 3], and brief note,\n"
         "3) 2-6 recommended_words from the child's phonics curriculum,\n"
@@ -1036,12 +1401,45 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         clips_list = _select_ordered_clips(store, child_id, limit=8)
         snapshots_list = _select_session_snapshots(store, child_id, clips_list, limit=16)
 
+        srs_review_rows = store.list_srs_reviews(child_id, limit=40)
+        srs_reviews_list = [
+            {
+                "id": int(r["id"]) if r.get("id") is not None else None,
+                "word": r.get("word") or "",
+                "rating": r.get("rating") or "",
+                "source": r.get("source") or "card_adult",
+                "rt_ms": r.get("rt_ms"),
+                "used_slider": bool(r.get("used_slider") or 0),
+                "used_audio_hint": bool(r.get("used_audio_hint") or 0),
+                "child_actually_said": r.get("child_actually_said") or "",
+                "phonetic_note": r.get("phonetic_note") or "",
+                "created_at": r.get("created_at") or "",
+                "is_new_since_last_judgment": bool(
+                    last_judgment_at is None or str(r.get("created_at") or "") > last_judgment_at
+                ),
+            }
+            for r in srs_review_rows
+        ]
+        srs_cards_list = store.list_srs_cards(child_id, active_only=True)
+        lesson_sessions_list = store.list_recent_lesson_sessions(child_id, limit=20)
+        sitting_clip_rows = store.list_audio_clips(child_id, order_asc=False, limit=60)
+        logical_sessions = build_logical_sessions(
+            trials=trials_list,
+            showtime_pages=pages_list,
+            srs_reviews=srs_reviews_list,
+            lesson_sessions=lesson_sessions_list,
+            audio_clips=sitting_clip_rows,
+            limit=5,
+        )
+        latest_session = logical_sessions[0] if logical_sessions else None
+
     api_key = load_gemini_api_key()
     service_logger = logging.getLogger("uvicorn.error")
     new_trials_cnt = sum(1 for t in trials_list if t["is_new_since_last_judgment"])
     new_pages_cnt = sum(1 for p in pages_list if p["is_new_since_last_judgment"])
+    new_srs_cnt = sum(1 for r in srs_reviews_list if r["is_new_since_last_judgment"])
     service_logger.info(
-        "[judge] Starting judgment for child=%s (unjudged_clips=%d, unjudged_snapshots=%d, new_trials=%d/%d, new_pages=%d/%d, prior_recent=%d, prior_buckets=%d, has_api_key=%s)",
+        "[judge] Starting judgment for child=%s (unjudged_clips=%d, unjudged_snapshots=%d, new_trials=%d/%d, new_pages=%d/%d, new_srs=%d/%d, prior_recent=%d, prior_buckets=%d, has_api_key=%s)",
         child_id,
         len(clips_list),
         len(snapshots_list),
@@ -1049,6 +1447,8 @@ def run_judgment(child_id: str) -> dict[str, Any]:
         len(trials_list),
         new_pages_cnt,
         len(pages_list),
+        new_srs_cnt,
+        len(srs_reviews_list),
         len(prior_analysis_history["recent_summaries"]),
         len(prior_analysis_history["compacted_older_summaries"]),
         bool(api_key),
@@ -1069,19 +1469,36 @@ def run_judgment(child_id: str) -> dict[str, Any]:
                 child_profile=prof,
                 snapshots=snapshots_list,
                 prior_analysis_history=prior_analysis_history,
+                srs_reviews=srs_reviews_list,
+                srs_cards=srs_cards_list,
+                latest_session=latest_session,
             )
             normalized = _normalize_judge_output(raw_parsed, skills_by_id, has_audio_clips=has_clips)
             used_gemini = True
         except Exception as exc:
             logger.warning("Gemini judge call failed; using structured fallback: %s", exc)
             fallback = _build_heuristic_fallback(
-                skills_list, trials_list, pages_list, clips_list, reason="Offline heuristic fallback"
+                skills_list,
+                trials_list,
+                pages_list,
+                clips_list,
+                reason="Offline heuristic fallback",
+                srs_reviews=srs_reviews_list,
+                srs_cards=srs_cards_list,
+                latest_session=latest_session,
             )
             normalized = _normalize_judge_output(fallback, skills_by_id, has_audio_clips=has_clips)
             raw_response = json.dumps({"fallback_error": str(exc)})
     else:
         fallback = _build_heuristic_fallback(
-            skills_list, trials_list, pages_list, clips_list, reason="Offline heuristic fallback: no API key"
+            skills_list,
+            trials_list,
+            pages_list,
+            clips_list,
+            reason="Offline heuristic fallback: no API key",
+            srs_reviews=srs_reviews_list,
+            srs_cards=srs_cards_list,
+            latest_session=latest_session,
         )
         normalized = _normalize_judge_output(fallback, skills_by_id, has_audio_clips=has_clips)
         raw_response = json.dumps({"fallback_reason": "missing_api_key"})

@@ -1036,6 +1036,20 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
         ui_events_count = store.count_ui_events(child_id)
         solo_stars = int(prof.get("solo_stars") or 0)
 
+        recent_trials = store.list_trials(child_id, order_desc=True, limit=150)
+        recent_pages = store.list_showtime_pages(child_id, order_desc=True, limit=60)
+        recent_srs = store.list_srs_reviews(child_id, limit=100)
+        recent_lesson_sessions = store.list_recent_lesson_sessions(child_id, limit=30)
+        recent_sessions = judge.build_logical_sessions(
+            trials=recent_trials,
+            showtime_pages=recent_pages,
+            srs_reviews=recent_srs,
+            lesson_sessions=recent_lesson_sessions,
+            audio_clips=clip_rows,
+            limit=5,
+        )
+        latest_session = recent_sessions[0] if recent_sessions else None
+
         return {
             "profile": {
                 "id": prof["id"],
@@ -1054,6 +1068,8 @@ def get_lab_overview(child_id: str) -> dict[str, Any]:
             "learner_signals": learner_signals,
             "solo_stars": solo_stars,
             "ui_events_count": ui_events_count,
+            "latest_session": latest_session,
+            "recent_sessions": recent_sessions,
         }
 
 
