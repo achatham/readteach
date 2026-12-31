@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Castle, Sparkles } from "lucide-react";
+import { ArrowLeft, Castle } from "lucide-react";
 import { placeSticker } from "../api";
 import { soundFx } from "../audio/soundFx";
 import type { PlacedSticker } from "../types";
@@ -10,6 +10,15 @@ const CHARACTER_STICKER_IDS = new Set([
   "sticker_gus",
   "sticker_mim",
 ]);
+
+const CASTLE_BACKGROUNDS = [
+  { id: "sticker_castle", label: "Castle", url: "/api/media/art/realms/sticker_castle.webp" },
+  { id: "bg_starry_ballroom", label: "Ballroom", url: "/api/media/art/realms/bg_starry_ballroom.webp" },
+  { id: "bg_mermaid_lagoon", label: "Lagoon", url: "/api/media/art/realms/bg_mermaid_lagoon.webp" },
+  { id: "bg_fairy_garden", label: "Garden", url: "/api/media/art/realms/bg_fairy_garden.webp" },
+  { id: "bg_cloud_kingdom", label: "Clouds", url: "/api/media/art/realms/bg_cloud_kingdom.webp" },
+  { id: "bg_cozy_treehouse", label: "Treehouse", url: "/api/media/art/realms/bg_cozy_treehouse.webp" },
+] as const;
 
 interface StickerCastleProps {
   childId: string;
@@ -28,6 +37,28 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+  const [bgId, setBgId] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem(`readquest_castle_bg_${childId}`);
+      if (saved && CASTLE_BACKGROUNDS.some((b) => b.id === saved)) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return CASTLE_BACKGROUNDS[0].id;
+  });
+
+  const activeBg =
+    CASTLE_BACKGROUNDS.find((b) => b.id === bgId) ?? CASTLE_BACKGROUNDS[0];
+
+  const handleSelectBg = (nextId: string) => {
+    soundFx.playTileTap();
+    setBgId(nextId);
+    try {
+      window.localStorage.setItem(`readquest_castle_bg_${childId}`, nextId);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
@@ -153,9 +184,31 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
           <h1 className="text-xl font-bold text-[#2a2138]">Sticker Castle</h1>
         </div>
 
-        <div className="hidden sm:flex items-center gap-1.5 rounded-full bg-white/80 px-4 py-2 text-sm font-bold text-purple-700 shadow">
-          <Sparkles className="h-4 w-4 text-amber-500" />
-          <span>{selectedId ? "Tap the castle to place!" : "Drag or tap a sticker!"}</span>
+        <div className="flex items-center gap-1.5 overflow-x-auto rounded-2xl border-2 border-white bg-white/85 px-2 py-1 shadow-md">
+          {CASTLE_BACKGROUNDS.map((bg) => {
+            const active = bg.id === activeBg.id;
+            return (
+              <button
+                key={bg.id}
+                type="button"
+                aria-label={`Background ${bg.label}`}
+                aria-pressed={active}
+                onClick={() => handleSelectBg(bg.id)}
+                className={`tactile-btn relative h-10 w-16 shrink-0 overflow-hidden rounded-xl border-2 transition-all sm:h-11 sm:w-20 ${
+                  active
+                    ? "scale-105 border-pink-500 ring-2 ring-pink-300"
+                    : "border-white/80 opacity-80 hover:opacity-100"
+                }`}
+              >
+                <img
+                  src={bg.url}
+                  alt={bg.label}
+                  draggable={false}
+                  className="h-full w-full object-cover"
+                />
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -170,8 +223,8 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
           }`}
         >
           <img
-            src="/api/media/art/realms/sticker_castle.webp"
-            alt="Sticker Castle"
+            src={activeBg.url}
+            alt={`Sticker Castle - ${activeBg.label}`}
             draggable={false}
             className="h-full w-full object-cover select-none"
           />

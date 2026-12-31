@@ -315,8 +315,8 @@ def test_progression_no_duplicate_replay_rewards_and_book_scaffolds(api_env) -> 
         reward_items.append(comp["reward"])
 
     assert reward_items[0]["reward_type"] == "sticker"
-    assert reward_items[1]["reward_type"] == "prop"
-    assert reward_items[2]["reward_type"] == "sticker"
+    assert reward_items[1]["reward_type"] == "sticker"
+    assert reward_items[2]["reward_type"] == "prop"
 
     # P1: Replay of u1_l1 returns playful dance celebration & zero duplicate rows in rewards
     replay_st = client.post("/api/profiles/reader/lessons/u1_l1/start").json()

@@ -235,7 +235,72 @@ def build_static_specs() -> list[ArtSpec]:
                 + STYLE_BIBLE
             ),
         ),
-        # 2.4 Stickers (8)
+        ArtSpec(
+            group="realms",
+            rel_path="realms/bg_starry_ballroom.webp",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide 16:9 enchanted storybook palace ballroom ready for decorating: tall arched pastel windows "
+                "showing a twilight starry sky, sparkling crystal chandeliers, glossy cream-and-lavender checkered "
+                "marble floor, soft velvet drapes, golden garlands. Spacious uncluttered composition so kids can "
+                "place stickers anywhere, with NO characters or stickers already placed. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/bg_mermaid_lagoon.webp",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide 16:9 cheerful sunlit shallow underwater mermaid lagoon ready for decorating: crystal-clear "
+                "turquoise water with warm golden sunbeams, smooth pastel pink sand floor, gentle coral arches and "
+                "giant pearly clamshells framing the sides, tiny floating bubbles. Spacious uncluttered composition "
+                "so kids can place stickers anywhere, with NO characters or fish already placed. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/bg_fairy_garden.webp",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide 16:9 magical sunlit fairy garden meadow ready for decorating: lush soft emerald grass clearing, "
+                "curving stepping-stone path, oversized pastel wildflowers and toadstools framing the edges, tiny "
+                "glowing fairy lanterns hanging from mossy willow branches, warm golden afternoon light. Spacious "
+                "uncluttered composition so kids can place stickers anywhere, with NO characters already placed. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/bg_cloud_kingdom.webp",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide 16:9 dreamy pastel Cloud Kingdom in the sky ready for decorating: fluffy cream and blush "
+                "cotton-candy cloud terraces, gentle pastel rainbow bridges arching into the distance, tiny golden "
+                "stars twinkling in a sunny sky-blue backdrop. Spacious uncluttered composition so kids can place "
+                "stickers anywhere, with NO characters already placed. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="realms",
+            rel_path="realms/bg_cozy_treehouse.webp",
+            aspect_ratio="16:9",
+            target_size=(1280, 720),
+            prompt=(
+                "Wide 16:9 cozy sunlit wooden treehouse terrace ready for decorating: spacious warm honey-wood deck "
+                "with carved railings nestled in gentle flowering tree branches, colorful blank pastel bunting flags "
+                "overhead, soft pillows along one corner, overlooking sunny rolling meadow hills. Spacious uncluttered "
+                "composition so kids can place stickers anywhere, with NO characters already placed. "
+                + STYLE_BIBLE
+            ),
+        ),
+        # 2.4 Stickers (20)
         ArtSpec(
             group="stickers",
             rel_path="stickers/sticker_crown.webp",
@@ -321,6 +386,138 @@ def build_static_specs() -> list[ArtSpec]:
             target_size=(512, 512),
             prompt=(
                 "A festive royal purple and gold pennant castle flag fluttering on a little golden pole with a star finial and a small painted heart emblem (no letters). "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_mermaid.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A cute smiling storybook baby mermaid with wavy coral hair, a shimmering turquoise-and-pink scaled tail, and a tiny pearl shell tiara waving joyfully. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_dragon.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "An adorable chubby friendly baby dragon in pastel mint-green and lavender scales with tiny rounded golden wings, rosy cheeks, and a happy gentle smile. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_narwhal.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A plump joyful pastel periwinkle baby narwhal with a tiny golden spiral horn, rosy cheeks, and a splash of shimmering rainbow bubbles. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_kitty.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A fluffy cute cream-and-peach cartoon kitten sitting happily wearing a tiny sparkly pink bow and a golden star collar. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_puppy.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "An adorable floppy-eared golden cartoon puppy sitting cheerfully with a big pastel turquoise polka-dot ribbon bow and happy sparkling eyes. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_balloon.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A whimsical pastel striped hot air balloon decorated with tiny golden stars and a cozy woven wicker basket ready for floating in a storybook sky. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_chest.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "An open cute wooden and gold storybook treasure chest overflowing with colorful sparkling pink, aqua, and amber gems and little golden stars. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_teapot.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A charming pastel pink porcelain fairy teapot decorated with tiny painted daisies, gold trim, and a puff of glittery heart steam from the spout. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_book.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A magical open jewel-toned purple storybook with thick blank cream pages glowing with floating golden stars and tiny pastel sparkles rising from the center (strictly zero text or letters). "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_owl.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A cozy plump friendly lavender-and-cream felt storybook owl wearing tiny round gold eyeglasses and a snug knit rainbow scarf. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_toadstool.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A whimsical fairy toadstool cottage with a bright berry-red white-polka-dot mushroom roof, a cozy curved yellow wooden door, tiny glowing windows, and pastel flowers around the base. "
+                + ISOLATED_CUTOUT_STYLE
+            ),
+        ),
+        ArtSpec(
+            group="stickers",
+            rel_path="stickers/sticker_ice_cream.webp",
+            aspect_ratio="1:1",
+            cutout_alpha=True,
+            target_size=(512, 512),
+            prompt=(
+                "A joyful tall waffle ice cream cone with three swirled pastel rainbow scoops (strawberry pink, mint green, sunny vanilla), rainbow sprinkles, and a glossy red cherry on top. "
                 + ISOLATED_CUTOUT_STYLE
             ),
         ),
@@ -735,6 +932,167 @@ def build_static_specs() -> list[ArtSpec]:
             target_size=(800, 600),
             prompt=(
                 f"{CHAR_GUS} enthusiastically tapping a giant gleaming golden gong with a soft red mallet while {CHAR_MIM} sings joyfully beside him with floating sparkles. "
+                + STYLE_BIBLE
+            ),
+        ),
+        # Extra variety — Units 1–8 (16 more)
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u1_gus_shed.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} smiling proudly while holding up {CHAR_FISH} inside a cozy wooden garden shed filled with pastel flowerpots, watering cans, and warm sunbeams. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u1_mim_dish.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_MIM} playfully hopping with both arms up on top of a giant colorful polka-dot ceramic dish in the middle of a sunny whimsical toy shop. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u2_pip_cape.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PIP} happily wearing a bright flowing red superhero cape while fluttering aboard a big cheerful wooden toy ship sailing across sparkling blue waves. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u2_fish_cake.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_FISH} wearing a fluffy white chef hat and carefully decorating a tall pastel frosted birthday cake right beside an ornate flower-covered garden gate. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u3_gus_chip.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} giggling cheerfully on the wooden deck of a big toy ship while holding up one giant bright red wavy crunchy potato chip like a prize. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u3_mim_chick.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_MIM} gently booping and smiling at a plump adorable fluffy yellow baby chick standing proudly on top of a big bright red ceramic dish. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u4_fish_bath.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_FISH} grinning happily in a sparkling bubble bath tub overflowing with fluffy soap bubbles and rubber ducks tucked inside a cozy sunny wooden garden shed. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u4_mim_moth.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_MIM} cheerfully waving hello to a cute plump fuzzy pastel-and-red cartoon moth fluttering gracefully inside a bright whimsical toy shop. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u5_mim_kite.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_MIM} pedaling joyfully down a sunny meadow path on a big bright shiny bicycle while flying a giant red diamond kite with rainbow ribbons behind her. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u5_chick_pine.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                "A plump adorable fluffy yellow baby chick giggling while peeking out from a cozy branch of a tall emerald pine tree hiding five golden crunchy potato chips. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u6_gus_rope.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_GUS} hopping excitedly with a looping jump rope while balancing on top of a giant sparkling pastel toy cube in a sunny meadow. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u6_fish_rose.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_FISH} giggling cross-eyed while balancing a blooming cute ruby-red rose right on the tip of its cartoon nose beside sparkling pastel water bubbles. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u7_mim_duck.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_MIM} happily cradling a cute smiling bright red rubber duck nestled inside a giant glowing pearly pink seashell on a sunny pastel beach. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u7_fish_sock.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_FISH} joyfully hopping up a sunny green wildflower hill while wearing one giant cozy knitted bright red polka-dot sock on its tail fin. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u8_pam_whale.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_PAM} smiling and waving warmly from a wooden dock at a friendly joyful big snow-white cartoon whale splashing happily while wearing a shiny golden bell ribbon. "
+                + STYLE_BIBLE
+            ),
+        ),
+        ArtSpec(
+            group="silly",
+            rel_path="silly/silly_u8_mim_king.webp",
+            aspect_ratio="4:3",
+            target_size=(800, 600),
+            prompt=(
+                f"{CHAR_MIM} singing joyfully with colorful floating musical notes to a cute fluffy yellow storybook duck wearing a tiny royal golden crown and red velvet cape. "
                 + STYLE_BIBLE
             ),
         ),

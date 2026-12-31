@@ -11,7 +11,7 @@ const MIC_PROMPTED_KEY = "readquest_mic_prompted";
 const ROLLOVER_SOFT_MS = 180_000;
 const ROLLOVER_HARD_MS = 240_000;
 const MAX_SESSION_MS = 30 * 60 * 1000;
-const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 
 const OUTBOX_DB_NAME = "readquest_clip_outbox";
 const OUTBOX_STORE_NAME = "clips";

@@ -469,13 +469,13 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
   const verticalPadClasses = isPlainNoHelperLayout
     ? preset === "word_card" || preset === "assessment"
       ? ""
-      : "pt-[0.12em] pb-[0.18em]"
+      : "pt-[0.12em] pb-[0.24em]"
     : `${hasActiveMagicEArc ? "pt-[0.44em]" : "pt-[0.12em]"} ${
         hasAnySightCue
-          ? "pb-[0.58em]"
+          ? "pb-[0.68em]"
           : hasAnyPhonemeDot
-            ? "pb-[0.52em]"
-            : "pb-[0.22em]"
+            ? "pb-[0.62em]"
+            : "pb-[0.32em]"
       }`;
 
   return (
@@ -498,7 +498,7 @@ export const PhonicsWord: React.FC<PhonicsWordProps> = ({
             }
           : undefined
       }
-      className={`inline-flex items-baseline font-bold tracking-wide leading-none ${
+      className={`inline-flex items-baseline font-bold tracking-wide leading-[1.28] ${
         SIZE_CLASSES[size]
       } ${wordTappable ? "tappable cursor-pointer rounded-2xl px-1.5 transition-transform active:scale-95" : ""} ${
         showS1Hint ? "animate-hint-glow" : ""

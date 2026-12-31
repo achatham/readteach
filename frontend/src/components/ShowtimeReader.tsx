@@ -257,7 +257,17 @@ export const ShowtimeReader: React.FC<ShowtimeReaderProps> = ({
   );
 
   const basePageFontPx =
-    sentenceLines.length >= 4 ? 30 : sentenceLines.length === 3 ? 34 : 42;
+    sentenceLines.length === 1
+      ? tokens.length <= 3
+        ? 76
+        : 64
+      : sentenceLines.length === 2
+        ? tokens.length <= 7
+          ? 64
+          : 56
+        : sentenceLines.length === 3
+          ? 44
+          : 34;
   const effectiveFontPx = pageFontPx ?? basePageFontPx;
 
   // Auto-fit a single uniform font size for the page so every word stays visible

@@ -107,6 +107,18 @@ STICKERS: list[dict[str, str]] = [
     {"item_id": "sticker_puppet", "name": "Giggle Puppet Star", "image_url": "/api/media/art/stickers/sticker_puppet.webp"},
     {"item_id": "sticker_butterfly", "name": "Shimmer Butterfly", "image_url": "/api/media/art/stickers/sticker_butterfly.webp"},
     {"item_id": "sticker_castle_flag", "name": "Castle Banner Flag", "image_url": "/api/media/art/stickers/sticker_castle_flag.webp"},
+    {"item_id": "sticker_mermaid", "name": "Sparkling Mermaid", "image_url": "/api/media/art/stickers/sticker_mermaid.webp"},
+    {"item_id": "sticker_dragon", "name": "Friendly Baby Dragon", "image_url": "/api/media/art/stickers/sticker_dragon.webp"},
+    {"item_id": "sticker_narwhal", "name": "Rainbow Narwhal", "image_url": "/api/media/art/stickers/sticker_narwhal.webp"},
+    {"item_id": "sticker_kitty", "name": "Princess Kitty", "image_url": "/api/media/art/stickers/sticker_kitty.webp"},
+    {"item_id": "sticker_puppy", "name": "Ribbon Puppy", "image_url": "/api/media/art/stickers/sticker_puppy.webp"},
+    {"item_id": "sticker_balloon", "name": "Starry Hot Air Balloon", "image_url": "/api/media/art/stickers/sticker_balloon.webp"},
+    {"item_id": "sticker_chest", "name": "Gem Treasure Chest", "image_url": "/api/media/art/stickers/sticker_chest.webp"},
+    {"item_id": "sticker_teapot", "name": "Magic Fairy Teapot", "image_url": "/api/media/art/stickers/sticker_teapot.webp"},
+    {"item_id": "sticker_book", "name": "Glowing Storybook", "image_url": "/api/media/art/stickers/sticker_book.webp"},
+    {"item_id": "sticker_owl", "name": "Cozy Reading Owl", "image_url": "/api/media/art/stickers/sticker_owl.webp"},
+    {"item_id": "sticker_toadstool", "name": "Fairy Toadstool House", "image_url": "/api/media/art/stickers/sticker_toadstool.webp"},
+    {"item_id": "sticker_ice_cream", "name": "Rainbow Swirl Cone", "image_url": "/api/media/art/stickers/sticker_ice_cream.webp"},
 ]
 
 # Pre-placed character friends in Sticker Castle so crowns/wands can go right on them!
@@ -1459,6 +1471,142 @@ SILLY_SENTENCES: list[dict[str, Any]] = [
         "text": "Gus bangs a big gong when Mim sings!",
         "distractor_scenes": ["silly_u8_duck_king", "silly_u8_pip_wing"],
     },
+    # Extra variety — Unit 1 (sh)
+    {
+        "sentence_id": "s_u1_5",
+        "unit": 1,
+        "skill_id": "sh",
+        "scene_id": "silly_u1_gus_shed",
+        "text": "Gus has a big fish in a shed!",
+        "distractor_scenes": ["silly_u1_fish_shop", "silly_u1_fish_ship"],
+    },
+    {
+        "sentence_id": "s_u1_6",
+        "unit": 1,
+        "skill_id": "sh",
+        "scene_id": "silly_u1_mim_dish",
+        "text": "Mim hops on a dish in a shop!",
+        "distractor_scenes": ["silly_u1_fish_dish", "silly_u1_pip_shell"],
+    },
+    # Extra variety — Unit 2 (a_e)
+    {
+        "sentence_id": "s_u2_5",
+        "unit": 2,
+        "skill_id": "a_e",
+        "scene_id": "silly_u2_pip_cape",
+        "text": "Pip has a red cape in a big ship!",
+        "distractor_scenes": ["silly_u2_fish_cape", "silly_u1_fish_ship"],
+    },
+    {
+        "sentence_id": "s_u2_6",
+        "unit": 2,
+        "skill_id": "a_e",
+        "scene_id": "silly_u2_fish_cake",
+        "text": "A big fish bakes a cake at the gate!",
+        "distractor_scenes": ["silly_u2_pam_cake", "silly_u2_mim_gate"],
+    },
+    # Extra variety — Unit 3 (ch)
+    {
+        "sentence_id": "s_u3_5",
+        "unit": 3,
+        "skill_id": "ch",
+        "scene_id": "silly_u3_gus_chip",
+        "text": "Gus has a red chip on a big ship!",
+        "distractor_scenes": ["silly_u3_chick_chip", "silly_u3_pip_chest"],
+    },
+    {
+        "sentence_id": "s_u3_6",
+        "unit": 3,
+        "skill_id": "ch",
+        "scene_id": "silly_u3_mim_chick",
+        "text": "Mim taps a big chick on a red dish!",
+        "distractor_scenes": ["silly_u3_pam_chick", "silly_u3_gus_mim_cake"],
+    },
+    # Extra variety — Unit 4 (th)
+    {
+        "sentence_id": "s_u4_5",
+        "unit": 4,
+        "skill_id": "th",
+        "scene_id": "silly_u4_fish_bath",
+        "text": "A big fish takes a bath in a shed!",
+        "distractor_scenes": ["silly_u4_gus_bath", "silly_u4_chick_bath"],
+    },
+    {
+        "sentence_id": "s_u4_6",
+        "unit": 4,
+        "skill_id": "th",
+        "scene_id": "silly_u4_mim_moth",
+        "text": "Mim waves at a big moth in the shop!",
+        "distractor_scenes": ["silly_u4_pam_path", "silly_u4_pip_math"],
+    },
+    # Extra variety — Unit 5 (i_e)
+    {
+        "sentence_id": "s_u5_5",
+        "unit": 5,
+        "skill_id": "i_e",
+        "scene_id": "silly_u5_mim_kite",
+        "text": "Mim rides a big bike with a red kite!",
+        "distractor_scenes": ["silly_u5_pam_kite", "silly_u5_gus_bike"],
+    },
+    {
+        "sentence_id": "s_u5_6",
+        "unit": 5,
+        "skill_id": "i_e",
+        "scene_id": "silly_u5_chick_pine",
+        "text": "A fat chick hides five chips in a pine!",
+        "distractor_scenes": ["silly_u5_pip_hive", "silly_u5_fish_dime"],
+    },
+    # Extra variety — Unit 6 (o_e, u_e)
+    {
+        "sentence_id": "s_u6_5",
+        "unit": 6,
+        "skill_id": "o_e",
+        "scene_id": "silly_u6_gus_rope",
+        "text": "Gus hops on a cute cube with a rope!",
+        "distractor_scenes": ["silly_u6_mim_tune", "silly_u6_pip_bone"],
+    },
+    {
+        "sentence_id": "s_u6_6",
+        "unit": 6,
+        "skill_id": "o_e",
+        "scene_id": "silly_u6_fish_rose",
+        "text": "A big fish has a cute rose on a nose!",
+        "distractor_scenes": ["silly_u6_pam_rose", "silly_u6_gus_cone"],
+    },
+    # Extra variety — Unit 7 (ck, ll, ss, ff)
+    {
+        "sentence_id": "s_u7_5",
+        "unit": 7,
+        "skill_id": "ck_floss",
+        "scene_id": "silly_u7_mim_duck",
+        "text": "Mim has a red duck in a big shell!",
+        "distractor_scenes": ["silly_u7_duck_sock", "silly_u7_pip_puff"],
+    },
+    {
+        "sentence_id": "s_u7_6",
+        "unit": 7,
+        "skill_id": "ck_floss",
+        "scene_id": "silly_u7_fish_sock",
+        "text": "A big fish hops with a red sock on a hill!",
+        "distractor_scenes": ["silly_u7_pam_bell", "silly_u7_gus_moss"],
+    },
+    # Extra variety — Unit 8 (wh, ng)
+    {
+        "sentence_id": "s_u8_5",
+        "unit": 8,
+        "skill_id": "wh_ng",
+        "scene_id": "silly_u8_pam_whale",
+        "text": "Pam waves at a big white whale with a bell!",
+        "distractor_scenes": ["silly_u8_whale_ring", "silly_u8_pip_wing"],
+    },
+    {
+        "sentence_id": "s_u8_6",
+        "unit": 8,
+        "skill_id": "wh_ng",
+        "scene_id": "silly_u8_mim_king",
+        "text": "Mim sings a song to a cute duck king!",
+        "distractor_scenes": ["silly_u8_duck_king", "silly_u8_gus_bang"],
+    },
 ]
 
 SILLY_BY_ID: dict[str, dict[str, Any]] = {s["sentence_id"]: s for s in SILLY_SENTENCES}
@@ -1467,28 +1615,28 @@ SILLY_BY_SCENE: dict[str, dict[str, Any]] = {s["scene_id"]: s for s in SILLY_SEN
 NODE_SILLY_IDS: dict[str, list[str]] = {
     "u1_l1": ["s_u1_1", "s_u1_2"],
     "u1_l2": ["s_u1_3", "s_u1_4"],
-    "u1_l3": ["s_u1_1", "s_u1_4"],
+    "u1_l3": ["s_u1_5", "s_u1_6"],
     "u2_l1": ["s_u2_1", "s_u2_2"],
     "u2_l2": ["s_u2_3", "s_u2_4"],
-    "u2_l3": ["s_u2_2", "s_u2_4"],
+    "u2_l3": ["s_u2_5", "s_u2_6"],
     "u3_l1": ["s_u3_1", "s_u3_2"],
     "u3_l2": ["s_u3_3", "s_u3_4"],
-    "u3_l3": ["s_u3_1", "s_u3_3"],
+    "u3_l3": ["s_u3_5", "s_u3_6"],
     "u4_l1": ["s_u4_1", "s_u4_2"],
     "u4_l2": ["s_u4_3", "s_u4_4"],
-    "u4_l3": ["s_u4_1", "s_u4_4"],
+    "u4_l3": ["s_u4_5", "s_u4_6"],
     "u5_l1": ["s_u5_1", "s_u5_2"],
     "u5_l2": ["s_u5_3", "s_u5_4"],
-    "u5_l3": ["s_u5_1", "s_u5_4"],
+    "u5_l3": ["s_u5_5", "s_u5_6"],
     "u6_l1": ["s_u6_1", "s_u6_2"],
     "u6_l2": ["s_u6_3", "s_u6_4"],
-    "u6_l3": ["s_u6_2", "s_u6_4"],
+    "u6_l3": ["s_u6_5", "s_u6_6"],
     "u7_l1": ["s_u7_1", "s_u7_2"],
     "u7_l2": ["s_u7_3", "s_u7_4"],
-    "u7_l3": ["s_u7_1", "s_u7_3"],
+    "u7_l3": ["s_u7_5", "s_u7_6"],
     "u8_l1": ["s_u8_1", "s_u8_2"],
     "u8_l2": ["s_u8_3", "s_u8_4"],
-    "u8_l3": ["s_u8_1", "s_u8_4"],
+    "u8_l3": ["s_u8_5", "s_u8_6"],
 }
 
 
@@ -1796,11 +1944,11 @@ def validate_curriculum() -> dict[str, Any]:
     """Validate book word counts, strict L55 decodability, segment integrity, and 1-grapheme chains."""
     if len(NODES) != 32:
         raise ValueError(f"Expected 32 map nodes, got {len(NODES)}")
-    if len(SILLY_SENTENCES) != 32:
-        raise ValueError(f"Expected 32 silly sentences, got {len(SILLY_SENTENCES)}")
+    if len(SILLY_SENTENCES) != 48:
+        raise ValueError(f"Expected 48 silly sentences, got {len(SILLY_SENTENCES)}")
     if len(MINI_BOOKS) != 8:
         raise ValueError(f"Expected 8 mini-books, got {len(MINI_BOOKS)}")
-    if len(STICKERS) != 8 or len(PROPS) != 4 or len(COMPANIONS) != 4:
+    if len(STICKERS) != 20 or len(PROPS) != 4 or len(COMPANIONS) != 4:
         raise ValueError("Canonical reward/companion counts mismatch CONTRACT.md")
 
     book_stats: dict[str, dict[str, Any]] = {}

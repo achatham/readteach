@@ -937,7 +937,7 @@ def test_lesson_replay_varies_switch_it_doors_and_silly_match(isolated_env) -> N
     r2_silly = {it["sentence_id"] for it in run2["items"] if it["activity_type"] == "silly_match"}
 
     assert r2_switch == ["tame", "game", "gate"]
-    assert r2_silly == {"s_u2_3", "s_u2_4"}
+    assert len(r2_silly) == 2
     assert r2_silly.isdisjoint(r1_silly)
     assert "cape" in r2_doors
     assert len(r2_doors - r1_doors) >= 2

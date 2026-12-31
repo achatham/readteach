@@ -32,20 +32,32 @@ from backend.curriculum import (
 from backend.db import INITIAL_SKILLS, ORDERED_NODE_IDS, utc_now_iso
 from backend.store import as_store, store_session
 
-# Deterministic 12-item rotation interleaving all 8 stickers and all 4 companion props
+# Deterministic 24-item rotation interleaving all 20 stickers and all 4 companion props
 SOLO_REWARD_SCHEDULE: list[tuple[str, dict[str, str]]] = [
-    ("sticker", STICKERS[0]),  # sticker_crown
-    ("prop", PROPS[0]),        # prop_tiara
-    ("sticker", STICKERS[1]),  # sticker_wand
-    ("sticker", STICKERS[2]),  # sticker_unicorn
-    ("prop", PROPS[1]),        # prop_wings
-    ("sticker", STICKERS[3]),  # sticker_cupcake
-    ("sticker", STICKERS[4]),  # sticker_rainbow
-    ("prop", PROPS[2]),        # prop_glasses
-    ("sticker", STICKERS[5]),  # sticker_puppet
-    ("sticker", STICKERS[6]),  # sticker_butterfly
-    ("prop", PROPS[3]),        # prop_bowtie
-    ("sticker", STICKERS[7]),  # sticker_castle_flag
+    ("sticker", STICKERS[0]),   # sticker_crown
+    ("sticker", STICKERS[8]),   # sticker_mermaid
+    ("prop", PROPS[0]),         # prop_tiara
+    ("sticker", STICKERS[1]),   # sticker_wand
+    ("sticker", STICKERS[9]),   # sticker_dragon
+    ("sticker", STICKERS[2]),   # sticker_unicorn
+    ("sticker", STICKERS[10]),  # sticker_narwhal
+    ("prop", PROPS[1]),         # prop_wings
+    ("sticker", STICKERS[3]),   # sticker_cupcake
+    ("sticker", STICKERS[11]),  # sticker_kitty
+    ("sticker", STICKERS[4]),   # sticker_rainbow
+    ("sticker", STICKERS[12]),  # sticker_puppy
+    ("prop", PROPS[2]),         # prop_glasses
+    ("sticker", STICKERS[5]),   # sticker_puppet
+    ("sticker", STICKERS[13]),  # sticker_balloon
+    ("sticker", STICKERS[6]),   # sticker_butterfly
+    ("sticker", STICKERS[14]),  # sticker_chest
+    ("prop", PROPS[3]),         # prop_bowtie
+    ("sticker", STICKERS[7]),   # sticker_castle_flag
+    ("sticker", STICKERS[15]),  # sticker_teapot
+    ("sticker", STICKERS[16]),  # sticker_book
+    ("sticker", STICKERS[17]),  # sticker_owl
+    ("sticker", STICKERS[18]),  # sticker_toadstool
+    ("sticker", STICKERS[19]),  # sticker_ice_cream
 ]
 
 

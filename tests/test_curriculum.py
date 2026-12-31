@@ -29,7 +29,7 @@ from backend.curriculum import (
 def test_validate_curriculum_passes() -> None:
     report = validate_curriculum()
     assert report["ok"] is True
-    assert report["silly_sentences_count"] == 12
+    assert report["silly_sentences_count"] == 48
     assert len(NODES) == 12
     assert len(MINI_BOOKS) == 3
     for bid, stats in report["books"].items():
@@ -238,7 +238,10 @@ def test_word_doors_silly_sentences_and_books_integrity() -> None:
         "silly_u3_pip_chest",
         "silly_u3_pam_chick",
     }
-    assert {s["scene_id"] for s in SILLY_SENTENCES} == expected_scenes
+    actual_scenes = {s["scene_id"] for s in SILLY_SENTENCES}
+    assert expected_scenes.issubset(actual_scenes)
+    assert len(SILLY_SENTENCES) == 48
+    assert len(actual_scenes) == 48
 
     # P0-8: s_u2_1 fish cape uses fish ship & fish dish decoys
     assert set(SILLY_BY_ID["s_u2_1"]["distractor_scenes"]) == {

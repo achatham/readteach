@@ -1,18 +1,26 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
+  ArrowRight,
+  BookOpen,
   Brain,
   Check,
+  CheckCircle2,
+  Clock,
+  Compass,
   Download,
   Gem,
   Layers,
+  LayoutDashboard,
   LockOpen,
   LogOut,
   Plus,
   RefreshCw,
   Save,
+  Sliders,
   Sparkles,
+  Target,
   UserPlus,
   Volume2,
   X,
@@ -31,6 +39,7 @@ import {
 import { MicTestCard } from "../components/MicTestCard";
 import type {
   AudioClipRecord,
+  JudgmentRecord,
   LabOverviewResponse,
   MapNode,
   Profile,
@@ -112,6 +121,157 @@ interface ClipDraft {
   saved: boolean;
 }
 
+type ParentLabTab = "overview" | "skills" | "review" | "analysis" | "audio";
+
+function getSkillLabel(skillId: string): string {
+  return SKILL_NAMES[skillId] ?? skillId.replace(/_/g, " ");
+}
+
+function formatRelativeTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return "";
+  const diffMin = Math.round((Date.now() - ts) / 60000);
+  if (diffMin < 1) return "just now";
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.round(diffHr / 24);
+  if (diffDay < 14) return `${diffDay}d ago`;
+  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function formatShortTimestamp(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function extractHeadline(
+  text: string | null | undefined,
+  maxLen = 210
+): { headline: string; hasMore: boolean } {
+  const clean = (text ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) {
+    return { headline: "Analysis complete — open the full report for details.", hasMore: false };
+  }
+  const sentenceMatch = clean.match(/^(.+?[.!?])(?:\s+|$)/);
+  if (sentenceMatch && sentenceMatch[1].length <= maxLen) {
+    const first = sentenceMatch[1].trim();
+    return { headline: first, hasMore: clean.length > first.length };
+  }
+  if (clean.length <= maxLen) {
+    return { headline: clean, hasMore: false };
+  }
+  const slice = clean.slice(0, maxLen);
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut = lastSpace > maxLen * 0.6 ? slice.slice(0, lastSpace) : slice;
+  return { headline: `${cut.replace(/[,;:]+$/, "")}…`, hasMore: true };
+}
+
+interface ReadableAnalysisSummary {
+  statusLabel: string;
+  statusTone: "emerald" | "amber" | "indigo";
+  headline: string;
+  hasMore: boolean;
+  rationale: string | null;
+  strengths: Array<{ label: string; detail: string }>;
+  focusAreas: Array<{ skillId: string; label: string; note: string; badge: string }>;
+  recommendedWords: string[];
+}
+
+function buildAnalysisSummary(
+  judgment: JudgmentRecord,
+  skills: SkillState[]
+): ReadableAnalysisSummary {
+  const { headline, hasMore } = extractHeadline(judgment.summary_text);
+  const statusLabel =
+    judgment.ready_to_advance === true
+      ? "Ready to advance"
+      : judgment.ready_to_advance === false
+        ? "Consolidating"
+        : "Latest check-in";
+  const statusTone =
+    judgment.ready_to_advance === true
+      ? "emerald"
+      : judgment.ready_to_advance === false
+        ? "amber"
+        : "indigo";
+
+  const skillById = new Map(skills.map((s) => [s.skill_id, s]));
+  const adjustments = Object.entries(judgment.skill_adjustments ?? {});
+
+  const sortedFocus = [...adjustments].sort((a, b) => {
+    const weightDiff = (b[1].extra_rep_weight ?? 1) - (a[1].extra_rep_weight ?? 1);
+    if (Math.abs(weightDiff) > 0.01) return weightDiff;
+    return (b[1].recommended_scaffold ?? 0) - (a[1].recommended_scaffold ?? 0);
+  });
+
+  const focusCandidates = sortedFocus.filter(
+    ([, adj]) =>
+      (adj.extra_rep_weight ?? 1) > 1.0 || (adj.recommended_scaffold ?? 0) >= 2 || !!adj.note?.trim()
+  );
+  const focusAreas = (focusCandidates.length > 0 ? focusCandidates : sortedFocus)
+    .slice(0, 2)
+    .map(([sid, adj]) => ({
+      skillId: sid,
+      label: getSkillLabel(sid),
+      note: adj.note?.trim() || "Recommended for extra gentle practice.",
+      badge: `S${adj.recommended_scaffold} · ${(adj.extra_rep_weight ?? 1).toFixed(1)}x`,
+    }));
+
+  const focusIds = new Set(focusAreas.map((f) => f.skillId));
+
+  // Strengths: skills with strong mastery (>= 70%) or adjustment explicitly staying light
+  const strengths: Array<{ label: string; detail: string }> = [];
+  for (const s of [...skills].sort((a, b) => (b.mastery_score ?? 0) - (a.mastery_score ?? 0))) {
+    if (strengths.length >= 2) break;
+    if (focusIds.has(s.skill_id) && (s.mastery_score ?? 0) < 0.8) continue;
+    const pct = Math.round((s.mastery_score ?? 0) * 100);
+    if (pct >= 70 && s.total_trials > 0) {
+      strengths.push({
+        label: getSkillLabel(s.skill_id),
+        detail: `${pct}% mastery`,
+      });
+    }
+  }
+  if (strengths.length === 0) {
+    for (const [sid, adj] of adjustments) {
+      if (strengths.length >= 2 || focusIds.has(sid)) continue;
+      if ((adj.extra_rep_weight ?? 1) <= 1.0 && (adj.recommended_scaffold ?? 3) <= 1) {
+        const s = skillById.get(sid);
+        strengths.push({
+          label: getSkillLabel(sid),
+          detail: s ? `${Math.round((s.mastery_score ?? 0) * 100)}% mastery` : "On track",
+        });
+      }
+    }
+  }
+
+  const rawRationale = (judgment.mastery_rationale ?? "").replace(/\s+/g, " ").trim();
+  const rationale =
+    rawRationale && rawRationale.toLowerCase() !== headline.toLowerCase()
+      ? extractHeadline(rawRationale, 150).headline
+      : null;
+
+  return {
+    statusLabel,
+    statusTone,
+    headline,
+    hasMore,
+    rationale,
+    strengths,
+    focusAreas,
+    recommendedWords: (judgment.recommended_words ?? []).slice(0, 6),
+  };
+}
+
 export const ParentLab: React.FC<ParentLabProps> = ({
   childId,
   profiles,
@@ -137,6 +297,13 @@ export const ParentLab: React.FC<ParentLabProps> = ({
   const [busySkill, setBusySkill] = useState<string | null>(null);
   const [clipDrafts, setClipDrafts] = useState<Record<string, ClipDraft>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ParentLabTab>("overview");
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const selectTab = useCallback((tab: ParentLabTab) => {
+    setActiveTab(tab);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
 
   // Add Child Modal state
   const [addChildOpen, setAddChildOpen] = useState(false);
@@ -344,108 +511,309 @@ export const ParentLab: React.FC<ParentLabProps> = ({
     (srsLab?.cards ?? []).map((c) => [c.card_id, c])
   );
 
+  const curriculumSummary = useMemo(() => {
+    const totalNodes = nodes.length;
+    const completedNodes = nodes.filter((n) => n.status === "completed").length;
+    const unlockedNode = nodes.find((n) => n.status === "unlocked") ?? null;
+    const lastCompletedNode =
+      [...nodes].reverse().find((n) => n.status === "completed") ?? null;
+    const currentNode = unlockedNode ?? lastCompletedNode ?? nodes[0] ?? null;
+    const currentIndex = currentNode
+      ? nodes.findIndex((n) => n.node_id === currentNode.node_id)
+      : -1;
+    const nextLockedNode =
+      currentIndex >= 0
+        ? nodes.slice(currentIndex + 1).find((n) => n.status === "locked") ?? null
+        : null;
+    const completionPct =
+      totalNodes > 0 ? Math.round((completedNodes / totalNodes) * 100) : 0;
+    const allCompleted = totalNodes > 0 && completedNodes === totalNodes;
+
+    return {
+      totalNodes,
+      completedNodes,
+      completionPct,
+      currentNode,
+      unlockedNode,
+      nextLockedNode,
+      currentUnit: currentNode?.unit ?? null,
+      allCompleted,
+    };
+  }, [nodes]);
+
+  const skillSummary = useMemo(() => {
+    const skills = overview?.skills ?? [];
+    if (skills.length === 0) {
+      return {
+        avgMasteryPct: 0,
+        strongest: null as SkillState | null,
+        focus: null as SkillState | null,
+        practicedCount: 0,
+      };
+    }
+    const avgMasteryPct = Math.round(
+      (skills.reduce((sum, s) => sum + (s.mastery_score ?? 0), 0) / skills.length) * 100
+    );
+    const practiced = skills.filter((s) => s.total_trials > 0);
+    const pool = practiced.length > 0 ? practiced : skills;
+    const sortedDesc = [...pool].sort(
+      (a, b) => (b.mastery_score ?? 0) - (a.mastery_score ?? 0)
+    );
+    const strongest = sortedDesc[0] ?? null;
+    const focus = sortedDesc.length > 1 ? sortedDesc[sortedDesc.length - 1] : null;
+    return { avgMasteryPct, strongest, focus, practicedCount: practiced.length };
+  }, [overview?.skills]);
+
+  const analysisSummary = useMemo(
+    () =>
+      latestJudgment
+        ? buildAnalysisSummary(latestJudgment, overview?.skills ?? [])
+        : null,
+    [latestJudgment, overview?.skills]
+  );
+
+  const dueSrsCount = srsLab?.stats.due_count ?? 0;
+  const clipsCount = overview?.clips.length ?? 0;
+  const signalsCount = overview?.learner_signals?.length ?? 0;
+
+  const tabs: Array<{
+    id: ParentLabTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: string | number | null;
+    badgeTone?: string;
+  }> = [
+    { id: "overview", label: "Overview", icon: LayoutDashboard },
+    {
+      id: "skills",
+      label: "Skills & Map",
+      icon: Sliders,
+      badge: signalsCount > 0 ? signalsCount : null,
+      badgeTone: "bg-indigo-100 text-indigo-800",
+    },
+    {
+      id: "review",
+      label: "Smart Review",
+      icon: Layers,
+      badge: dueSrsCount > 0 ? dueSrsCount : null,
+      badgeTone: "bg-amber-100 text-amber-900",
+    },
+    {
+      id: "analysis",
+      label: "Analysis",
+      icon: Brain,
+      badge: overview?.judgments?.length ? overview.judgments.length : null,
+      badgeTone: "bg-emerald-100 text-emerald-800",
+    },
+    {
+      id: "audio",
+      label: "Audio & Mic",
+      icon: Volume2,
+      badge: clipsCount > 0 ? clipsCount : null,
+      badgeTone: "bg-stone-200 text-stone-800",
+    },
+  ];
+
+  const nextStepSuggestion = useMemo(() => {
+    if (!overview) return null;
+    if (overview.profile.placement_status !== "completed" && onStartPlacement) {
+      return {
+        label:
+          overview.profile.placement_status === "in_progress"
+            ? "Resume placement check to calibrate difficulty"
+            : "Run a quick placement check to find the right starting unit",
+        actionLabel:
+          overview.profile.placement_status === "in_progress"
+            ? "Resume Placement"
+            : "Start Placement",
+        onClick: onStartPlacement,
+      };
+    }
+    if (dueSrsCount > 0) {
+      return {
+        label: `${dueSrsCount} Smart Review ${dueSrsCount === 1 ? "word is" : "words are"} due for a quick warm-up`,
+        actionLabel: "Open Smart Review",
+        onClick: () => selectTab("review"),
+      };
+    }
+    if (curriculumSummary.unlockedNode) {
+      return {
+        label: `Continue Unit ${curriculumSummary.unlockedNode.unit}: ${curriculumSummary.unlockedNode.title}`,
+        actionLabel: "Back to Map",
+        onClick: onBackToMap,
+      };
+    }
+    if (curriculumSummary.allCompleted) {
+      return {
+        label: "All map lessons completed — great time for review or fresh reading!",
+        actionLabel: "Open Smart Review",
+        onClick: () => selectTab("review"),
+      };
+    }
+    return {
+      label: "Review skill scaffolds and unlock the next lesson when ready",
+      actionLabel: "Open Skills & Map",
+      onClick: () => selectTab("skills"),
+    };
+  }, [overview, onStartPlacement, dueSrsCount, curriculumSummary, onBackToMap, selectTab]);
+
   return (
-    <div className="safe-area-shell h-full w-full overflow-y-auto scroll-contain bg-[#f6f4f0] text-[#1f2937]">
-      {/* Top Studio Header */}
-      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 bg-white/95 px-4 py-3 backdrop-blur-md sm:px-6">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBackToMap}
-            className="tactile-btn flex h-12 items-center gap-2 rounded-xl border border-stone-200 bg-stone-100 px-4 font-bold text-stone-800"
-          >
-            <ArrowLeft className="h-5 w-5" />
-            <span>Back to Map</span>
-          </button>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-bold text-stone-900">ReadQuest Parent Lab</h1>
-              <span
-                className="rounded-md bg-stone-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-stone-500 ring-1 ring-stone-200"
-                title={`Build ${typeof __READQUEST_BUILD_ID__ === "string" ? __READQUEST_BUILD_ID__ : "dev"}`}
-              >
-                {typeof __READQUEST_BUILT_AT__ === "string"
-                  ? `Built ${new Date(__READQUEST_BUILT_AT__).toLocaleString(undefined, {
-                      month: "short",
-                      day: "numeric",
-                      hour: "numeric",
-                      minute: "2-digit",
-                    })}`
-                  : "dev"}
-                {typeof __READQUEST_BUILD_ID__ === "string" && __READQUEST_BUILD_ID__ !== "dev"
-                  ? ` · ${__READQUEST_BUILD_ID__.slice(-8)}`
-                  : ""}
-              </span>
+    <div
+      ref={scrollContainerRef}
+      className="safe-area-shell h-full w-full overflow-y-auto scroll-contain bg-[#f6f4f0] text-[#1f2937]"
+    >
+      {/* Top Studio Header + Sticky Section Nav */}
+      <header className="sticky top-0 z-20 border-b border-stone-200 bg-white/95 backdrop-blur-md">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onBackToMap}
+              className="tactile-btn flex h-11 items-center gap-2 rounded-xl border border-stone-200 bg-stone-100 px-3.5 text-sm font-bold text-stone-800 sm:h-12 sm:px-4"
+            >
+              <ArrowLeft className="h-4 w-4 sm:h-5 sm:w-5" />
+              <span>Back to Map</span>
+            </button>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-bold text-stone-900 sm:text-xl">
+                  ReadQuest Parent Lab
+                </h1>
+                <span
+                  className="rounded-md bg-stone-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-stone-500 ring-1 ring-stone-200"
+                  title={`Build ${typeof __READQUEST_BUILD_ID__ === "string" ? __READQUEST_BUILD_ID__ : "dev"}`}
+                >
+                  {typeof __READQUEST_BUILT_AT__ === "string"
+                    ? `Built ${new Date(__READQUEST_BUILT_AT__).toLocaleString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                        hour: "numeric",
+                        minute: "2-digit",
+                      })}`
+                    : "dev"}
+                  {typeof __READQUEST_BUILD_ID__ === "string" && __READQUEST_BUILD_ID__ !== "dev"
+                    ? ` · ${__READQUEST_BUILD_ID__.slice(-8)}`
+                    : ""}
+                </span>
+              </div>
+              <p className="hidden text-xs text-stone-500 sm:block">
+                Progress Summary, Adaptive Scaffolding, Lesson Analysis &amp; Audio
+              </p>
             </div>
-            <p className="text-xs text-stone-500">
-              Adaptive Scaffolding, Multimodal Judge & Speech Clip Labeling
-            </p>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Profile Selector */}
-          <div className="flex flex-wrap items-center rounded-xl border border-stone-200 bg-stone-100 p-1">
-            {profiles.map((p) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Profile Selector */}
+            <div className="flex flex-wrap items-center rounded-xl border border-stone-200 bg-stone-100 p-1">
+              {profiles.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onSelectProfile(p.id)}
+                  className={`rounded-lg px-3 py-1.5 text-sm font-bold transition-colors ${
+                    p.id === childId
+                      ? "bg-stone-900 text-white shadow-sm"
+                      : "text-stone-600"
+                  }`}
+                >
+                  {p.name}
+                </button>
+              ))}
               <button
-                key={p.id}
                 type="button"
-                onClick={() => onSelectProfile(p.id)}
-                className={`rounded-lg px-3.5 py-1.5 text-sm font-bold transition-colors ${
-                  p.id === childId
-                    ? "bg-stone-900 text-white shadow-sm"
-                    : "text-stone-600"
-                }`}
+                data-testid="parent-lab-add-child"
+                onClick={() => {
+                  setCreateChildError(null);
+                  setAddChildOpen(true);
+                }}
+                className="ml-1 inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-bold text-white shadow-sm hover:bg-sky-700"
               >
-                {p.name}
+                <UserPlus className="h-4 w-4" />
+                <span>Add Child</span>
               </button>
-            ))}
-            <button
-              type="button"
-              data-testid="parent-lab-add-child"
-              onClick={() => {
-                setCreateChildError(null);
-                setAddChildOpen(true);
-              }}
-              className="ml-1 inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-bold text-white shadow-sm hover:bg-sky-700"
+            </div>
+
+            <a
+              href={getExportJsonlUrl(childId)}
+              download={`readquest-${childId}-clips.jsonl`}
+              className="tactile-btn flex h-10 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-sm font-bold text-emerald-800 sm:h-11 sm:px-4"
             >
-              <UserPlus className="h-4 w-4" />
-              <span>Add Child</span>
-            </button>
+              <Download className="h-4 w-4" />
+              <span className="hidden sm:inline">Export JSONL</span>
+              <span className="sm:hidden">Export</span>
+            </a>
+
+            {onSignOut && (
+              <button
+                type="button"
+                data-testid="parent-lab-sign-out"
+                onClick={onSignOut}
+                title={authEmail ? `Signed in as ${authEmail}` : "Sign out"}
+                className="tactile-btn flex h-10 items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-100 px-3 text-sm font-bold text-stone-700 hover:bg-stone-200 sm:h-11 sm:px-3.5"
+              >
+                <LogOut className="h-4 w-4" />
+                <span className="hidden sm:inline">Sign out</span>
+              </button>
+            )}
           </div>
-
-          <a
-            href={getExportJsonlUrl(childId)}
-            download={`readquest-${childId}-clips.jsonl`}
-            className="tactile-btn flex h-11 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-sm font-bold text-emerald-800"
-          >
-            <Download className="h-4 w-4" />
-            <span>Export JSONL</span>
-          </a>
-
-          {onSignOut && (
-            <button
-              type="button"
-              data-testid="parent-lab-sign-out"
-              onClick={onSignOut}
-              title={authEmail ? `Signed in as ${authEmail}` : "Sign out"}
-              className="tactile-btn flex h-11 items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-100 px-3.5 text-sm font-bold text-stone-700 hover:bg-stone-200"
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Sign out</span>
-            </button>
-          )}
         </div>
+
+        {/* Sticky Section Navigation Bar */}
+        <nav
+          aria-label="Parent dashboard sections"
+          className="border-t border-stone-200/80 bg-stone-50/90 px-4 sm:px-6"
+        >
+          <div
+            role="tablist"
+            className="mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto py-2 no-scrollbar"
+          >
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  data-testid={`parent-lab-tab-${tab.id}`}
+                  onClick={() => selectTab(tab.id)}
+                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-bold transition-all ${
+                    isActive
+                      ? "bg-stone-900 text-white shadow-sm"
+                      : "text-stone-600 hover:bg-stone-200/70 hover:text-stone-900"
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{tab.label}</span>
+                  {tab.badge !== null && tab.badge !== undefined && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold leading-none ${
+                        isActive
+                          ? "bg-white/20 text-white"
+                          : tab.badgeTone ?? "bg-stone-200 text-stone-700"
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
       </header>
 
-      <main className="mx-auto flex max-w-6xl flex-col gap-6 p-4 sm:p-6">
+      <main className="mx-auto flex max-w-6xl flex-col gap-5 p-4 sm:p-6">
         {errorMsg && (
           <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-bold text-rose-700">
             {errorMsg}
           </div>
         )}
 
-        <MicTestCard childId={childId} onUploaded={() => void loadOverview()} />
+        {activeTab === "audio" && (
+          <MicTestCard childId={childId} onUploaded={() => void loadOverview()} />
+        )}
 
         {loading && !overview ? (
           <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center font-bold text-stone-500">
@@ -453,127 +821,523 @@ export const ParentLab: React.FC<ParentLabProps> = ({
           </div>
         ) : overview ? (
           <>
-            {/* Placement Test & Child Profile Card */}
-            <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50 to-emerald-50 p-5 shadow-sm">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-sky-600" />
-                  <h2 className="text-base font-bold text-stone-900">
-                    {overview.profile.name} — Placement & Profile
-                  </h2>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                      overview.profile.placement_status === "completed"
-                        ? "bg-emerald-100 text-emerald-800"
-                        : overview.profile.placement_status === "in_progress"
-                        ? "bg-amber-100 text-amber-800"
-                        : "bg-sky-100 text-sky-800"
-                    }`}
-                  >
-                    {overview.profile.placement_status === "completed"
-                      ? overview.profile.placement_level || "Placed"
-                      : overview.profile.placement_status === "in_progress"
-                      ? "Placement in progress"
-                      : "Needs placement test"}
-                  </span>
-                  {overview.profile.accent && (
-                    <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-stone-700 ring-1 ring-stone-200">
-                      {overview.profile.accent.charAt(0).toUpperCase() +
-                        overview.profile.accent.slice(1)}{" "}
-                      accent
-                    </span>
-                  )}
-                  {overview.profile.age_years != null && (
-                    <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-stone-700 ring-1 ring-stone-200">
-                      Age {overview.profile.age_years}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-sm text-stone-600">
-                  {overview.profile.placement_summary ||
-                    "Run an adaptive placement check where the LLM evaluates each recorded sentence and generates the next sentence to pinpoint their reading level."}
-                </p>
-              </div>
-              {onStartPlacement && (
-                <button
-                  type="button"
-                  data-testid="parent-lab-start-placement"
-                  onClick={onStartPlacement}
-                  className="tactile-btn inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-sky-700"
+            {/* ==================== OVERVIEW TAB ==================== */}
+            {activeTab === "overview" && (
+              <div className="flex flex-col gap-5" data-testid="parent-lab-overview-tab">
+                {/* Where We're At Summary Card */}
+                <section
+                  data-testid="where-we-are-card"
+                  className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm"
                 >
-                  <Sparkles className="h-4 w-4" />
-                  <span>
-                    {overview.profile.placement_status === "completed"
-                      ? "Retake Placement Test"
-                      : overview.profile.placement_status === "in_progress"
-                      ? "Resume Placement Test"
-                      : "Start Placement Test"}
-                  </span>
-                </button>
-              )}
-            </section>
+                  <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
+                        <Compass className="h-5 w-5" />
+                      </span>
+                      <div>
+                        <h2 className="text-lg font-bold text-stone-900">
+                          Where We&apos;re At
+                        </h2>
+                        <p className="text-xs text-stone-500">
+                          Snapshot for {overview.profile.name} across curriculum, skills &amp; recent practice
+                        </p>
+                      </div>
+                    </div>
 
-            {/* Summary Telemetry + Confusion Matrix */}
-            <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-stone-400">
-                  <Activity className="h-4 w-4 text-sky-500" />
-                  <span>Recent Activity</span>
-                </div>
-                <div className="mt-3 grid grid-cols-2 gap-4">
-                  <div>
-                    <p className="text-3xl font-bold text-stone-900">
-                      {overview.recent_trials_count}
-                    </p>
-                    <p className="text-xs font-bold text-stone-500">Trials Logged</p>
-                  </div>
-                  <div>
-                    <p className="text-3xl font-bold text-amber-600">
-                      {overview.hasty_taps_count}
-                    </p>
-                    <p className="text-xs font-bold text-stone-500">Hasty Taps (&lt;1.2s)</p>
-                  </div>
-                  <div>
-                    <p className="text-2xl font-bold text-fuchsia-600">
-                      {overview.solo_stars ?? overview.profile.solo_stars ?? 0}
-                    </p>
-                    <p className="text-xs font-bold text-stone-500">Rainbow Gems</p>
-                  </div>
-                  <div>
-                    <p className="text-2xl font-bold text-indigo-600">
-                      {overview.ui_events_count ?? 0}
-                    </p>
-                    <p className="text-xs font-bold text-stone-500">UI Events</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm md:col-span-2">
-                <p className="text-xs font-bold uppercase tracking-wider text-stone-400">
-                  Confusion Matrix (Observed Error Pairs)
-                </p>
-                {overview.confusions.length === 0 ? (
-                  <p className="mt-3 text-sm text-stone-500">
-                    No recurring error pairs logged yet.
-                  </p>
-                ) : (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {overview.confusions.map((c) => (
-                      <span
-                        key={c.pair}
-                        className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-sm font-bold text-rose-800"
-                      >
-                        <span>{c.pair}</span>
-                        <span className="rounded-full bg-rose-200 px-2 py-0.5 text-xs">
-                          {c.count}
+                    {curriculumSummary.currentUnit !== null && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-900 ring-1 ring-amber-200">
+                        <BookOpen className="h-3.5 w-3.5" />
+                        <span>
+                          Unit {curriculumSummary.currentUnit} · {curriculumSummary.completedNodes}/
+                          {curriculumSummary.totalNodes} lessons done
                         </span>
                       </span>
-                    ))}
+                    )}
                   </div>
-                )}
-              </div>
-            </section>
 
+                  {/* 4-Column At-a-Glance Grid */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    {/* Curriculum Progress */}
+                    <div className="flex flex-col justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                          Current Spot
+                        </p>
+                        <p className="mt-1 truncate text-base font-extrabold text-stone-900">
+                          {curriculumSummary.currentNode
+                            ? curriculumSummary.currentNode.title
+                            : "No lessons yet"}
+                        </p>
+                        <p className="mt-0.5 text-xs text-stone-600">
+                          {curriculumSummary.allCompleted
+                            ? "All map nodes completed!"
+                            : curriculumSummary.nextLockedNode
+                              ? `Next up: ${curriculumSummary.nextLockedNode.title}`
+                              : curriculumSummary.unlockedNode
+                                ? `Node ${curriculumSummary.unlockedNode.node_id} unlocked`
+                                : "Ready to start Unit 1"}
+                        </p>
+                      </div>
+                      <div className="mt-3">
+                        <div className="mb-1 flex justify-between text-[11px] font-bold text-stone-600">
+                          <span>Map Progress</span>
+                          <span>{curriculumSummary.completionPct}%</span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-stone-200">
+                          <div
+                            style={{ width: `${curriculumSummary.completionPct}%` }}
+                            className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Skill Mastery */}
+                    <div className="flex flex-col justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                          Overall Mastery
+                        </p>
+                        <p className="mt-1 text-2xl font-extrabold text-stone-900">
+                          {skillSummary.avgMasteryPct}%
+                        </p>
+                        <div className="mt-1.5 space-y-1 text-xs">
+                          {skillSummary.strongest && (
+                            <p className="truncate text-emerald-800">
+                              <span className="font-bold">Strong:</span>{" "}
+                              {getSkillLabel(skillSummary.strongest.skill_id)} (
+                              {Math.round((skillSummary.strongest.mastery_score ?? 0) * 100)}%)
+                            </p>
+                          )}
+                          {skillSummary.focus && (
+                            <p className="truncate text-amber-800">
+                              <span className="font-bold">Focus:</span>{" "}
+                              {getSkillLabel(skillSummary.focus.skill_id)} (
+                              {Math.round((skillSummary.focus.mastery_score ?? 0) * 100)}%)
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectTab("skills")}
+                        className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-indigo-700 hover:text-indigo-900"
+                      >
+                        <span>Adjust skills &amp; map</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Smart Review (SRS) */}
+                    <div className="flex flex-col justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                          Smart Review
+                        </p>
+                        <p className="mt-1 text-2xl font-extrabold text-stone-900">
+                          {srsLab ? dueSrsCount : "—"}{" "}
+                          <span className="text-sm font-bold text-stone-500">due</span>
+                        </p>
+                        <p className="mt-1.5 text-xs text-stone-600">
+                          {srsLab
+                            ? `${srsLab.stats.active_cards} active · ${srsLab.stats.total_reviews} reviews`
+                            : "Review deck loading..."}
+                        </p>
+                        {srsLab && srsLab.stats.leech_count > 0 && (
+                          <p className="mt-0.5 text-xs font-semibold text-rose-700">
+                            {srsLab.stats.leech_count} tricky{" "}
+                            {srsLab.stats.leech_count === 1 ? "word" : "words"} flagged
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectTab("review")}
+                        className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-emerald-700 hover:text-emerald-900"
+                      >
+                        <span>Open Smart Review</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Recent Activity */}
+                    <div className="flex flex-col justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                          Recent Activity
+                        </p>
+                        <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1.5">
+                          <div>
+                            <p className="text-xl font-extrabold leading-tight text-stone-900">
+                              {overview.recent_trials_count}
+                            </p>
+                            <p className="text-[11px] font-semibold text-stone-500">Trials</p>
+                          </div>
+                          <div>
+                            <p className="text-xl font-extrabold leading-tight text-indigo-700">
+                              {overview.solo_stars ?? overview.profile.solo_stars ?? 0}
+                            </p>
+                            <p className="text-[11px] font-semibold text-stone-500">Gems</p>
+                          </div>
+                          <div>
+                            <p className="text-base font-extrabold leading-tight text-amber-700">
+                              {overview.hasty_taps_count}
+                            </p>
+                            <p className="text-[11px] font-semibold text-stone-500">Hasty taps</p>
+                          </div>
+                          <div>
+                            <p className="text-base font-extrabold leading-tight text-stone-800">
+                              {clipsCount}
+                            </p>
+                            <p className="text-[11px] font-semibold text-stone-500">Audio clips</p>
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectTab("audio")}
+                        className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-stone-700 hover:text-stone-950"
+                      >
+                        <span>Review audio clips</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Next Recommended Step Strip */}
+                  {nextStepSuggestion && (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3">
+                      <div className="flex min-w-0 items-center gap-2.5 text-sm text-amber-950">
+                        <Target className="h-4 w-4 shrink-0 text-amber-700" />
+                        <span className="font-semibold">
+                          <span className="font-extrabold">Next step:</span>{" "}
+                          {nextStepSuggestion.label}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={nextStepSuggestion.onClick}
+                        className="tactile-btn inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-stone-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-stone-800"
+                      >
+                        <span>{nextStepSuggestion.actionLabel}</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </section>
+
+                {/* Most Recent Lesson Analysis — Short Readable Summary */}
+                <section
+                  data-testid="latest-analysis-summary-card"
+                  className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm"
+                >
+                  <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700">
+                        <Brain className="h-5 w-5" />
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-lg font-bold text-stone-900">
+                            Most Recent Lesson Analysis
+                          </h2>
+                          {analysisSummary && (
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                analysisSummary.statusTone === "emerald"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : analysisSummary.statusTone === "amber"
+                                    ? "bg-amber-100 text-amber-900"
+                                    : "bg-indigo-100 text-indigo-800"
+                              }`}
+                            >
+                              {analysisSummary.statusLabel}
+                            </span>
+                          )}
+                        </div>
+                        {latestJudgment ? (
+                          <p className="flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
+                            <Clock className="h-3.5 w-3.5" />
+                            <span>
+                              {formatRelativeTime(latestJudgment.created_at)}
+                              {formatShortTimestamp(latestJudgment.created_at)
+                                ? ` · ${formatShortTimestamp(latestJudgment.created_at)}`
+                                : ""}
+                            </span>
+                          </p>
+                        ) : (
+                          <p className="text-xs text-stone-500">
+                            Plain-language summary of recent reading &amp; practice
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={runningJudge}
+                        onClick={() => void handleRunJudge()}
+                        className="tactile-btn inline-flex h-10 items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${runningJudge ? "animate-spin" : ""}`}
+                        />
+                        <span>
+                          {runningJudge
+                            ? "Analyzing..."
+                            : latestJudgment
+                              ? "Refresh Analysis"
+                              : "Run Judge Now"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectTab("analysis")}
+                        className="tactile-btn inline-flex h-10 items-center gap-1.5 rounded-xl bg-stone-900 px-3.5 text-xs font-bold text-white hover:bg-stone-800"
+                      >
+                        <span>{latestJudgment ? "View Full Analysis" : "Open Analysis"}</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {latestJudgment && analysisSummary ? (
+                    <div className="flex flex-col gap-3">
+                      <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+                        <p className="text-sm font-medium leading-relaxed text-stone-900">
+                          {analysisSummary.headline}
+                        </p>
+                        {analysisSummary.rationale && (
+                          <p className="mt-1.5 text-xs leading-relaxed text-stone-600">
+                            {analysisSummary.rationale}
+                          </p>
+                        )}
+                      </div>
+
+                      {(analysisSummary.strengths.length > 0 ||
+                        analysisSummary.focusAreas.length > 0) && (
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {/* Going well */}
+                          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3.5">
+                            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-800">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>Strengths</span>
+                            </div>
+                            {analysisSummary.strengths.length > 0 ? (
+                              <ul className="space-y-1 text-xs text-emerald-950">
+                                {analysisSummary.strengths.map((s) => (
+                                  <li
+                                    key={s.label}
+                                    className="flex items-center justify-between gap-2"
+                                  >
+                                    <span className="font-bold">{s.label}</span>
+                                    <span className="text-emerald-700">{s.detail}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="text-xs text-emerald-900/80">
+                                Building confidence across current practice skills.
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Focus areas */}
+                          <div className="rounded-xl border border-amber-200/80 bg-amber-50/50 p-3.5">
+                            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-800">
+                              <Target className="h-3.5 w-3.5" />
+                              <span>Focus Next</span>
+                            </div>
+                            {analysisSummary.focusAreas.length > 0 ? (
+                              <ul className="space-y-2 text-xs text-amber-950">
+                                {analysisSummary.focusAreas.map((f) => (
+                                  <li key={f.skillId}>
+                                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                      <span className="font-bold">{f.label}</span>
+                                      <span className="rounded-md bg-white/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900 ring-1 ring-amber-200">
+                                        {f.badge}
+                                      </span>
+                                    </div>
+                                    <p className="mt-0.5 leading-snug text-amber-900/90">
+                                      {f.note}
+                                    </p>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="text-xs text-amber-900/80">
+                                No extra skill adjustments recommended right now.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {analysisSummary.recommendedWords.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span className="flex items-center gap-1 text-xs font-bold text-indigo-800">
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>Words to revisit:</span>
+                          </span>
+                          {analysisSummary.recommendedWords.map((w) => (
+                            <span
+                              key={w}
+                              className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-bold text-indigo-900"
+                            >
+                              {w}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-stone-300 bg-stone-50 p-4">
+                      <p className="text-sm text-stone-600">
+                        No lesson analysis yet. Complete a lesson or run the judge to generate a short takeaway, strengths, and next focus areas.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => selectTab("analysis")}
+                        className="text-xs font-bold text-indigo-700 hover:underline"
+                      >
+                        Go to Analysis tab →
+                      </button>
+                    </div>
+                  )}
+                </section>
+
+                {/* Placement Test & Child Profile Card */}
+                <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50 to-emerald-50 p-5 shadow-sm">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-sky-600" />
+                      <h2 className="text-base font-bold text-stone-900">
+                        {overview.profile.name} — Placement & Profile
+                      </h2>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                          overview.profile.placement_status === "completed"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : overview.profile.placement_status === "in_progress"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-sky-100 text-sky-800"
+                        }`}
+                      >
+                        {overview.profile.placement_status === "completed"
+                          ? overview.profile.placement_level || "Placed"
+                          : overview.profile.placement_status === "in_progress"
+                            ? "Placement in progress"
+                            : "Needs placement test"}
+                      </span>
+                      {overview.profile.accent && (
+                        <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-stone-700 ring-1 ring-stone-200">
+                          {overview.profile.accent.charAt(0).toUpperCase() +
+                            overview.profile.accent.slice(1)}{" "}
+                          accent
+                        </span>
+                      )}
+                      {overview.profile.age_years != null && (
+                        <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-stone-700 ring-1 ring-stone-200">
+                          Age {overview.profile.age_years}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-sm text-stone-600">
+                      {overview.profile.placement_summary ||
+                        "Run an adaptive placement check where the LLM evaluates each recorded sentence and generates the next sentence to pinpoint their reading level."}
+                    </p>
+                  </div>
+                  {onStartPlacement && (
+                    <button
+                      type="button"
+                      data-testid="parent-lab-start-placement"
+                      onClick={onStartPlacement}
+                      className="tactile-btn inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-sky-700"
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>
+                        {overview.profile.placement_status === "completed"
+                          ? "Retake Placement Test"
+                          : overview.profile.placement_status === "in_progress"
+                            ? "Resume Placement Test"
+                            : "Start Placement Test"}
+                      </span>
+                    </button>
+                  )}
+                </section>
+              </div>
+            )}
+
+            {/* ==================== ANALYSIS TAB (Telemetry + Confusions + Full Judge) ==================== */}
+            {activeTab === "analysis" && (
+              <div className="flex flex-col gap-5" data-testid="parent-lab-analysis-tab">
+                {/* Summary Telemetry + Confusion Matrix */}
+                <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+                    <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-stone-400">
+                      <Activity className="h-4 w-4 text-sky-500" />
+                      <span>Recent Activity</span>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-4">
+                      <div>
+                        <p className="text-3xl font-bold text-stone-900">
+                          {overview.recent_trials_count}
+                        </p>
+                        <p className="text-xs font-bold text-stone-500">Trials Logged</p>
+                      </div>
+                      <div>
+                        <p className="text-3xl font-bold text-amber-600">
+                          {overview.hasty_taps_count}
+                        </p>
+                        <p className="text-xs font-bold text-stone-500">Hasty Taps (&lt;1.2s)</p>
+                      </div>
+                      <div>
+                        <p className="text-2xl font-bold text-fuchsia-600">
+                          {overview.solo_stars ?? overview.profile.solo_stars ?? 0}
+                        </p>
+                        <p className="text-xs font-bold text-stone-500">Rainbow Gems</p>
+                      </div>
+                      <div>
+                        <p className="text-2xl font-bold text-indigo-600">
+                          {overview.ui_events_count ?? 0}
+                        </p>
+                        <p className="text-xs font-bold text-stone-500">UI Events</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm md:col-span-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-stone-400">
+                      Confusion Matrix (Observed Error Pairs)
+                    </p>
+                    {overview.confusions.length === 0 ? (
+                      <p className="mt-3 text-sm text-stone-500">
+                        No recurring error pairs logged yet.
+                      </p>
+                    ) : (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {overview.confusions.map((c) => (
+                          <span
+                            key={c.pair}
+                            className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-sm font-bold text-rose-800"
+                          >
+                            <span>{c.pair}</span>
+                            <span className="rounded-full bg-rose-200 px-2 py-0.5 text-xs">
+                              {c.count}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {/* ==================== SKILLS & MAP TAB ==================== */}
+            {activeTab === "skills" && (
+            <div className="flex flex-col gap-5" data-testid="parent-lab-skills-tab">
             {/* Learner Signals & Solo Readiness */}
             <section
               data-testid="learner-signals-section"
@@ -916,7 +1680,12 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                 })}
               </div>
             </section>
+            </div>
+            )}
 
+            {/* ==================== SMART REVIEW TAB ==================== */}
+            {activeTab === "review" && (
+            <div className="flex flex-col gap-5" data-testid="parent-lab-review-tab">
             {/* Smart Review (LLM Spaced Repetition) */}
             <section
               data-testid="srs-lab-section"
@@ -1161,7 +1930,12 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                 </p>
               )}
             </section>
+            </div>
+            )}
 
+            {/* ==================== ANALYSIS TAB (Judge Panel) ==================== */}
+            {activeTab === "analysis" && (
+            <div className="flex flex-col gap-5">
             {/* LLM Pedagogical Judge Panel */}
             <section className="rounded-2xl border border-purple-200 bg-white p-5 shadow-sm">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -1174,7 +1948,7 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                       LLM Pedagogical Judge
                     </h2>
                     <p className="text-xs text-stone-500">
-                      Multimodal analysis over recent trials &amp; up-to-5-min reading audio clips (gemini-4-hydrogen)
+                      Multimodal analysis over recent trials &amp; up-to-15-min reading audio clips (gemini-4-hydrogen)
                     </p>
                   </div>
                 </div>
@@ -1273,6 +2047,49 @@ export const ParentLab: React.FC<ParentLabProps> = ({
               )}
             </section>
 
+            {overview.judgments.length > 1 && (
+              <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+                <h3 className="mb-3 text-base font-bold text-stone-900">
+                  Earlier Analyses ({overview.judgments.length - 1})
+                </h3>
+                <div className="flex flex-col gap-2.5">
+                  {overview.judgments.slice(1, 6).map((j) => {
+                    const summary = extractHeadline(j.summary_text, 180);
+                    return (
+                      <div
+                        key={j.id}
+                        className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 text-xs"
+                      >
+                        <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-stone-500">
+                          <span className="font-bold text-stone-700">
+                            {j.model_id}
+                            {j.ready_to_advance !== undefined && (
+                              <span
+                                className={`ml-2 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  j.ready_to_advance
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {j.ready_to_advance ? "Ready" : "Consolidating"}
+                              </span>
+                            )}
+                          </span>
+                          <span>{formatShortTimestamp(j.created_at)}</span>
+                        </div>
+                        <p className="text-sm text-stone-800">{summary.headline}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+            </div>
+            )}
+
+            {/* ==================== AUDIO & MIC TAB ==================== */}
+            {activeTab === "audio" && (
+            <div className="flex flex-col gap-5" data-testid="parent-lab-audio-tab">
             {/* Q&A & Showtime Audio Clips Inbox */}
             <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
               <div className="mb-4 flex items-center gap-2">
@@ -1409,6 +2226,8 @@ export const ParentLab: React.FC<ParentLabProps> = ({
                 </div>
               )}
             </section>
+            </div>
+            )}
           </>
         ) : null}
       </main>
