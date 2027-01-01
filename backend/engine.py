@@ -731,13 +731,49 @@ def _build_adaptive_lesson_items(
             )
         )
 
-    # P0-2: Shuffle tile_bank and choices so index 0 is never deterministically the answer
+    # Shuffle tile_bank and deal balanced, non-repeating target positions for choices
+    def _place_target_at(choices: list[dict[str, Any]], target_idx: int) -> list[dict[str, Any]]:
+        targets = [c for c in choices if c.get("is_target")]
+        distractors = [c for c in choices if not c.get("is_target")]
+        if len(targets) != 1 or not distractors:
+            shuffled = list(choices)
+            random.shuffle(shuffled)
+            return shuffled
+        random.shuffle(distractors)
+        placed: list[dict[str, Any]] = []
+        d_iter = iter(distractors)
+        for i in range(len(choices)):
+            if i == target_idx:
+                placed.append(targets[0])
+            else:
+                placed.append(next(d_iter))
+        return placed
+
+    position_decks: dict[str, list[int]] = {}
+    last_target_pos: dict[str, int] = {}
+
     for idx, item in enumerate(items, start=1):
         item["item_id"] = f"item_{idx}"
-        if item["activity_type"] == "switch_it":
+        act_type = item["activity_type"]
+        if act_type == "switch_it":
             random.shuffle(item["tile_bank"])
-        elif item["activity_type"] in ("word_doors", "silly_match"):
-            random.shuffle(item["choices"])
+        elif act_type in ("word_doors", "silly_match"):
+            choices = item["choices"]
+            n_choices = len(choices)
+            if n_choices <= 1:
+                continue
+            deck = position_decks.get(act_type)
+            if not deck or any(pos >= n_choices for pos in deck):
+                deck = list(range(n_choices))
+                random.shuffle(deck)
+                prev_pos = last_target_pos.get(act_type)
+                if prev_pos is not None and deck[0] == prev_pos and len(deck) > 1:
+                    swap_i = random.randrange(1, len(deck))
+                    deck[0], deck[swap_i] = deck[swap_i], deck[0]
+                position_decks[act_type] = deck
+            target_pos = deck.pop(0)
+            last_target_pos[act_type] = target_pos
+            item["choices"] = _place_target_at(choices, target_pos)
 
     return items
 

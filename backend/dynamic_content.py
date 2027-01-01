@@ -26,6 +26,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import threading
 import uuid
@@ -582,6 +583,7 @@ def pop_dynamic_word_doors(
             })
         if len(choices) < 3:
             continue
+        random.shuffle(choices)
         out.append({
             "activity_type": "word_doors",
             "skill_id": str(entry.get("skill_id", "sh")),

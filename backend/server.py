@@ -14,7 +14,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend import auth, engine, judge, placement, reward_videos, signals, solo, srs
+from backend import auth, dynamic_content, engine, judge, placement, reward_videos, signals, solo, srs
 from backend.curriculum import (
     BOOK_BY_ID,
     COMPANION_IDS,

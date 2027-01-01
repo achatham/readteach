@@ -108,7 +108,15 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
   const [index, setIndex] = useState(initialResumeIdx);
   const [completion, setCompletion] = useState<LessonCompleteResponse | null>(null);
   const [finishing, setFinishing] = useState(false);
+  const [finishError, setFinishError] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
+
+  const lastFinishArgsRef = useRef<{
+    mode: "auto" | "effort_reward";
+    resumeIdx: number;
+    itemsCompleted: number;
+    itemsTotal: number;
+  } | null>(null);
 
   const retriedIdsRef = useRef<Set<string>>(new Set());
   const sessionRecStartedRef = useRef<boolean>(false);
@@ -183,6 +191,8 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
   ) => {
     if (finishing) return;
     player.stop();
+    lastFinishArgsRef.current = { mode, resumeIdx, itemsCompleted, itemsTotal };
+    setFinishError(null);
     setFinishing(true);
     try {
       if (sessionRecStartedRef.current) {
@@ -210,7 +220,11 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
       onLessonCompleted();
     } catch (err) {
       setFinishing(false);
-      throw err;
+      setFinishError(
+        err instanceof Error && err.message
+          ? err.message
+          : "Could not open your surprise right now. Please try again."
+      );
     }
   };
 
@@ -331,6 +345,37 @@ export const LessonRunner: React.FC<LessonRunnerProps> = ({
         {finishing ? (
           <div className="flex h-full items-center justify-center text-2xl font-bold text-purple-700">
             Getting your surprise ready...
+          </div>
+        ) : finishError ? (
+          <div className="flex h-full flex-col items-center justify-center gap-5 px-6 text-center">
+            <div className="max-w-md rounded-3xl border-4 border-white bg-white/95 p-6 shadow-xl">
+              <p className="text-2xl font-extrabold text-purple-800">
+                Oops! Your surprise got stuck.
+              </p>
+              <p className="mt-2 text-base font-medium text-slate-600">
+                Don&apos;t worry — your great reading is safe. Let&apos;s try again!
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const args = lastFinishArgsRef.current ?? {
+                    mode: "auto" as const,
+                    resumeIdx: 0,
+                    itemsCompleted: queue.length,
+                    itemsTotal: queue.length,
+                  };
+                  void finishLessonWithMode(
+                    args.mode,
+                    args.resumeIdx,
+                    args.itemsCompleted,
+                    args.itemsTotal
+                  );
+                }}
+                className="tactile-btn kid-target mt-5 inline-flex h-14 items-center justify-center rounded-2xl border-2 border-white bg-gradient-to-r from-pink-500 to-amber-400 px-8 text-lg font-extrabold text-white shadow-lg"
+              >
+                Try Again
+              </button>
+            </div>
           </div>
         ) : !showIntro && currentItem?.activity_type === "switch_it" ? (
           <SwitchItActivity

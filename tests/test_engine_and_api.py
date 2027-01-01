@@ -120,11 +120,16 @@ def test_lesson_length_and_choice_randomization(api_env) -> None:
         st = client.post("/api/profiles/sandbox/lessons/u1_l1/start").json()
         switch_first = next(it for it in st["items"] if it["activity_type"] == "switch_it")
         tile_orders.add(tuple(t["text"] for t in switch_first["tile_bank"]))
-        for door in (it for it in st["items"] if it["activity_type"] == "word_doors"):
-            idx = next(i for i, c in enumerate(door["choices"]) if c["is_target"])
-            target_indices.add(idx)
+        door_positions = [
+            next(i for i, c in enumerate(door["choices"]) if c["is_target"])
+            for door in (it for it in st["items"] if it["activity_type"] == "word_doors")
+        ]
+        target_indices.update(door_positions)
+        if len(door_positions) >= 2:
+            for prev_pos, cur_pos in zip(door_positions, door_positions[1:]):
+                assert cur_pos != prev_pos, f"Consecutive WordDoors repeated slot {cur_pos}: {door_positions}"
 
-    assert len(target_indices) > 1, "WordDoors target always landed at the same index!"
+    assert target_indices == {0, 1, 2}, f"WordDoors targets did not cover all 3 slots: {target_indices}"
     assert len(tile_orders) > 1, "SwitchIt tile_bank was never shuffled!"
 
 
@@ -822,3 +827,28 @@ def test_audio_upload_does_not_queue_transcription(api_env) -> None:
     rec = next(r for r in records if r["id"] == clip_id)
     assert "reading_check" not in rec
     assert "auto_transcript" not in rec
+
+
+def test_dynamic_content_endpoints_and_complete_refill(api_env, monkeypatch) -> None:
+    client: TestClient = api_env["client"]
+    from backend import dynamic_content
+
+    monkeypatch.setattr(dynamic_content, "needs_refill", lambda _child_id: True)
+    monkeypatch.setattr(dynamic_content, "auto_generation_enabled", lambda: False)
+
+    status_resp = client.get("/api/profiles/sandbox/dynamic/status")
+    assert status_resp.status_code == 200
+
+    st = client.post("/api/profiles/sandbox/lessons/u1_l1/start").json()
+    done = client.post(
+        "/api/profiles/sandbox/lessons/u1_l1/complete",
+        json={
+            "session_id": st["session_id"],
+            "completion_mode": "mastered",
+            "items_completed": len(st["items"]),
+            "items_total": len(st["items"]),
+        },
+    )
+    assert done.status_code == 200
+    assert done.json()["mastered"] is True
+
