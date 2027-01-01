@@ -78,6 +78,7 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const dragSourceRef = useRef<"stage" | "tray" | null>(null);
   const movedRef = useRef(false);
   const startRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
@@ -131,13 +132,22 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
     void commitPosition(targetId, pt.x, pt.y);
   };
 
-  const handleStickerPointerDown = (
+  const resetPointerGesture = () => {
+    activePointerIdRef.current = null;
+    dragSourceRef.current = null;
+    movedRef.current = false;
+    setDraggingId(null);
+    setDragPos(null);
+  };
+
+  const handleStageStickerPointerDown = (
     e: React.PointerEvent<HTMLButtonElement>,
     sticker: PlacedSticker
   ) => {
     e.stopPropagation();
     if (activePointerIdRef.current !== null) return;
     activePointerIdRef.current = e.pointerId;
+    dragSourceRef.current = "stage";
     e.currentTarget.setPointerCapture(e.pointerId);
     movedRef.current = false;
     startRef.current = { x: e.clientX, y: e.clientY };
@@ -146,11 +156,46 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
     soundFx.playTileTap();
   };
 
-  const handleStickerPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!draggingId || e.pointerId !== activePointerIdRef.current) return;
-    if (
-      Math.hypot(e.clientX - startRef.current.x, e.clientY - startRef.current.y) > 8
-    ) {
+  const handleTrayStickerPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    e.stopPropagation();
+    if (activePointerIdRef.current !== null) return;
+    activePointerIdRef.current = e.pointerId;
+    dragSourceRef.current = "tray";
+    movedRef.current = false;
+    startRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handleStickerPointerMove = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    sticker: PlacedSticker
+  ) => {
+    if (e.pointerId !== activePointerIdRef.current) return;
+    const dx = e.clientX - startRef.current.x;
+    const dy = e.clientY - startRef.current.y;
+
+    if (dragSourceRef.current === "tray" && draggingId === null) {
+      // Let horizontal swipes natively scroll the tray (touch-action: pan-x).
+      // Promote upward drags out of the tray into sticker placement.
+      if (dy < -10 && Math.abs(dy) >= Math.abs(dx)) {
+        movedRef.current = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore if capture was already released
+        }
+        setDraggingId(sticker.id);
+        setDragPos({ x: e.clientX, y: e.clientY });
+        soundFx.playTileTap();
+      } else if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+        movedRef.current = true;
+      }
+      return;
+    }
+
+    if (!draggingId) return;
+    if (Math.hypot(dx, dy) > 8) {
       movedRef.current = true;
     }
     setDragPos({ x: e.clientX, y: e.clientY });
@@ -160,19 +205,19 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
     e: React.PointerEvent<HTMLButtonElement>,
     sticker: PlacedSticker
   ) => {
-    if (!draggingId || e.pointerId !== activePointerIdRef.current) return;
-    activePointerIdRef.current = null;
+    if (e.pointerId !== activePointerIdRef.current) return;
+    const wasDragging = draggingId === sticker.id;
     const didMove = movedRef.current;
-    setDraggingId(null);
-    setDragPos(null);
+    resetPointerGesture();
 
-    if (didMove) {
+    if (wasDragging && didMove) {
       const pt = computeNormalizedPoint(e.clientX, e.clientY);
       if (pt) {
         setSelectedId(null);
         void commitPosition(sticker.id, pt.x, pt.y);
       }
-    } else {
+    } else if (!didMove) {
+      soundFx.playTileTap();
       setSelectedId((prev) => (prev === sticker.id ? null : sticker.id));
     }
   };
@@ -263,14 +308,12 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
                   top: `${(sticker.placed_y ?? 0.5) * 100}%`,
                   touchAction: "none",
                 }}
-                onPointerDown={(e) => handleStickerPointerDown(e, sticker)}
-                onPointerMove={handleStickerPointerMove}
+                onPointerDown={(e) => handleStageStickerPointerDown(e, sticker)}
+                onPointerMove={(e) => handleStickerPointerMove(e, sticker)}
                 onPointerUp={(e) => handleStickerPointerUp(e, sticker)}
                 onPointerCancel={(e) => {
                   if (e.pointerId === activePointerIdRef.current) {
-                    activePointerIdRef.current = null;
-                    setDraggingId(null);
-                    setDragPos(null);
+                    resetPointerGesture();
                   }
                 }}
                 className={`tactile-btn absolute -translate-x-1/2 -translate-y-1/2 rounded-full p-1 transition-transform ${zClass} ${
@@ -294,45 +337,51 @@ export const StickerCastle: React.FC<StickerCastleProps> = ({
       </div>
 
       {/* Bottom Sticker Tray */}
-      <div className="flex min-h-[96px] items-center justify-center gap-3 overflow-x-auto rounded-3xl border-4 border-white bg-white/88 px-4 py-2.5 shadow-xl">
+      <div
+        data-testid="sticker-tray"
+        className="flex min-h-[96px] w-full items-center overflow-x-auto overscroll-x-contain rounded-3xl border-4 border-white bg-white/88 px-4 py-2.5 shadow-xl"
+      >
         {trayStickers.length === 0 ? (
-          <p className="text-base font-bold text-slate-500">
+          <p className="mx-auto text-base font-bold text-slate-500">
             Complete quests and open presents to earn magical castle stickers!
           </p>
         ) : (
-          trayStickers.map((sticker) => {
-            const isSelected = selectedId === sticker.id;
-            const isPlaced = sticker.placed_x !== null && sticker.placed_y !== null;
-            return (
-              <button
-                key={sticker.id}
-                type="button"
-                aria-label={`Sticker ${sticker.name}`}
-                style={{ touchAction: "none" }}
-                onPointerDown={(e) => handleStickerPointerDown(e, sticker)}
-                onPointerMove={handleStickerPointerMove}
-                onPointerUp={(e) => handleStickerPointerUp(e, sticker)}
-                onPointerCancel={() => {
-                  setDraggingId(null);
-                  setDragPos(null);
-                }}
-                className={`tactile-btn kid-target relative flex h-[74px] w-[74px] shrink-0 items-center justify-center rounded-2xl border-3 p-1.5 shadow ${
-                  isSelected
-                    ? "border-pink-500 bg-pink-50 ring-4 ring-pink-200"
-                    : isPlaced
-                      ? "border-emerald-300 bg-emerald-50/70"
-                      : "border-amber-300 bg-amber-50"
-                }`}
-              >
-                <img
-                  src={sticker.image_url}
-                  alt={sticker.name}
-                  draggable={false}
-                  className="h-full w-full object-contain"
-                />
-              </button>
-            );
-          })
+          <div className="mx-auto flex w-max items-center gap-3">
+            {trayStickers.map((sticker) => {
+              const isSelected = selectedId === sticker.id;
+              const isPlaced = sticker.placed_x !== null && sticker.placed_y !== null;
+              return (
+                <button
+                  key={sticker.id}
+                  type="button"
+                  aria-label={`Sticker ${sticker.name}`}
+                  style={{ touchAction: "pan-x" }}
+                  onPointerDown={handleTrayStickerPointerDown}
+                  onPointerMove={(e) => handleStickerPointerMove(e, sticker)}
+                  onPointerUp={(e) => handleStickerPointerUp(e, sticker)}
+                  onPointerCancel={(e) => {
+                    if (e.pointerId === activePointerIdRef.current) {
+                      resetPointerGesture();
+                    }
+                  }}
+                  className={`tactile-btn kid-target relative flex h-[74px] w-[74px] shrink-0 items-center justify-center rounded-2xl border-3 p-1.5 shadow ${
+                    isSelected
+                      ? "border-pink-500 bg-pink-50 ring-4 ring-pink-200"
+                      : isPlaced
+                        ? "border-emerald-300 bg-emerald-50/70"
+                        : "border-amber-300 bg-amber-50"
+                  }`}
+                >
+                  <img
+                    src={sticker.image_url}
+                    alt={sticker.name}
+                    draggable={false}
+                    className="h-full w-full object-contain"
+                  />
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
 
